@@ -62,14 +62,17 @@ class RiskEngine:
         return all(r.passed for r in results), results
 
     def _limit_value(self, portfolio_id: Any, key: str) -> dict[str, Any] | None:
-        # Portfolio-specific limit wins over global (portfolio_id IS NULL).
+        # Portfolio-specific limit wins over global (portfolio_id IS NULL);
+        # ties broken by recency so the newest active limit is authoritative.
         rows = self._session.execute(
-            select(RiskLimit).where(
+            select(RiskLimit)
+            .where(
                 RiskLimit.key == key,
                 RiskLimit.is_active.is_(True),
                 (RiskLimit.portfolio_id == portfolio_id)
                 | (RiskLimit.portfolio_id.is_(None)),
             )
+            .order_by(RiskLimit.created_at.desc())
         ).scalars().all()
         specific = next((r for r in rows if r.portfolio_id is not None), None)
         chosen = specific or (rows[0] if rows else None)

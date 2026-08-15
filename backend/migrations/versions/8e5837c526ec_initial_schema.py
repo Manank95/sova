@@ -594,6 +594,10 @@ def upgrade() -> None:
                 OR NEW.instrument_id IS DISTINCT FROM OLD.instrument_id
                 OR NEW.entity_id IS DISTINCT FROM OLD.entity_id
                 OR NEW.market IS DISTINCT FROM OLD.market
+                OR NEW.rationale IS DISTINCT FROM OLD.rationale
+                OR NEW.agent_id IS DISTINCT FROM OLD.agent_id
+                OR NEW.strategy_id IS DISTINCT FROM OLD.strategy_id
+                OR NEW.skill_version_id IS DISTINCT FROM OLD.skill_version_id
             THEN
                 RAISE EXCEPTION 'prediction pre-registration fields are immutable';
             END IF;
@@ -605,6 +609,12 @@ def upgrade() -> None:
     op.execute(
         "CREATE TRIGGER predictions_preregistration_immutable BEFORE UPDATE ON predictions "
         "FOR EACH ROW EXECUTE FUNCTION finclaude_prediction_immutable()"
+    )
+    # 3) Evidence links are part of the registration: append-only as well.
+    op.execute(
+        "CREATE TRIGGER prediction_evidence_append_only "
+        "BEFORE UPDATE OR DELETE ON prediction_evidence "
+        "FOR EACH ROW EXECUTE FUNCTION finclaude_forbid_mutation()"
     )
 
 

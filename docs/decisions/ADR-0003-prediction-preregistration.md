@@ -8,8 +8,11 @@ the estimated future time for retrospection), confidence, rationale, and
 evidence links to events.
 
 A database trigger (`finclaude_prediction_immutable`) rejects any UPDATE that
-touches registration fields; only outcome fields (status, outcome, brier,
-scored_at) are mutable. `fills` and `audit_log` are append-only via triggers.
+touches registration fields — including rationale and attribution
+(agent/strategy/skill version), so reasoning can't be retroactively polished
+and calibration can't be re-attributed; only outcome fields (status, outcome,
+brier, scored_at) are mutable. `prediction_evidence`, `fills`, and `audit_log`
+are append-only via triggers.
 This is enforced in the database, not just the application, because the whole
 value of the validation loop rests on scoring being ungameable.
 

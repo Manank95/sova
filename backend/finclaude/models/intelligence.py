@@ -164,6 +164,9 @@ class Prediction(Base):
     __tablename__ = "predictions"
 
     id: Mapped[uuid.UUID] = uuid_pk()
+    # --- Pre-registered, immutable after insert (DB trigger), including
+    # attribution and rationale so calibration can never be re-attributed
+    # or reasoning retroactively polished ---
     agent_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("agents.id"), index=True
     )
@@ -173,7 +176,6 @@ class Prediction(Base):
     skill_version_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("skill_versions.id")
     )
-    # --- Pre-registered, immutable after insert (DB trigger) ---
     claim: Mapped[str] = mapped_column(Text, nullable=False)
     instrument_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("instruments.id"), index=True

@@ -23,8 +23,8 @@ worker:
 dash:          ## dashboard dev server on :5173 (proxies to :8000)
 	cd dashboard && pnpm dev
 
-test:
-	cd backend && uv run pytest -q
+test:          ## requires the DB (integration tests fail loudly if it's down)
+	cd backend && FINCLAUDE_REQUIRE_DB=1 uv run pytest -q
 
 lint:
 	cd backend && uv run ruff check finclaude tests
