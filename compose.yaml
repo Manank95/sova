@@ -1,0 +1,52 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: finclaude
+      POSTGRES_PASSWORD: finclaude
+      POSTGRES_DB: finclaude
+    ports:
+      - "5433:5432"
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finclaude"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./backend
+    command: ["uvicorn", "finclaude.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      FINCLAUDE_DATABASE_URL: postgresql+psycopg://finclaude:finclaude@db:5432/finclaude
+      FINCLAUDE_OLLAMA_HOST: http://ollama:11434
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: ./backend
+    command: ["python", "-m", "finclaude.worker.main"]
+    environment:
+      FINCLAUDE_DATABASE_URL: postgresql+psycopg://finclaude:finclaude@db:5432/finclaude
+      FINCLAUDE_OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Local LLM runtime. Runs via Docker because this host's glibc is too old for
+  # the native binary (lessons/0001). Start with: docker compose --profile llm up -d
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollamadata:/root/.ollama
+
+volumes:
+  dbdata:
+  ollamadata:
