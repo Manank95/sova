@@ -3,9 +3,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-import finclaude.models  # noqa: F401  — registers all tables on Base.metadata
-from finclaude.config import get_settings
-from finclaude.db import Base
+import sova.models  # noqa: F401  — registers all tables on Base.metadata
+from sova.config import get_settings
+from sova.db import Base
 
 config = context.config
 if config.config_file_name is not None:

@@ -88,6 +88,18 @@ repo/docs/pricing pages. Verdicts: **ADOPT** (use as dependency/service),
 
 *Attribution requirement.
 
+## Addendum — 2026-08-24 evaluation round
+
+| Resource | License/terms | Verdict | One-liner |
+|---|---|---|---|
+| OpenAlgo (marketcalls) | AGPL-3.0 | ADOPT-P7 (sidecar) | 36 Indian broker plugins incl. Dhan live+sandbox behind unified REST/WS; run as separate service so AGPL stays out of Sova |
+| Tickerbot.io | closed SaaS | SKIP | US-only precomputed signals; duplicates our data layer |
+| DhanHQ API v2 | free w/ account (verify data fee) | ADOPT-P7 | NSE/BSE/MCX coverage, sandbox, MIT `dhanhq` SDK v2.2+ |
+| X API | pay-per-use (~$0.005/post read) | DEFER→P7 | tiers abolished; ~$15–30/mo for a 10-account watchlist, cap spend |
+| marketaux | free 100 req/day | ADOPT-P1 | best free news tier checked; hourly watchlist polling fits |
+| Massive news endpoint | free all plans, 5/min | ADOPT-P1 | includes sentiment + per-ticker insights |
+| Webshare proxies | free 10 proxies | owner-directed last resort | legit service, but rotating past Yahoo throttling is deliberate ToS circumvention — cache/backoff/shift sources first |
+
 ## Warnings carried forward
 - Star counts in the AI-tool batch are hype-inflated; never weight popularity.
 - TradingAgents/Vibe-Trading/Kronos performance claims are unreproducible or

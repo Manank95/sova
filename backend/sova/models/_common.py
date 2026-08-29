@@ -5,9 +5,10 @@ from sqlalchemy import DateTime, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-# Fixed by the embedding model (nomic-embed-text). Changing it is a migration +
-# re-embed job, so it is a constant here rather than runtime config. See ADR-0002.
-EMBEDDING_DIM = 768
+# 1024 fits both Bedrock Titan v2 embeddings and Ollama mxbai-embed-large, so
+# the same schema serves cloud and local embedding providers. Changing it is a
+# migration + re-embed job, so it is a constant here, not runtime config (ADR-0002).
+EMBEDDING_DIM = 1024
 
 
 def uuid_pk() -> Mapped[uuid.UUID]:

@@ -1,6 +1,6 @@
 import hashlib
 
-from finclaude.providers.base import LLMProvider, LLMResponse
+from sova.providers.base import LLMProvider, LLMResponse
 
 
 class EchoLLM(LLMProvider):
@@ -9,14 +9,14 @@ class EchoLLM(LLMProvider):
 
     name = "echo"
 
-    def __init__(self, embedding_dim: int = 768):
+    def __init__(self, embedding_dim: int = 1024):
         self._dim = embedding_dim
 
     def chat(
         self,
         messages: list[dict[str, str]],
         model: str | None = None,
-        temperature: float = 0.2,
+        temperature: float | None = None,
     ) -> LLMResponse:
         last_user = next(
             (m["content"] for m in reversed(messages) if m.get("role") == "user"), ""

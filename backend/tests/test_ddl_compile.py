@@ -4,8 +4,8 @@ PostgreSQL, and the tables the spec depends on must exist in metadata."""
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
-import finclaude.models  # noqa: F401
-from finclaude.db import Base
+import sova.models  # noqa: F401
+from sova.db import Base
 
 SPEC_CRITICAL_TABLES = {
     # multi-tenancy from day one

@@ -60,5 +60,5 @@ gives invited users scoped access (`view` / `trade` / `manage`). World knowledge
 
 ## Conventions
 - String + CHECK constraints instead of PG enums (evolving taxonomies migrate cheaply).
-- Embeddings are `vector(768)` = nomic-embed-text; changing models is a migration + re-embed (ADR-0002).
+- Embeddings are `vector(1024)` — fits Bedrock Titan v2 and Ollama mxbai-embed-large; changing dimension is a migration + re-embed (ADR-0002).
 - UUIDs everywhere except high-volume append tables (bars, audit_log: bigserial).

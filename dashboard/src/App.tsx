@@ -40,7 +40,7 @@ export default function App() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <header className="flex items-center justify-between border-b border-zinc-800 px-6 py-3">
         <div className="flex items-baseline gap-3">
-          <h1 className="font-mono text-lg font-semibold tracking-tight">fin-claude</h1>
+          <h1 className="font-mono text-lg font-semibold tracking-tight">sova</h1>
           <span className="text-xs text-zinc-500">operating picture</span>
         </div>
         <div className="flex items-center gap-2">

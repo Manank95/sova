@@ -9,7 +9,7 @@ structural, layered, and has no bypass flag:
 2. `assert_paper_mode()` raises `LiveTradingLockedError` in every broker
    adapter; no live adapter exists in the codebase.
 3. The risk engine raises (does not score) on any non-paper proposal.
-4. `FINCLAUDE_EXECUTION_MODE` is documentation, not a switch — changing it
+4. `SOVA_EXECUTION_MODE` is documentation, not a switch — changing it
    routes nothing to a live venue.
 
 Opening the gate is a future phase requiring: explicit owner approval in that

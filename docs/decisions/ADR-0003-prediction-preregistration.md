@@ -7,7 +7,7 @@ instrument/entity, direction, magnitude band, horizon window (`horizon_end` is
 the estimated future time for retrospection), confidence, rationale, and
 evidence links to events.
 
-A database trigger (`finclaude_prediction_immutable`) rejects any UPDATE that
+A database trigger (`sova_prediction_immutable`) rejects any UPDATE that
 touches registration fields — including rationale and attribution
 (agent/strategy/skill version), so reasoning can't be retroactively polished
 and calibration can't be re-attributed; only outcome fields (status, outcome,

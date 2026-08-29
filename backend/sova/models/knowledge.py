@@ -24,8 +24,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from finclaude.db import Base
-from finclaude.models._common import EMBEDDING_DIM, created_at_col, uuid_pk
+from sova.db import Base
+from sova.models._common import EMBEDDING_DIM, created_at_col, uuid_pk
 
 SOURCE_KINDS = ("rss", "api", "edgar", "gdelt", "social", "manual", "agent")
 ENTITY_KINDS = (

@@ -1,4 +1,4 @@
-# fin-claude developer entrypoints. Requires: docker, uv, node 22 + corepack(pnpm).
+# sova developer entrypoints. Requires: docker, uv, node 22 + corepack(pnpm).
 
 .PHONY: up down db-up migrate api worker dash test lint ollama-up ollama-pull
 
@@ -15,19 +15,19 @@ migrate:
 	cd backend && uv run alembic upgrade head
 
 api:           ## dev API with reload on :8000
-	cd backend && uv run uvicorn finclaude.api.main:app --reload --port 8000
+	cd backend && uv run uvicorn sova.api.main:app --reload --port 8000
 
 worker:
-	cd backend && uv run python -m finclaude.worker.main
+	cd backend && uv run python -m sova.worker.main
 
 dash:          ## dashboard dev server on :5173 (proxies to :8000)
 	cd dashboard && pnpm dev
 
 test:          ## requires the DB (integration tests fail loudly if it's down)
-	cd backend && FINCLAUDE_REQUIRE_DB=1 uv run pytest -q
+	cd backend && SOVA_REQUIRE_DB=1 uv run pytest -q
 
 lint:
-	cd backend && uv run ruff check finclaude tests
+	cd backend && uv run ruff check sova tests
 
 ollama-up:     ## local LLM via Docker (native binary breaks on old glibc)
 	docker compose --profile llm up -d ollama

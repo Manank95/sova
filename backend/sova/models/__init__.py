@@ -1,7 +1,7 @@
 """All ORM models. Importing this module registers every table on Base.metadata."""
 
-from finclaude.models.audit import AuditLog
-from finclaude.models.intelligence import (
+from sova.models.audit import AuditLog
+from sova.models.intelligence import (
     Agent,
     AgentMessage,
     AgentRun,
@@ -10,7 +10,7 @@ from finclaude.models.intelligence import (
     Skill,
     SkillVersion,
 )
-from finclaude.models.knowledge import (
+from sova.models.knowledge import (
     Claim,
     Document,
     Edge,
@@ -19,9 +19,9 @@ from finclaude.models.knowledge import (
     EventEntity,
     Source,
 )
-from finclaude.models.markets import Bar, Instrument
-from finclaude.models.tenancy import Portfolio, PortfolioGrant, User
-from finclaude.models.trading import (
+from sova.models.markets import Bar, Instrument
+from sova.models.tenancy import Portfolio, PortfolioGrant, User
+from sova.models.trading import (
     Allocation,
     Backtest,
     Decision,

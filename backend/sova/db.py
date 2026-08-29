@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from sqlalchemy import MetaData, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from finclaude.config import get_settings
+from sova.config import get_settings
 
 # Deterministic constraint names so Alembic migrations stay stable across machines.
 NAMING_CONVENTION = {

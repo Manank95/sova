@@ -31,8 +31,10 @@ class LLMProvider(ABC):
         self,
         messages: list[dict[str, str]],
         model: str | None = None,
-        temperature: float = 0.2,
+        temperature: float | None = None,
     ) -> LLMResponse: ...
+    # temperature is None by default: current frontier models reject explicit
+    # sampling params; adapters pass it through only when a caller sets it.
 
     @abstractmethod
     def embed(self, texts: list[str]) -> list[list[float]]: ...

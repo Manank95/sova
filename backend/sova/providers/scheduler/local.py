@@ -3,7 +3,7 @@ from collections.abc import Callable
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from finclaude.providers.base import SchedulerPort
+from sova.providers.base import SchedulerPort
 
 
 class LocalScheduler(SchedulerPort):

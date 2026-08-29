@@ -1,7 +1,8 @@
-# fin-claude
+# Sova
 
 Personal intelligent trading platform: an OSINT-driven research engine feeding a
 trading engine, with an auditable prediction-validation loop at its core.
+Independent of any employer-specific tooling — plain Python, Node, Docker, Postgres.
 
 **Execution is paper-trading and backtesting only.** Live trading is hard-gated in
 code and requires explicit per-session owner approval (see `docs/decisions/ADR-0005`).
@@ -33,7 +34,8 @@ Requirements: Docker, Python 3.12, uv, Node 22 (pnpm provisioned via corepack).
 ## Architecture in one paragraph
 
 Everything environment-dependent sits behind a port (hexagonal architecture):
-`LLMProvider` (Ollama now, Bedrock/Anthropic later), `MarketDataSource`,
+`LLMProvider` (Bedrock now, Ollama as local fallback, direct APIs later),
+`MarketDataSource`,
 `BrokerAdapter` (paper simulators; live adapters gated), `SchedulerPort`.
 A single PostgreSQL instance stores the relational core, the event knowledge
 graph (typed edge tables), embeddings (pgvector), and market bars. The audit

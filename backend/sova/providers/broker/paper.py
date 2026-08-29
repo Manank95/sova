@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from finclaude.providers.base import (
+from sova.providers.base import (
     BrokerAdapter,
     FillResult,
     OrderRequest,

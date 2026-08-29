@@ -2,7 +2,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from finclaude.models import AuditLog
+from sova.models import AuditLog
 
 
 def record(

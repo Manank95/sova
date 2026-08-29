@@ -24,7 +24,7 @@
                  └───────────────────────────────────────────────┘
 ```
 
-The worker process (`finclaude.worker.main`) runs scheduled jobs (agents at
+The worker process (`sova.worker.main`) runs scheduled jobs (agents at
 their configured frequencies). Agents communicate over the `agent_messages`
 table (DB-backed bus, `FOR UPDATE SKIP LOCKED` polling) and share the event
 graph as common memory.

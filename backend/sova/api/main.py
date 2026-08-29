@@ -2,12 +2,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select, text
 
-import finclaude
-from finclaude.config import get_settings
-from finclaude.db import session_scope
-from finclaude.models import Event, Prediction, Strategy
+import sova
+from sova.config import get_settings
+from sova.db import session_scope
+from sova.models import Event, Prediction, Strategy
 
-app = FastAPI(title="fin-claude", version=finclaude.__version__)
+app = FastAPI(title="Sova", version=sova.__version__)
 
 app.add_middleware(
     CORSMiddleware,
@@ -19,7 +19,7 @@ app.add_middleware(
 
 @app.get("/version")
 def version() -> dict:
-    return {"name": "fin-claude", "version": finclaude.__version__, "mode": "paper"}
+    return {"name": "sova", "version": sova.__version__, "mode": "paper"}
 
 
 @app.get("/health")

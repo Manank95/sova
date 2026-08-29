@@ -1,6 +1,6 @@
 import httpx
 
-from finclaude.providers.base import LLMProvider, LLMResponse
+from sova.providers.base import LLMProvider, LLMResponse
 
 
 class OllamaLLM(LLMProvider):
@@ -25,18 +25,13 @@ class OllamaLLM(LLMProvider):
         self,
         messages: list[dict[str, str]],
         model: str | None = None,
-        temperature: float = 0.2,
+        temperature: float | None = None,
     ) -> LLMResponse:
         model = model or self._chat_model
-        resp = self._client.post(
-            "/api/chat",
-            json={
-                "model": model,
-                "messages": messages,
-                "stream": False,
-                "options": {"temperature": temperature},
-            },
-        )
+        payload: dict = {"model": model, "messages": messages, "stream": False}
+        if temperature is not None:
+            payload["options"] = {"temperature": temperature}
+        resp = self._client.post("/api/chat", json=payload)
         resp.raise_for_status()
         data = resp.json()
         return LLMResponse(

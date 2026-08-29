@@ -27,8 +27,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from finclaude.db import Base
-from finclaude.models._common import created_at_col, uuid_pk
+from sova.db import Base
+from sova.models._common import created_at_col, uuid_pk
 
 AGENT_KINDS = ("orchestrator", "research", "strategy", "risk", "tax", "ingest")
 SKILL_STATUSES = ("staged", "active", "retired")

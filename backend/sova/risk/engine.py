@@ -15,8 +15,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from finclaude.models import Portfolio, RiskLimit
-from finclaude.providers.base import LiveTradingLockedError
+from sova.models import Portfolio, RiskLimit
+from sova.providers.base import LiveTradingLockedError
 
 DEFAULT_MAX_POSITION_PCT = Decimal("10")
 

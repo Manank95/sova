@@ -2,25 +2,25 @@ services:
   db:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: finclaude
-      POSTGRES_PASSWORD: finclaude
-      POSTGRES_DB: finclaude
+      POSTGRES_USER: sova
+      POSTGRES_PASSWORD: sova
+      POSTGRES_DB: sova
     ports:
       - "5433:5432"
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U finclaude"]
+      test: ["CMD-SHELL", "pg_isready -U sova"]
       interval: 5s
       timeout: 3s
       retries: 20
 
   api:
     build: ./backend
-    command: ["uvicorn", "finclaude.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "sova.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
-      FINCLAUDE_DATABASE_URL: postgresql+psycopg://finclaude:finclaude@db:5432/finclaude
-      FINCLAUDE_OLLAMA_HOST: http://ollama:11434
+      SOVA_DATABASE_URL: postgresql+psycopg://sova:sova@db:5432/sova
+      SOVA_OLLAMA_HOST: http://ollama:11434
     ports:
       - "8000:8000"
     depends_on:
@@ -29,10 +29,10 @@ services:
 
   worker:
     build: ./backend
-    command: ["python", "-m", "finclaude.worker.main"]
+    command: ["python", "-m", "sova.worker.main"]
     environment:
-      FINCLAUDE_DATABASE_URL: postgresql+psycopg://finclaude:finclaude@db:5432/finclaude
-      FINCLAUDE_OLLAMA_HOST: http://ollama:11434
+      SOVA_DATABASE_URL: postgresql+psycopg://sova:sova@db:5432/sova
+      SOVA_OLLAMA_HOST: http://ollama:11434
     depends_on:
       db:
         condition: service_healthy

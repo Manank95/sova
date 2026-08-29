@@ -7,8 +7,8 @@ from sqlalchemy import BigInteger, CheckConstraint, Index, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from finclaude.db import Base
-from finclaude.models._common import created_at_col
+from sova.db import Base
+from sova.models._common import created_at_col
 
 
 class AuditLog(Base):

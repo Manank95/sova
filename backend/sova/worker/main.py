@@ -12,12 +12,12 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
-from finclaude.db import session_scope
-from finclaude.models import Agent, AgentRun
-from finclaude.providers.scheduler.local import LocalScheduler
-from finclaude.services import audit
+from sova.db import session_scope
+from sova.models import Agent, AgentRun
+from sova.providers.scheduler.local import LocalScheduler
+from sova.services import audit
 
-log = logging.getLogger("finclaude.worker")
+log = logging.getLogger("sova.worker")
 
 HEARTBEAT_AGENT_KEY = "system.heartbeat"
 
