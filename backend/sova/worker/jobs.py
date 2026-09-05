@@ -1,0 +1,125 @@
+"""Scheduled ingestion jobs. Every run is recorded as an agent_runs row under a
+per-source ingest agent so the dashboard can show freshness and failures."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+
+from sova.config import get_settings
+from sova.db import session_scope
+from sova.models import Agent, AgentRun, Instrument
+from sova.providers.base import SchedulerPort
+from sova.services import audit
+
+log = logging.getLogger("sova.jobs")
+
+
+def _ensure_agent(session, key: str, name: str) -> Agent:
+    agent = session.execute(select(Agent).where(Agent.key == key)).scalar_one_or_none()
+    if agent is None:
+        agent = Agent(key=key, name=name, kind="ingest", config={})
+        session.add(agent)
+        session.flush()
+    return agent
+
+
+def _record_run(agent_key: str, agent_name: str, fn) -> None:
+    """Run `fn(session)` inside a transaction and persist an agent_runs row."""
+    started = datetime.now(UTC)
+    with session_scope() as session:
+        agent = _ensure_agent(session, agent_key, agent_name)
+        run = AgentRun(agent_id=agent.id, trigger="schedule", status="running")
+        session.add(run)
+        session.flush()
+        try:
+            output = fn(session) or {}
+            run.status, run.output = "succeeded", output
+        except Exception as exc:
+            log.exception("job %s failed", agent_key)
+            run.status, run.error = "failed", f"{type(exc).__name__}: {exc}"
+        run.finished_at = datetime.now(UTC)
+        audit.record(
+            session,
+            actor_kind="system",
+            actor_id=agent_key,
+            action=f"job.{run.status}",
+            object_type="agent_run",
+            object_id=str(run.id),
+            context={"seconds": (run.finished_at - started).total_seconds()},
+        )
+
+
+def job_ingest_news() -> None:
+    from sova.ingestion.news.service import ingest_source
+    from sova.ingestion.registry import build_news_sources
+
+    def run(session):
+        settings = get_settings()
+        since = datetime.now(UTC) - timedelta(days=2)
+        summary = {}
+        for source in build_news_sources(settings, session):
+            if not source.is_configured():
+                continue
+            try:
+                stats = ingest_source(session, source, since=since, limit=100)
+                summary[source.name] = stats.as_dict()
+            except Exception as exc:
+                summary[source.name] = {"error": f"{type(exc).__name__}: {exc}"}
+        return summary
+
+    _record_run("ingest.news", "News ingestion", run)
+
+
+def job_ingest_bars(asset_classes: tuple[str, ...], timeframe: str = "1d", days: int = 7) -> None:
+    from sova.ingestion.marketdata.service import upsert_bars
+    from sova.ingestion.registry import build_market_data
+
+    def run(session):
+        settings = get_settings()
+        chain = build_market_data(settings)
+        end = datetime.now(UTC)
+        start = end - timedelta(days=days)
+        instruments = (
+            session.execute(
+                select(Instrument).where(
+                    Instrument.is_active.is_(True), Instrument.asset_class.in_(asset_classes)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        summary = {}
+        for inst in instruments:
+            try:
+                bars = chain.get_bars(
+                    inst.symbol, timeframe, start, end, asset_class=inst.asset_class
+                )
+                summary[inst.symbol] = {
+                    "bars": upsert_bars(session, inst, timeframe, bars, chain.last_source or "?"),
+                    "source": chain.last_source,
+                }
+            except Exception as exc:
+                summary[inst.symbol] = {"error": f"{type(exc).__name__}: {exc}"}
+        return summary
+
+    _record_run(f"ingest.bars.{'_'.join(asset_classes)}", f"Bars {','.join(asset_classes)}", run)
+
+
+def register_ingestion_jobs(scheduler: SchedulerPort) -> None:
+    # News/OSINT: every 15 minutes (latency-tolerant by design).
+    scheduler.add_cron_job("ingest.news", "*/15 * * * *", job_ingest_news)
+    # US session close (16:00 ET) -> 21:15 UTC covers both DST states with a margin.
+    scheduler.add_cron_job(
+        "bars.us", "15 21 * * 1-5", lambda: job_ingest_bars(("equity", "etf", "index", "future"))
+    )
+    # India close (15:30 IST = 10:00 UTC).
+    scheduler.add_cron_job("bars.in", "15 10 * * 1-5", lambda: job_ingest_bars(("equity", "index")))
+    # Crypto + forex: every 4 hours.
+    scheduler.add_cron_job(
+        "bars.24x7",
+        "5 */4 * * *",
+        lambda: job_ingest_bars(("crypto", "forex"), timeframe="1h", days=3),
+    )

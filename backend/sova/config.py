@@ -28,6 +28,29 @@ class Settings(BaseSettings):
     # Must match models/_common.EMBEDDING_DIM and the DB vector columns.
     embedding_dim: int = 1024
 
+    # --- Data & news providers (blank = source disabled, never fatal) ---
+    fred_api_key: str = ""
+    eia_api_key: str = ""
+    tiingo_api_key: str = ""
+    marketaux_api_key: str = ""
+    alphavantage_api_key: str = ""
+    twelvedata_api_key: str = ""
+    massive_api_key: str = ""
+    alpaca_api_key: str = ""
+    alpaca_api_secret: str = ""
+    alpaca_base_url: str = "https://paper-api.alpaca.markets"
+    alpaca_data_url: str = "https://data.alpaca.markets"
+    public_api_key: str = ""
+    public_api_secret: str = ""
+    # SEC asks for a descriptive User-Agent with contact info on EDGAR requests.
+    edgar_user_agent: str = "Sova personal-research contact@example.com"
+    # Comma-separated http://user:pass@host:port; used only after a throttle.
+    webshare_proxies: str = ""
+
+    @property
+    def proxy_list(self) -> list[str]:
+        return [p.strip() for p in self.webshare_proxies.split(",") if p.strip()]
+
     # 'paper' is the only mode this codebase will execute. The live gate is
     # structural (see risk engine + BrokerAdapter), not just configuration.
     execution_mode: str = "paper"

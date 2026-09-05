@@ -1,0 +1,51 @@
+# Seed instruments (Sova canonical symbols = Yahoo format). `constraints` are
+# enforced structurally by the risk engine (leveraged ETFs: max holding days).
+instruments:
+  # US index ETFs + their 3x leveraged versions
+  - {symbol: SPY,  exchange: ARCA,   asset_class: etf, currency: USD, name: SPDR S&P 500}
+  - {symbol: QQQ,  exchange: NASDAQ, asset_class: etf, currency: USD, name: Invesco QQQ}
+  - {symbol: IWM,  exchange: ARCA,   asset_class: etf, currency: USD, name: iShares Russell 2000}
+  - {symbol: TNA,  exchange: ARCA,   asset_class: etf, currency: USD, name: Direxion Small Cap Bull 3X,
+     constraints: {leveraged: 3, direction: bull, underlying: IWM, max_holding_days: 1}}
+  - {symbol: TZA,  exchange: ARCA,   asset_class: etf, currency: USD, name: Direxion Small Cap Bear 3X,
+     constraints: {leveraged: 3, direction: bear, underlying: IWM, max_holding_days: 1}}
+  - {symbol: SOXL, exchange: ARCA,   asset_class: etf, currency: USD, name: Direxion Semiconductor Bull 3X,
+     constraints: {leveraged: 3, direction: bull, underlying: SOXX, max_holding_days: 1}}
+  - {symbol: SOXS, exchange: ARCA,   asset_class: etf, currency: USD, name: Direxion Semiconductor Bear 3X,
+     constraints: {leveraged: 3, direction: bear, underlying: SOXX, max_holding_days: 1}}
+  - {symbol: SOXX, exchange: NASDAQ, asset_class: etf, currency: USD, name: iShares Semiconductor}
+  # Energy / commodities
+  - {symbol: CL=F, exchange: NYMEX, asset_class: future, currency: USD, name: WTI Crude Oil Futures}
+  - {symbol: BZ=F, exchange: ICE,   asset_class: future, currency: USD, name: Brent Crude Futures}
+  - {symbol: NG=F, exchange: NYMEX, asset_class: future, currency: USD, name: Natural Gas Futures}
+  - {symbol: GC=F, exchange: COMEX, asset_class: future, currency: USD, name: Gold Futures}
+  - {symbol: SI=F, exchange: COMEX, asset_class: future, currency: USD, name: Silver Futures}
+  - {symbol: HG=F, exchange: COMEX, asset_class: future, currency: USD, name: Copper Futures}
+  - {symbol: USO,  exchange: ARCA,  asset_class: etf, currency: USD, name: United States Oil Fund}
+  - {symbol: BNO,  exchange: ARCA,  asset_class: etf, currency: USD, name: United States Brent Oil Fund}
+  - {symbol: GLD,  exchange: ARCA,  asset_class: etf, currency: USD, name: SPDR Gold Shares}
+  - {symbol: XLE,  exchange: ARCA,  asset_class: etf, currency: USD, name: Energy Select Sector SPDR}
+  # US mega-caps for entity linking smoke tests
+  - {symbol: AAPL, exchange: NASDAQ, asset_class: equity, currency: USD, name: Apple}
+  - {symbol: MSFT, exchange: NASDAQ, asset_class: equity, currency: USD, name: Microsoft}
+  - {symbol: NVDA, exchange: NASDAQ, asset_class: equity, currency: USD, name: NVIDIA}
+  - {symbol: XOM,  exchange: NYSE,   asset_class: equity, currency: USD, name: Exxon Mobil}
+  - {symbol: TSLA, exchange: NASDAQ, asset_class: equity, currency: USD, name: Tesla}
+  # India
+  - {symbol: ^NSEI,        exchange: NSE, asset_class: index,  currency: INR, name: NIFTY 50}
+  - {symbol: ^BSESN,       exchange: BSE, asset_class: index,  currency: INR, name: BSE SENSEX}
+  - {symbol: RELIANCE.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Reliance Industries}
+  - {symbol: TCS.NS,       exchange: NSE, asset_class: equity, currency: INR, name: Tata Consultancy Services}
+  - {symbol: HDFCBANK.NS,  exchange: NSE, asset_class: equity, currency: INR, name: HDFC Bank}
+  - {symbol: INFY.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Infosys}
+  - {symbol: ONGC.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Oil & Natural Gas Corp}
+  # Crypto
+  - {symbol: BTC-USD, exchange: CRYPTO, asset_class: crypto, currency: USD, name: Bitcoin}
+  - {symbol: ETH-USD, exchange: CRYPTO, asset_class: crypto, currency: USD, name: Ethereum}
+  - {symbol: SOL-USD, exchange: CRYPTO, asset_class: crypto, currency: USD, name: Solana}
+  # Forex
+  - {symbol: EURUSD=X, exchange: FX, asset_class: forex, currency: USD, name: EUR/USD}
+  - {symbol: USDJPY=X, exchange: FX, asset_class: forex, currency: JPY, name: USD/JPY}
+  - {symbol: USDINR=X, exchange: FX, asset_class: forex, currency: INR, name: USD/INR}
+  - {symbol: GBPUSD=X, exchange: FX, asset_class: forex, currency: USD, name: GBP/USD}
+  - {symbol: DX-Y.NYB, exchange: ICE, asset_class: index, currency: USD, name: US Dollar Index}

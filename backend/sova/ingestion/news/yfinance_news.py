@@ -1,0 +1,176 @@
+"""yfinance ticker-news adapter (no key) — ticker-specific headlines for the
+active equity / ETF / index watchlist.
+
+Uses `yfinance.Ticker(sym).get_news()` (unofficial Yahoo endpoint; owner-
+verified reliable). Yahoo has shipped two payload shapes and yfinance passes
+both through, so both are normalised:
+  * current: {"id", "content": {"title", "summary", "pubDate" ISO,
+              "canonicalUrl": {"url"}, "provider": {"displayName"}}}
+  * legacy:  {"uuid", "title", "link", "providerPublishTime" epoch, "publisher"}
+The Yahoo call is injectable (`fetch_fn(symbol) -> list[dict]`) so tests and
+dry runs need no network. One budget unit per symbol (30/min); an article seen
+under several symbols is merged into one item carrying all of them. If the
+budget runs out mid-watchlist the partial result is returned (logged) so a
+long watchlist degrades instead of failing.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from sova.ingestion.news._common import clean_text, clean_title, clean_url, is_newer, parse_utc
+from sova.ingestion.ratelimit import BudgetExhausted, RateBudget
+from sova.providers.base import NewsItem, NewsSource, SourceCheck, SourceUnavailable
+
+log = logging.getLogger(__name__)
+
+WATCHLIST_ASSET_CLASSES = ("equity", "etf", "index")
+FetchFn = Callable[[str], list[dict]]
+
+
+class YFinanceTickerNewsSource(NewsSource):
+    name = "yfinance.news"
+    kind = "api"
+
+    def __init__(
+        self,
+        symbols: list[str],
+        fetch_fn: FetchFn | None = None,
+        budget: RateBudget | None = None,
+        per_symbol: int = 10,
+    ):
+        self._symbols = list(dict.fromkeys(s.strip() for s in symbols if s and s.strip()))
+        self._per_symbol = max(1, per_symbol)
+        self._fetch_fn = fetch_fn or (lambda sym: _yahoo_news(sym, self._per_symbol))
+        self._budget = budget or RateBudget(self.name, per_minute=30)
+
+    @property
+    def symbols(self) -> list[str]:
+        return list(self._symbols)
+
+    def fetch(self, since: datetime | None, limit: int = 100) -> list[NewsItem]:
+        merged: dict[str, NewsItem] = {}
+        failures: list[str] = []
+        processed = 0
+        for symbol in self._symbols:
+            try:
+                self._budget.consume()
+            except BudgetExhausted:
+                if processed == 0:
+                    raise
+                log.warning("%s: budget exhausted after %d symbols", self.name, processed)
+                break
+            processed += 1
+            try:
+                rows = self._fetch_fn(symbol)
+            except Exception as exc:  # one bad ticker must not sink the watchlist
+                failures.append(f"{symbol}: {type(exc).__name__}: {exc}")
+                log.warning("%s: %s failed: %s", self.name, symbol, exc)
+                continue
+            for row in rows or []:
+                item = normalise_item(row, symbol)
+                if item is None or not is_newer(item.published_at, since):
+                    continue
+                key = item.external_id or item.url or item.title
+                existing = merged.get(key)
+                if existing is not None:
+                    if symbol not in existing.symbols:
+                        existing.symbols.append(symbol)
+                    continue
+                merged[key] = item
+        if failures and len(failures) == processed:
+            raise SourceUnavailable(f"{self.name}: all {processed} symbols failed: {failures[:3]}")
+        items = sorted(
+            merged.values(),
+            key=lambda i: i.published_at or datetime.min.replace(tzinfo=UTC),
+            reverse=True,
+        )
+        return items[:limit]
+
+    def check(self) -> SourceCheck:
+        if not self._symbols:
+            return SourceCheck(self.name, True, "watchlist empty; nothing to fetch")
+        symbol = self._symbols[0]
+        try:
+            self._budget.consume()
+            rows = self._fetch_fn(symbol) or []
+            return SourceCheck(self.name, True, f"{len(rows)} items for {symbol}")
+        except Exception as exc:
+            return SourceCheck(self.name, False, f"{type(exc).__name__}: {exc}")
+
+
+def normalise_item(row: object, symbol: str) -> NewsItem | None:
+    """Map either Yahoo payload shape to a NewsItem; None if there is no title."""
+    if not isinstance(row, dict):
+        return None
+    content = row.get("content")
+    if isinstance(content, dict):
+        title = clean_title(content.get("title"))
+        url = clean_url(_nested(content, "canonicalUrl", "url")
+                        or _nested(content, "clickThroughUrl", "url"))
+        published = parse_utc(content.get("pubDate") or content.get("displayTime"))
+        text = clean_text(content.get("summary") or content.get("description"))
+        provider = clean_text(_nested(content, "provider", "displayName"), 100)
+        external_id = row.get("id") or content.get("id")
+        schema = "content"
+    else:
+        title = clean_title(row.get("title"))
+        url = clean_url(row.get("link"))
+        published = parse_utc(row.get("providerPublishTime"))
+        text = clean_text(row.get("summary"))
+        provider = clean_text(row.get("publisher"), 100)
+        external_id = row.get("uuid")
+        schema = "legacy"
+    if not title:
+        return None
+    return NewsItem(
+        title=title,
+        url=url,
+        published_at=published,
+        text=text,
+        external_id=clean_text(external_id, 100) or url,
+        symbols=[symbol],
+        raw={"provider": provider, "schema": schema, "watch_symbol": symbol},
+    )
+
+
+def _nested(obj: dict, *keys: str) -> object:
+    for key in keys:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj
+
+
+def _yahoo_news(symbol: str, count: int) -> list[dict]:
+    import yfinance as yf
+
+    ticker = yf.Ticker(symbol)
+    try:
+        return ticker.get_news(count=count)
+    except TypeError:  # older yfinance without `count`
+        return ticker.news
+
+
+def build_all(settings, session=None) -> list[NewsSource]:
+    """Watchlist = active equity/ETF/index instruments; nothing without a session."""
+    symbols: list[str] = []
+    if session is not None:
+        from sqlalchemy import select
+
+        from sova.models import Instrument
+
+        stmt = (
+            select(Instrument.symbol)
+            .where(
+                Instrument.is_active.is_(True),
+                Instrument.asset_class.in_(WATCHLIST_ASSET_CLASSES),
+            )
+            .order_by(Instrument.symbol)
+        )
+        symbols = [s for s in session.execute(stmt).scalars().all() if s]
+    if not symbols:
+        return []
+    return [YFinanceTickerNewsSource(symbols)]

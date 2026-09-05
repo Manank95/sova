@@ -27,7 +27,7 @@ from sova.db import Base
 from sova.models._common import created_at_col, uuid_pk
 
 STRATEGY_FAMILIES = ("quant", "algo", "short_term", "long_term", "ai", "custom")
-STRATEGY_STATUSES = ("draft", "staged", "backtest", "paper", "live", "retired")
+STRATEGY_STATUSES = ("draft", "staged", "backtest", "paper", "paused", "live", "retired")
 SIGNAL_ACTIONS = ("buy", "sell", "close", "hold", "rebalance")
 DECISION_STATUSES = ("proposed", "approved", "rejected", "expired", "executed")
 ORDER_STATUSES = ("new", "submitted", "partially_filled", "filled", "cancelled", "rejected")
@@ -56,7 +56,7 @@ class Strategy(Base):
             name="family",
         ),
         CheckConstraint(
-            "status IN ('draft','staged','backtest','paper','live','retired')",
+            "status IN ('draft','staged','backtest','paper','paused','live','retired')",
             name="status",
         ),
     )
@@ -145,6 +145,9 @@ class Order(Base):
     portfolio_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("portfolios.id"), nullable=False, index=True
     )
+    strategy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("strategies.id"), index=True
+    )
     instrument_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("instruments.id"), nullable=False
     )
@@ -200,6 +203,9 @@ class Lot(Base):
     portfolio_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("portfolios.id"), nullable=False, index=True
     )
+    strategy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("strategies.id"), index=True
+    )
     instrument_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("instruments.id"), nullable=False, index=True
     )
@@ -218,13 +224,16 @@ class Lot(Base):
 
 
 class Position(Base):
-    """Current holdings per portfolio+instrument, maintained by execution service."""
+    """Current holdings per portfolio+strategy+instrument (attribution stays honest)."""
 
     __tablename__ = "positions"
 
     id: Mapped[uuid.UUID] = uuid_pk()
     portfolio_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("portfolios.id"), nullable=False
+    )
+    strategy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("strategies.id"), index=True
     )
     instrument_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("instruments.id"), nullable=False
@@ -233,7 +242,13 @@ class Position(Base):
     avg_cost: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
     updated_at: Mapped[datetime] = created_at_col()
 
-    __table_args__ = (UniqueConstraint("portfolio_id", "instrument_id"),)
+    __table_args__ = (
+        # Per-strategy attribution; NULL strategy = manual/owner position. NULLS
+        # NOT DISTINCT keeps the manual bucket unique too (PG15+).
+        UniqueConstraint(
+            "portfolio_id", "strategy_id", "instrument_id", postgresql_nulls_not_distinct=True
+        ),
+    )
 
 
 class Allocation(Base):

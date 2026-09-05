@@ -1,0 +1,53 @@
+# Seed entities for the knowledge graph. Countries carry iso2 for the world map.
+entities:
+  - {kind: country, name: United States, canonical: {iso2: US}, tags: [g7, reserve_currency]}
+  - {kind: country, name: India, canonical: {iso2: IN}, tags: [emerging, oil_importer]}
+  - {kind: country, name: China, canonical: {iso2: CN}, tags: [oil_importer, manufacturing]}
+  - {kind: country, name: Russia, canonical: {iso2: RU}, tags: [oil_exporter, sanctioned]}
+  - {kind: country, name: Iran, canonical: {iso2: IR}, tags: [oil_exporter, sanctioned, hormuz]}
+  - {kind: country, name: Saudi Arabia, canonical: {iso2: SA}, tags: [opec, oil_exporter]}
+  - {kind: country, name: Israel, canonical: {iso2: IL}, tags: [middle_east]}
+  - {kind: country, name: Ukraine, canonical: {iso2: UA}, tags: [conflict, grain_exporter]}
+  - {kind: country, name: Taiwan, canonical: {iso2: TW}, tags: [semiconductors]}
+  - {kind: country, name: Japan, canonical: {iso2: JP}, tags: [g7]}
+  - {kind: country, name: United Kingdom, canonical: {iso2: GB}, tags: [g7]}
+  - {kind: country, name: Germany, canonical: {iso2: DE}, tags: [g7, eu]}
+  - {kind: country, name: European Union, canonical: {iso2: EU}, tags: [bloc]}
+  - {kind: country, name: Venezuela, canonical: {iso2: VE}, tags: [oil_exporter, sanctioned]}
+  - {kind: country, name: Iraq, canonical: {iso2: IQ}, tags: [opec, oil_exporter]}
+  - {kind: country, name: Qatar, canonical: {iso2: QA}, tags: [lng_exporter]}
+  - {kind: country, name: Brazil, canonical: {iso2: BR}, tags: [emerging, commodities]}
+  - {kind: commodity, name: Crude Oil, canonical: {symbols: [CL=F, BZ=F]}, tags: [energy]}
+  - {kind: commodity, name: Natural Gas, canonical: {symbols: [NG=F]}, tags: [energy]}
+  - {kind: commodity, name: Gold, canonical: {symbols: [GC=F]}, tags: [metals, safe_haven]}
+  - {kind: commodity, name: Silver, canonical: {symbols: [SI=F]}, tags: [metals]}
+  - {kind: commodity, name: Copper, canonical: {symbols: [HG=F]}, tags: [metals, industrial]}
+  - {kind: commodity, name: Wheat, canonical: {symbols: [ZW=F]}, tags: [agri]}
+  - {kind: commodity, name: Lithium, canonical: {}, tags: [battery_metals]}
+  - {kind: commodity, name: Uranium, canonical: {}, tags: [energy]}
+  - {kind: org, name: OPEC, canonical: {}, tags: [energy, cartel]}
+  - {kind: org, name: Federal Reserve, canonical: {}, tags: [central_bank, US]}
+  - {kind: org, name: Reserve Bank of India, canonical: {}, tags: [central_bank, IN]}
+  - {kind: org, name: European Central Bank, canonical: {}, tags: [central_bank, EU]}
+  - {kind: org, name: SEC, canonical: {}, tags: [regulator, US]}
+  - {kind: org, name: SEBI, canonical: {}, tags: [regulator, IN]}
+  - {kind: company, name: Apple, canonical: {ticker: AAPL}, tags: [tech]}
+  - {kind: company, name: Microsoft, canonical: {ticker: MSFT}, tags: [tech]}
+  - {kind: company, name: NVIDIA, canonical: {ticker: NVDA}, tags: [tech, semiconductors]}
+  - {kind: company, name: Exxon Mobil, canonical: {ticker: XOM}, tags: [energy]}
+  - {kind: company, name: Tesla, canonical: {ticker: TSLA}, tags: [ev, autos]}
+  - {kind: company, name: Reliance Industries, canonical: {ticker: RELIANCE.NS}, tags: [india, energy, conglomerate]}
+  - {kind: company, name: Tata Consultancy Services, canonical: {ticker: TCS.NS}, tags: [india, it]}
+  - {kind: company, name: HDFC Bank, canonical: {ticker: HDFCBANK.NS}, tags: [india, banking]}
+  - {kind: company, name: Infosys, canonical: {ticker: INFY.NS}, tags: [india, it]}
+  - {kind: sector, name: Energy, canonical: {gics: 10}, tags: []}
+  - {kind: sector, name: Materials, canonical: {gics: 15}, tags: []}
+  - {kind: sector, name: Industrials, canonical: {gics: 20}, tags: []}
+  - {kind: sector, name: Consumer Discretionary, canonical: {gics: 25}, tags: []}
+  - {kind: sector, name: Consumer Staples, canonical: {gics: 30}, tags: []}
+  - {kind: sector, name: Health Care, canonical: {gics: 35}, tags: []}
+  - {kind: sector, name: Financials, canonical: {gics: 40}, tags: []}
+  - {kind: sector, name: Information Technology, canonical: {gics: 45}, tags: []}
+  - {kind: sector, name: Communication Services, canonical: {gics: 50}, tags: []}
+  - {kind: sector, name: Utilities, canonical: {gics: 55}, tags: []}
+  - {kind: sector, name: Real Estate, canonical: {gics: 60}, tags: []}

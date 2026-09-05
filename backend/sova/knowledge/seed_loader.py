@@ -1,0 +1,168 @@
+"""Load the domain seed pack into the database (idempotent).
+
+- knowledge/seed/*.yaml   -> sources, instruments, entities
+- knowledge/seed/skills/*.md -> skills + skill_versions (v1 active) that every
+  finance agent loads as baseline domain knowledge (sector taxonomy, market
+  calendars, macro/commodity/forex playbooks, instrument constraints, ...).
+
+Re-running updates YAML-backed rows in place and creates a new *staged* skill
+version only when a markdown file's content changed (promotion stays explicit).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+import yaml
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from sova.models import Entity, Instrument, Skill, SkillVersion, Source
+
+SEED_DIR = Path(__file__).parent / "seed"
+
+
+@dataclass
+class SeedReport:
+    sources: int = 0
+    instruments: int = 0
+    entities: int = 0
+    skills_created: int = 0
+    skill_versions_created: int = 0
+    skill_versions_unchanged: int = 0
+    notes: list[str] = field(default_factory=list)
+
+
+def _load_yaml(name: str) -> dict:
+    path = SEED_DIR / name
+    if not path.exists():
+        return {}
+    return yaml.safe_load(path.read_text()) or {}
+
+
+def seed_sources(session: Session, report: SeedReport) -> None:
+    for feed in _load_yaml("sources.yaml").get("rss", []):
+        row = session.execute(
+            select(Source).where(Source.name == feed["name"])
+        ).scalar_one_or_none()
+        if row is None:
+            row = Source(kind="rss", name=feed["name"], url=feed["url"], config={})
+            session.add(row)
+        row.url = feed["url"]
+        row.config = {
+            **row.config,
+            "tags": feed.get("tags", []),
+            "schedule": feed.get("schedule", "*/15 * * * *"),
+        }
+        report.sources += 1
+
+
+def seed_entities(session: Session, report: SeedReport) -> dict[str, Entity]:
+    by_ticker: dict[str, Entity] = {}
+    for spec in _load_yaml("entities.yaml").get("entities", []):
+        row = session.execute(
+            select(Entity).where(Entity.kind == spec["kind"], Entity.name == spec["name"])
+        ).scalar_one_or_none()
+        if row is None:
+            row = Entity(kind=spec["kind"], name=spec["name"])
+            session.add(row)
+        row.canonical = spec.get("canonical", {}) or {}
+        row.tags = spec.get("tags", []) or []
+        session.flush()
+        if ticker := row.canonical.get("ticker"):
+            by_ticker[ticker] = row
+        for sym in row.canonical.get("symbols", []) or []:
+            by_ticker[sym] = row
+        report.entities += 1
+    return by_ticker
+
+
+def seed_instruments(
+    session: Session, report: SeedReport, entity_by_ticker: dict[str, Entity]
+) -> None:
+    for spec in _load_yaml("instruments.yaml").get("instruments", []):
+        row = session.execute(
+            select(Instrument).where(
+                Instrument.symbol == spec["symbol"], Instrument.exchange == spec.get("exchange", "")
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            row = Instrument(
+                symbol=spec["symbol"],
+                exchange=spec.get("exchange", ""),
+                asset_class=spec["asset_class"],
+                currency=spec.get("currency", "USD"),
+            )
+            session.add(row)
+        row.asset_class = spec["asset_class"]
+        row.currency = spec.get("currency", "USD")
+        row.name = spec.get("name")
+        row.constraints = spec.get("constraints", {}) or {}
+        ent = entity_by_ticker.get(spec["symbol"])
+        if ent is not None:
+            row.entity_id = ent.id
+        report.instruments += 1
+
+
+def seed_skills(session: Session, report: SeedReport) -> None:
+    skills_dir = SEED_DIR / "skills"
+    if not skills_dir.exists():
+        report.notes.append("no skills/ directory in seed pack")
+        return
+    for path in sorted(p for p in skills_dir.glob("*.md") if p.name != "README.md"):
+        key = f"seed.{path.stem}"
+        content = path.read_text()
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        title = next(
+            (ln.lstrip("# ").strip() for ln in content.splitlines() if ln.startswith("#")),
+            path.stem,
+        )
+
+        skill = session.execute(select(Skill).where(Skill.key == key)).scalar_one_or_none()
+        if skill is None:
+            skill = Skill(key=key, name=title[:200])
+            session.add(skill)
+            session.flush()
+            report.skills_created += 1
+
+        versions = (
+            session.execute(
+                select(SkillVersion)
+                .where(SkillVersion.skill_id == skill.id)
+                .order_by(SkillVersion.version.desc())
+            )
+            .scalars()
+            .all()
+        )
+        if any(v.params.get("sha256") == digest for v in versions):
+            report.skill_versions_unchanged += 1
+            continue
+        next_version = (versions[0].version + 1) if versions else 1
+        # First version of a seed skill is active by definition; later edits are
+        # staged so promotion remains an explicit, evidenced step (ADR-0003 spirit).
+        status = "active" if not versions else "staged"
+        session.add(
+            SkillVersion(
+                skill_id=skill.id,
+                version=next_version,
+                content=content,
+                params={"sha256": digest, "source_file": path.name},
+                status=status,
+                parent_version_id=versions[0].id if versions else None,
+                promoted_at=datetime.now(UTC) if status == "active" else None,
+                evaluation={"origin": "seed pack"},
+            )
+        )
+        report.skill_versions_created += 1
+
+
+def run_seed(session: Session) -> SeedReport:
+    report = SeedReport()
+    seed_sources(session, report)
+    by_ticker = seed_entities(session, report)
+    seed_instruments(session, report, by_ticker)
+    seed_skills(session, report)
+    return report

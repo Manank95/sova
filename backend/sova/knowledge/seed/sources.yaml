@@ -1,0 +1,58 @@
+# News/OSINT feeds loaded by `sova seed`. RSS URLs are verified by `sova check-sources`;
+# feeds that fail the check are flagged, not fatal. Owner-trusted: Bloomberg, CNBC,
+# Motley Fool, Yahoo Finance. Others cover geopolitics, energy, India, crypto, tech.
+rss:
+  - name: rss.bloomberg.markets
+    url: https://feeds.bloomberg.com/markets/news.rss
+    tags: [finance, owner_trusted]
+  - name: rss.bloomberg.politics
+    url: https://feeds.bloomberg.com/politics/news.rss
+    tags: [geopolitics, owner_trusted]
+  - name: rss.bloomberg.economics
+    url: https://feeds.bloomberg.com/economics/news.rss
+    tags: [macro, owner_trusted]
+  - name: rss.cnbc.top
+    url: https://www.cnbc.com/id/100003114/device/rss/rss.html
+    tags: [finance, owner_trusted]
+  - name: rss.cnbc.finance
+    url: https://www.cnbc.com/id/10000664/device/rss/rss.html
+    tags: [finance, owner_trusted]
+  - name: rss.cnbc.economy
+    url: https://www.cnbc.com/id/20910258/device/rss/rss.html
+    tags: [macro, owner_trusted]
+  - name: rss.cnbc.world
+    url: https://www.cnbc.com/id/100727362/device/rss/rss.html
+    tags: [geopolitics, owner_trusted]
+  - name: rss.fool.headlines
+    url: https://www.fool.com/feeds/index.aspx
+    tags: [finance, owner_trusted]
+  - name: rss.yahoo.finance
+    url: https://finance.yahoo.com/news/rssindex
+    tags: [finance, owner_trusted]
+  - name: rss.bbc.world
+    url: https://feeds.bbci.co.uk/news/world/rss.xml
+    tags: [geopolitics]
+  - name: rss.aljazeera.all
+    url: https://www.aljazeera.com/xml/rss/all.xml
+    tags: [geopolitics]
+  - name: rss.oilprice.main
+    url: https://oilprice.com/rss/main
+    tags: [energy, commodities]
+  - name: rss.economictimes.markets
+    url: https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms
+    tags: [india, finance]
+  - name: rss.moneycontrol.markets
+    url: https://www.moneycontrol.com/rss/marketreports.xml
+    tags: [india, finance]
+  - name: rss.coindesk
+    url: https://www.coindesk.com/arc/outboundfeeds/rss/
+    tags: [crypto]
+  - name: rss.techcrunch
+    url: https://techcrunch.com/feed/
+    tags: [tech]
+  - name: rss.federalreserve.press
+    url: https://www.federalreserve.gov/feeds/press_all.xml
+    tags: [macro, official]
+  - name: rss.sec.press
+    url: https://www.sec.gov/news/pressreleases.rss
+    tags: [regulation, official]

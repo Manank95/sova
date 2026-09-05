@@ -22,7 +22,7 @@ class LLMResponse:
 
 
 class LLMProvider(ABC):
-    """Chat + embeddings. Implementations: Ollama (now), Bedrock/Anthropic (later)."""
+    """Chat + embeddings. Implementations: Bedrock (default), Ollama, echo."""
 
     name: str
 
@@ -40,6 +40,17 @@ class LLMProvider(ABC):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+# ------------------------------------------------------------------ Source check
+@dataclass
+class SourceCheck:
+    """Result of a connectivity probe, shown by `sova check-sources`."""
+
+    name: str
+    ok: bool
+    detail: str
+    configured: bool = True  # False when the source needs a key that is blank
+
+
 # ------------------------------------------------------------------- Market data
 @dataclass
 class BarData:
@@ -52,14 +63,67 @@ class BarData:
 
 
 class MarketDataSource(ABC):
-    """Historical/delayed bars. Implementations arrive in Phase 1 ingestion."""
+    """Historical/delayed bars for a set of asset classes.
+
+    `symbol` is Sova's canonical symbol (e.g. 'AAPL', 'RELIANCE.NS', 'CL=F',
+    'BTC-USD', 'EURUSD=X'); adapters translate to vendor formats internally.
+    Adapters raise `SourceUnavailable` for quota/auth/network failures so the
+    fallback chain can move on; they return [] for "no data for this symbol".
+    """
 
     name: str
+    asset_classes: frozenset[str] = frozenset()
+
+    def supports(self, asset_class: str) -> bool:
+        return not self.asset_classes or asset_class in self.asset_classes
+
+    def is_configured(self) -> bool:
+        """False when a required API key is blank; the chain skips such sources
+        and `check-sources` lists them as SKIP instead of FAIL."""
+        return True
 
     @abstractmethod
     def get_bars(
         self, symbol: str, timeframe: str, start: datetime, end: datetime
     ) -> list[BarData]: ...
+
+    @abstractmethod
+    def check(self) -> SourceCheck: ...
+
+
+class SourceUnavailable(RuntimeError):
+    """Quota exhausted, auth failed, or network down — try the next source."""
+
+
+# -------------------------------------------------------------------------- News
+@dataclass
+class NewsItem:
+    """One raw item from any news/OSINT source, before dedup/canonicalization."""
+
+    title: str
+    url: str | None
+    published_at: datetime | None
+    text: str | None = None
+    external_id: str | None = None
+    symbols: list[str] = field(default_factory=list)
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+class NewsSource(ABC):
+    """Pull-based news/OSINT source. Each call returns items newer than `since`
+    (best effort; the ingestion service dedups by content hash anyway)."""
+
+    name: str
+    kind: str = "api"  # matches sources.kind CHECK
+
+    def is_configured(self) -> bool:
+        return True
+
+    @abstractmethod
+    def fetch(self, since: datetime | None, limit: int = 100) -> list[NewsItem]: ...
+
+    @abstractmethod
+    def check(self) -> SourceCheck: ...
 
 
 # ------------------------------------------------------------------------ Broker
