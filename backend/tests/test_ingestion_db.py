@@ -157,3 +157,49 @@ def test_positions_are_attributed_per_strategy(db_session):
                 )
             )
             db_session.flush()
+
+
+def test_linker_word_boundaries_and_aliases(db_session):
+    from sova.models import Entity
+
+    run_seed(db_session)
+    res = link(
+        db_session,
+        "Goldman Sachs upgrades Apple's outlook; tell us more about Indiana and Silver Lake",
+    )
+    assert res.commodities == [] and res.countries == []  # no Gold, no US, no India, no Silver
+    names = {db_session.get(Entity, e).name for e in res.entity_ids}
+    assert "Apple" in names and "Gold" not in names
+
+    res2 = link(db_session, "OPEC+ and the Fed both meet this week; RBI holds; U.S. crude jumps")
+    names2 = {db_session.get(Entity, e).name for e in res2.entity_ids}
+    assert {
+        "OPEC",
+        "Federal Reserve",
+        "Reserve Bank of India",
+        "Crude Oil",
+        "United States",
+    } <= names2
+    assert res2.countries == ["US"]
+
+
+def test_event_type_hint_beats_keyword_taxonomy(db_session):
+    import uuid
+
+    from sova.ingestion.events.canonicalizer import dedup_key
+
+    run_seed(db_session)
+    nonce = uuid.uuid4().hex[:8]
+    title = f"Europe fought Russian forces near border town {nonce}"
+    item = NewsItem(
+        title,
+        f"https://g/{nonce}",
+        NOW,
+        None,
+        raw={"event_type_hint": "geopolitics.conflict", "goldstein": -10},
+    )
+    ingest_source(db_session, FakeNews([item]))
+    ev = db_session.execute(
+        select(Event).where(Event.dedup_key == dedup_key(title, NOW))
+    ).scalar_one()
+    assert ev.event_type == "geopolitics.conflict" and "geopolitics.conflict" in ev.tags

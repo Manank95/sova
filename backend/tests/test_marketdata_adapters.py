@@ -66,21 +66,52 @@ def network_failure(request: httpx.Request) -> httpx.Response:
 
 # ------------------------------------------------------------------ Alpaca
 ALPACA_STOCK_PAGE1 = {
-    "bars": [{"t": "2024-01-02T05:00:00Z", "o": 472.16, "h": 473.67, "l": 470.49, "c": 472.65,
-              "v": 123456789, "n": 500000, "vw": 472.1}],
+    "bars": [
+        {
+            "t": "2024-01-02T05:00:00Z",
+            "o": 472.16,
+            "h": 473.67,
+            "l": 470.49,
+            "c": 472.65,
+            "v": 123456789,
+            "n": 500000,
+            "vw": 472.1,
+        }
+    ],
     "symbol": "SPY",
     "next_page_token": "MjAyNC0wMS0wMg==",
 }
 ALPACA_STOCK_PAGE2 = {
-    "bars": [{"t": "2024-01-03T05:00:00Z", "o": 470.43, "h": 471.19, "l": 468.17, "c": 468.79,
-              "v": 98765432, "n": 400000, "vw": 469.5}],
+    "bars": [
+        {
+            "t": "2024-01-03T05:00:00Z",
+            "o": 470.43,
+            "h": 471.19,
+            "l": 468.17,
+            "c": 468.79,
+            "v": 98765432,
+            "n": 400000,
+            "vw": 469.5,
+        }
+    ],
     "symbol": "SPY",
     "next_page_token": None,
 }
 ALPACA_CRYPTO = {
-    "bars": {"BTC/USD": [{"t": "2024-01-02T00:00:00.123456789Z", "o": 44187.3, "h": 45899.7,
-                          "l": 44148.1, "c": 44946.9, "v": 1234.56789, "n": 120000,
-                          "vw": 45000.1}]},
+    "bars": {
+        "BTC/USD": [
+            {
+                "t": "2024-01-02T00:00:00.123456789Z",
+                "o": 44187.3,
+                "h": 45899.7,
+                "l": 44148.1,
+                "c": 44946.9,
+                "v": 1234.56789,
+                "n": 120000,
+                "vw": 45000.1,
+            }
+        ]
+    },
     "next_page_token": None,
 }
 
@@ -160,8 +191,19 @@ def test_alpaca_budget_exhaustion_propagates():
 
 
 def test_alpaca_check_probes_latest_bar_and_never_raises():
-    latest = {"bar": {"t": "2024-01-05T20:59:00Z", "o": 467.5, "h": 468.0, "l": 467.4,
-                      "c": 467.92, "v": 100, "n": 10, "vw": 467.7}, "symbol": "SPY"}
+    latest = {
+        "bar": {
+            "t": "2024-01-05T20:59:00Z",
+            "o": 467.5,
+            "h": 468.0,
+            "l": 467.4,
+            "c": 467.92,
+            "v": 100,
+            "n": 10,
+            "vw": 467.7,
+        },
+        "symbol": "SPY",
+    }
     client, rec = mock_client(reply(latest))
     result = AlpacaSource("k", "s", client=client).check()
     assert result.ok and "467.92" in result.detail
@@ -173,26 +215,51 @@ def test_alpaca_check_probes_latest_bar_and_never_raises():
 
 # ------------------------------------------------------------- Twelve Data
 TD_FOREX = {
-    "meta": {"symbol": "EUR/USD", "interval": "1h", "currency_base": "Euro",
-             "currency_quote": "US Dollar", "type": "Physical Currency"},
+    "meta": {
+        "symbol": "EUR/USD",
+        "interval": "1h",
+        "currency_base": "Euro",
+        "currency_quote": "US Dollar",
+        "type": "Physical Currency",
+    },
     "values": [
-        {"datetime": "2024-01-02 09:00:00", "open": "1.10420", "high": "1.10530",
-         "low": "1.10380", "close": "1.10490"},
-        {"datetime": "2024-01-02 10:00:00", "open": "1.10490", "high": "1.10600",
-         "low": "1.10450", "close": "1.10570"},
+        {
+            "datetime": "2024-01-02 09:00:00",
+            "open": "1.10420",
+            "high": "1.10530",
+            "low": "1.10380",
+            "close": "1.10490",
+        },
+        {
+            "datetime": "2024-01-02 10:00:00",
+            "open": "1.10490",
+            "high": "1.10600",
+            "low": "1.10450",
+            "close": "1.10570",
+        },
     ],
     "status": "ok",
 }
-TD_ERROR_429 = {"code": 429, "status": "error",
-                "message": "You have run out of API credits for the current minute."}
-TD_NO_DATA = {"code": 400, "status": "error",
-              "message": "No data is available on the specified dates."}
+TD_ERROR_429 = {
+    "code": 429,
+    "status": "error",
+    "message": "You have run out of API credits for the current minute.",
+}
+TD_NO_DATA = {
+    "code": 400,
+    "status": "error",
+    "message": "No data is available on the specified dates.",
+}
 
 
 @pytest.mark.parametrize(
     ("sova", "vendor"),
-    [("EURUSD=X", "EUR/USD"), ("BTC-USD", "BTC/USD"), ("ETH-USDT", "ETH/USDT"),
-     ("EUR/USD", "EUR/USD")],
+    [
+        ("EURUSD=X", "EUR/USD"),
+        ("BTC-USD", "BTC/USD"),
+        ("ETH-USDT", "ETH/USDT"),
+        ("EUR/USD", "EUR/USD"),
+    ],
 )
 def test_twelvedata_symbol_translation(sova, vendor):
     assert to_twelvedata_symbol(sova) == vendor
@@ -240,12 +307,23 @@ def test_twelvedata_daily_budget_and_unconfigured():
 
 
 # ------------------------------------------------------------------ Tiingo
-TIINGO_ROWS = [{
-    "date": "2024-01-02T00:00:00.000Z", "close": 472.65, "high": 473.67, "low": 470.49,
-    "open": 472.16, "volume": 123456789, "adjClose": 470.12, "adjHigh": 471.13,
-    "adjLow": 467.97, "adjOpen": 469.63, "adjVolume": 123456789, "divCash": 0.0,
-    "splitFactor": 1.0,
-}]
+TIINGO_ROWS = [
+    {
+        "date": "2024-01-02T00:00:00.000Z",
+        "close": 472.65,
+        "high": 473.67,
+        "low": 470.49,
+        "open": 472.16,
+        "volume": 123456789,
+        "adjClose": 470.12,
+        "adjHigh": 471.13,
+        "adjLow": 467.97,
+        "adjOpen": 469.63,
+        "adjVolume": 123456789,
+        "divCash": 0.0,
+        "splitFactor": 1.0,
+    }
+]
 
 
 def test_tiingo_daily_bars_parse_and_auth_header():
@@ -283,21 +361,57 @@ def test_tiingo_auth_and_quota_errors():
 
 # ----------------------------------------------------------------- Massive
 MASSIVE_PAGE1 = {
-    "ticker": "SPY", "queryCount": 2, "resultsCount": 1, "adjusted": True,
-    "results": [{"v": 123456789, "vw": 472.1, "o": 472.16, "c": 472.65, "h": 473.67,
-                 "l": 470.49, "t": 1704171600000, "n": 500000}],
-    "status": "OK", "request_id": "abc", "count": 1,
+    "ticker": "SPY",
+    "queryCount": 2,
+    "resultsCount": 1,
+    "adjusted": True,
+    "results": [
+        {
+            "v": 123456789,
+            "vw": 472.1,
+            "o": 472.16,
+            "c": 472.65,
+            "h": 473.67,
+            "l": 470.49,
+            "t": 1704171600000,
+            "n": 500000,
+        }
+    ],
+    "status": "OK",
+    "request_id": "abc",
+    "count": 1,
     "next_url": "https://api.massive.com/v2/aggs/ticker/SPY/range/1/day/1704171600000/"
-                "1704412800000?cursor=bGltaXQ9Mg",
+    "1704412800000?cursor=bGltaXQ9Mg",
 }
 MASSIVE_PAGE2 = {
-    "ticker": "SPY", "queryCount": 1, "resultsCount": 1, "adjusted": True,
-    "results": [{"v": 98765432, "vw": 469.5, "o": 470.43, "c": 468.79, "h": 471.19,
-                 "l": 468.17, "t": 1704258000000, "n": 400000}],
-    "status": "DELAYED", "request_id": "def", "count": 1,
+    "ticker": "SPY",
+    "queryCount": 1,
+    "resultsCount": 1,
+    "adjusted": True,
+    "results": [
+        {
+            "v": 98765432,
+            "vw": 469.5,
+            "o": 470.43,
+            "c": 468.79,
+            "h": 471.19,
+            "l": 468.17,
+            "t": 1704258000000,
+            "n": 400000,
+        }
+    ],
+    "status": "DELAYED",
+    "request_id": "def",
+    "count": 1,
 }
-MASSIVE_EMPTY = {"ticker": "SPY", "queryCount": 0, "resultsCount": 0, "adjusted": True,
-                 "status": "OK", "request_id": "ghi"}
+MASSIVE_EMPTY = {
+    "ticker": "SPY",
+    "queryCount": 0,
+    "resultsCount": 0,
+    "adjusted": True,
+    "status": "OK",
+    "request_id": "ghi",
+}
 
 
 def test_massive_default_base_url_pagination_and_epoch_ms():
@@ -362,23 +476,49 @@ def test_massive_unconfigured_and_custom_base_url():
 
 # -------------------------------------------------------------------- FRED
 FRED_OBS = {
-    "realtime_start": "2024-01-06", "realtime_end": "2024-01-06",
-    "observation_start": "2024-01-02", "observation_end": "2024-01-05", "units": "lin",
-    "output_type": 1, "file_type": "json", "order_by": "observation_date",
-    "sort_order": "asc", "count": 4, "offset": 0, "limit": 100000,
+    "realtime_start": "2024-01-06",
+    "realtime_end": "2024-01-06",
+    "observation_start": "2024-01-02",
+    "observation_end": "2024-01-05",
+    "units": "lin",
+    "output_type": 1,
+    "file_type": "json",
+    "order_by": "observation_date",
+    "sort_order": "asc",
+    "count": 4,
+    "offset": 0,
+    "limit": 100000,
     "observations": [
-        {"realtime_start": "2024-01-06", "realtime_end": "2024-01-06",
-         "date": "2024-01-01", "value": "."},
-        {"realtime_start": "2024-01-06", "realtime_end": "2024-01-06",
-         "date": "2024-01-02", "value": "70.38"},
-        {"realtime_start": "2024-01-06", "realtime_end": "2024-01-06",
-         "date": "2024-01-03", "value": "72.70"},
-        {"realtime_start": "2024-01-06", "realtime_end": "2024-01-06",
-         "date": "2024-01-04", "value": "72.19"},
+        {
+            "realtime_start": "2024-01-06",
+            "realtime_end": "2024-01-06",
+            "date": "2024-01-01",
+            "value": ".",
+        },
+        {
+            "realtime_start": "2024-01-06",
+            "realtime_end": "2024-01-06",
+            "date": "2024-01-02",
+            "value": "70.38",
+        },
+        {
+            "realtime_start": "2024-01-06",
+            "realtime_end": "2024-01-06",
+            "date": "2024-01-03",
+            "value": "72.70",
+        },
+        {
+            "realtime_start": "2024-01-06",
+            "realtime_end": "2024-01-06",
+            "date": "2024-01-04",
+            "value": "72.19",
+        },
     ],
 }
-FRED_BAD_KEY = {"error_code": 400,
-                "error_message": "Bad Request.  The value for variable api_key is not registered."}
+FRED_BAD_KEY = {
+    "error_code": 400,
+    "error_message": "Bad Request.  The value for variable api_key is not registered.",
+}
 
 
 def test_fred_bars_skip_missing_observations():
@@ -428,18 +568,32 @@ def test_fred_check_probes_latest_wti():
 # --------------------------------------------------------------------- EIA
 def eia_payload(rows, total):
     return {
-        "response": {"total": str(total), "dateFormat": "YYYY-MM-DD", "frequency": "daily",
-                     "data": rows, "description": "Spot prices"},
+        "response": {
+            "total": str(total),
+            "dateFormat": "YYYY-MM-DD",
+            "frequency": "daily",
+            "data": rows,
+            "description": "Spot prices",
+        },
         "request": {"command": "/v2/seriesid/PET.RWTC.D", "params": {"data": ["value"]}},
         "apiVersion": "2.1.8",
     }
 
 
 EIA_ROWS = [
-    {"period": "2024-01-02", "duoarea": "Y35NY", "area-name": "NA", "product": "EPCWTI",
-     "product-name": "WTI Crude Oil", "process": "PF4", "process-name": "Spot Price FOB",
-     "series": "RWTC", "series-description": "Cushing, OK WTI Spot Price FOB",
-     "value": "70.38", "units": "$/BBL"},
+    {
+        "period": "2024-01-02",
+        "duoarea": "Y35NY",
+        "area-name": "NA",
+        "product": "EPCWTI",
+        "product-name": "WTI Crude Oil",
+        "process": "PF4",
+        "process-name": "Spot Price FOB",
+        "series": "RWTC",
+        "series-description": "Cushing, OK WTI Spot Price FOB",
+        "value": "70.38",
+        "units": "$/BBL",
+    },
     {"period": "2024-01-03", "series": "RWTC", "value": "72.7", "units": "$/BBL"},
     {"period": "2024-01-04", "series": "RWTC", "value": None, "units": "$/BBL"},
 ]
@@ -462,8 +616,10 @@ def test_eia_alias_mapping_and_bars():
 
 
 def test_eia_full_series_id_passthrough_and_offset_paging():
-    weekly = [{"period": "2024-01-05", "value": "432400"},
-              {"period": "2024-01-12", "value": "429900"}]
+    weekly = [
+        {"period": "2024-01-05", "value": "432400"},
+        {"period": "2024-01-12", "value": "429900"},
+    ]
     tail = [{"period": "2024-01-19", "value": "420700"}]
 
     def responder(request: httpx.Request) -> httpx.Response:
@@ -509,8 +665,15 @@ def test_public_stub_is_unconfigured_and_explains_why():
 
 # ------------------------------------------------------------- build(settings)
 MODULES = [alpaca_source, twelvedata_source, tiingo_source, massive_source, fred_source, eia_source]
-KEY_FIELDS = ("alpaca_api_key", "alpaca_api_secret", "twelvedata_api_key", "tiingo_api_key",
-              "massive_api_key", "fred_api_key", "eia_api_key")
+KEY_FIELDS = (
+    "alpaca_api_key",
+    "alpaca_api_secret",
+    "twelvedata_api_key",
+    "tiingo_api_key",
+    "massive_api_key",
+    "fred_api_key",
+    "eia_api_key",
+)
 
 
 def test_build_with_blank_keys_is_unconfigured():
@@ -524,7 +687,8 @@ def test_build_with_blank_keys_is_unconfigured():
 
 def test_build_with_keys_is_configured_and_honours_urls():
     settings = Settings(
-        _env_file=None, alpaca_data_url="https://data.sandbox.alpaca.markets/",
+        _env_file=None,
+        alpaca_data_url="https://data.sandbox.alpaca.markets/",
         **dict.fromkeys(KEY_FIELDS, "x"),
     )
     for module in MODULES:

@@ -60,9 +60,12 @@ class TiingoSource(MarketDataSource):
 
     def _prices(self, ticker: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         payload = get_json(
-            self.name, self._client, self._budget,
+            self.name,
+            self._client,
+            self._budget,
             f"{self._base}/tiingo/daily/{ticker}/prices",
-            params=params, headers=self._headers(),
+            params=params,
+            headers=self._headers(),
         )
         if payload is None:  # 404: ticker unknown to Tiingo
             return []
@@ -87,8 +90,12 @@ class TiingoSource(MarketDataSource):
             if not when:
                 continue
             bar = make_bar(
-                parse_ts(when), row.get("open"), row.get("high"), row.get("low"),
-                row.get("close"), row.get("volume"),
+                parse_ts(when),
+                row.get("open"),
+                row.get("high"),
+                row.get("low"),
+                row.get("close"),
+                row.get("volume"),
             )
             if bar is not None:
                 bars.append(bar)

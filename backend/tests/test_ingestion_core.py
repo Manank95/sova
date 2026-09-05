@@ -84,8 +84,13 @@ def test_chain_raises_when_everything_fails():
 def test_frame_to_bars_converts_utc_decimal_and_skips_nan():
     idx = pd.to_datetime(["2026-09-01", "2026-09-02", "2026-09-03"]).tz_localize("America/New_York")
     df = pd.DataFrame(
-        {"Open": [1.5, float("nan"), 3.25], "High": [2, 2, 4], "Low": [1, 1, 3],
-         "Close": [1.75, 2, 3.5], "Volume": [1000, 0, 2000]},
+        {
+            "Open": [1.5, float("nan"), 3.25],
+            "High": [2, 2, 4],
+            "Low": [1, 1, 3],
+            "Close": [1.75, 2, 3.5],
+            "Volume": [1000, 0, 2000],
+        },
         index=idx,
     )
     bars = frame_to_bars(df)
@@ -136,3 +141,31 @@ def test_ingestion_jobs_register_on_scheduler():
     register_ingestion_jobs(scheduler)
     ids = {job.id for job in scheduler._scheduler.get_jobs()}
     assert {"ingest.news", "bars.us", "bars.in", "bars.24x7"} <= ids
+
+
+def test_rss_strip_html_decodes_entities_and_tags():
+    from sova.ingestion.news.rss_source import _strip_html
+
+    raw = "S&amp;P 500 &amp;amp; Dow <b>slip</b>&nbsp;today"
+    assert _strip_html(raw) == "S&P 500 & Dow slip today"
+
+
+def test_chain_treats_unsupported_timeframe_as_unavailable():
+    from sova.ingestion.marketdata.yfinance_source import YFinanceSource
+
+    with pytest.raises(SourceUnavailable):
+        YFinanceSource().get_bars("SPY", "3h", NOW - timedelta(days=1), NOW)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Option strike price rises as volatility jumps", "general.news"),
+        ("Bill Gates donates to foundation", "general.news"),
+        ("Returns fell across the board this quarter", "general.news"),
+        ("Drone strike hits Saudi refinery", "geopolitics.conflict"),
+        ("Activist takes 5% stake in retailer", "filing.institutional"),
+    ],
+)
+def test_classify_avoids_ambiguous_finance_words(text, expected):
+    assert classify(text)[0] == expected

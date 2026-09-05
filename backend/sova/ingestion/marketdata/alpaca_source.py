@@ -33,7 +33,12 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _TIMEFRAMES = {
-    "1m": "1Min", "5m": "5Min", "15m": "15Min", "1h": "1Hour", "1d": "1Day", "1wk": "1Week",
+    "1m": "1Min",
+    "5m": "5Min",
+    "15m": "15Min",
+    "1h": "1Hour",
+    "1d": "1Day",
+    "1wk": "1Week",
 }
 _PAGE_LIMIT = 10_000  # Alpaca's maximum per page for both stocks and crypto
 _CRYPTO_QUOTES = {"USD", "USDT", "USDC", "BTC", "ETH", "EUR"}
@@ -88,8 +93,11 @@ class AlpacaSource(MarketDataSource):
         if tf is None:
             raise SourceUnavailable(f"alpaca: unsupported timeframe {timeframe!r}")
         params: dict[str, Any] = {
-            "timeframe": tf, "start": rfc3339(start), "end": rfc3339(end),
-            "limit": _PAGE_LIMIT, "sort": "asc",
+            "timeframe": tf,
+            "start": rfc3339(start),
+            "end": rfc3339(end),
+            "limit": _PAGE_LIMIT,
+            "sort": "asc",
         }
         pair = to_crypto_pair(symbol)
         if pair:
@@ -115,7 +123,11 @@ class AlpacaSource(MarketDataSource):
                 if raw.get("t") is None:
                     continue
                 bar = make_bar(
-                    parse_ts(raw["t"]), raw.get("o"), raw.get("h"), raw.get("l"), raw.get("c"),
+                    parse_ts(raw["t"]),
+                    raw.get("o"),
+                    raw.get("h"),
+                    raw.get("l"),
+                    raw.get("c"),
                     raw.get("v"),
                 )
                 if bar is not None:
@@ -128,9 +140,12 @@ class AlpacaSource(MarketDataSource):
     def check(self) -> SourceCheck:
         def probe() -> str:
             payload = get_json(
-                self.name, self._client, self._budget,
+                self.name,
+                self._client,
+                self._budget,
                 f"{self.data_url}/v2/stocks/SPY/bars/latest",
-                params={"feed": self._feed}, headers=self._headers(),
+                params={"feed": self._feed},
+                headers=self._headers(),
             )
             bar = (payload or {}).get("bar") or {}
             return f"SPY latest {self._feed} bar close={bar.get('c')} at {bar.get('t')}"

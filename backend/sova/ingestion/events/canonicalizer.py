@@ -70,7 +70,19 @@ STOPWORDS = {
 TAXONOMY: list[tuple[str, tuple[str, ...]]] = [
     (
         "geopolitics.conflict",
-        ("war", "strike", "missile", "attack", "troops", "ceasefire", "invasion", "military"),
+        (
+            "war",
+            "missile strike",
+            "air strike",
+            "airstrike",
+            "drone strike",
+            "missile",
+            "attack",
+            "troops",
+            "ceasefire",
+            "invasion",
+            "military",
+        ),
     ),
     ("geopolitics.sanctions", ("sanction", "embargo", "tariff", "export control", "blacklist")),
     ("geopolitics.trade", ("trade deal", "trade talks", "trade agreement", "wto")),
@@ -111,13 +123,22 @@ TAXONOMY: list[tuple[str, tuple[str, ...]]] = [
     ("corporate.mna", ("acquire", "acquisition", "merger", "takeover", "buyout")),
     (
         "corporate.governance",
-        ("ceo", "resigns", "appointed", "board", "lawsuit", "probe", "investigation"),
+        (
+            "ceo",
+            "resigns",
+            "appointed",
+            "board of directors",
+            "boardroom",
+            "lawsuit",
+            "probe",
+            "investigation",
+        ),
     ),
     ("filing.insider", ("form 4", "insider", "10b5-1")),
-    ("filing.institutional", ("13f", "stake", "hedge fund")),
+    ("filing.institutional", ("13f", "stake in", "hedge fund", "activist investor")),
     (
         "policy.politics",
-        ("election", "congress", "senate", "parliament", "bill", "regulation", "budget"),
+        ("election", "congress", "senate", "parliament", "legislation", "regulation", "budget"),
     ),
     ("markets.crypto", ("bitcoin", "ethereum", "crypto", "stablecoin", "etf approval")),
     (
@@ -176,8 +197,13 @@ def upsert_event_from_document(
     key = dedup_key(title, doc.published_at)
     event = session.execute(select(Event).where(Event.dedup_key == key)).scalar_one_or_none()
     created = False
+    # Structured sources (GDELT CAMEO codes, filings) pass a type hint that beats
+    # keyword classification; free-text sources rely on the taxonomy.
+    hint = (doc.raw or {}).get("event_type_hint")
     if event is None:
         event_type, all_types = classify(f"{title} {doc.text_excerpt or ''}")
+        if hint:
+            event_type, all_types = hint, [hint, *all_types]
         tags = sorted(
             set(all_types)
             | {f"country:{c}" for c in link.countries}
@@ -207,6 +233,8 @@ def upsert_event_from_document(
         attrs["source_count"] = attrs.get("source_count", 1) + 1
         event.attrs = attrs
         _, all_types = classify(f"{title} {doc.text_excerpt or ''}")
+        if hint:
+            all_types = [hint, *all_types]
         new_tags = (
             set(all_types)
             | {f"country:{c}" for c in link.countries}

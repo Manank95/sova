@@ -46,23 +46,17 @@ class SimulatedPaperBroker(BrokerAdapter):
                 else price >= request.limit_price
             )
             if not marketable:
-                return OrderResult(
-                    status="submitted", broker_order_id=str(uuid.uuid4())
-                )
+                return OrderResult(status="submitted", broker_order_id=str(uuid.uuid4()))
 
         signed = request.quantity if request.side == "buy" else -request.quantity
-        self._positions[request.symbol] = (
-            self._positions.get(request.symbol, Decimal("0")) + signed
-        )
+        self._positions[request.symbol] = self._positions.get(request.symbol, Decimal("0")) + signed
         fill = FillResult(
             quantity=request.quantity,
             price=price,
             fee=self._fee,
             filled_at=datetime.now(UTC),
         )
-        return OrderResult(
-            status="filled", broker_order_id=str(uuid.uuid4()), fills=[fill]
-        )
+        return OrderResult(status="filled", broker_order_id=str(uuid.uuid4()), fills=[fill])
 
     def get_positions(self) -> dict[str, Decimal]:
         return dict(self._positions)

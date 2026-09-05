@@ -44,7 +44,7 @@ class RSSSource(NewsSource):
             summary = entry.get("summary") or entry.get("description")
             items.append(
                 NewsItem(
-                    title=(entry.get("title") or "").strip(),
+                    title=_strip_html(entry.get("title") or ""),
                     url=entry.get("link"),
                     published_at=published,
                     text=_strip_html(summary) if summary else None,
@@ -63,6 +63,10 @@ class RSSSource(NewsSource):
 
 
 def _strip_html(text: str) -> str:
+    """Drop tags and decode HTML entities (feeds often double-escape: '&amp;amp;')."""
+    import html
     import re
 
-    return re.sub(r"<[^>]+>", " ", text).replace("&nbsp;", " ").strip()
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(html.unescape(text))
+    return re.sub(r"\s+", " ", text).strip()

@@ -23,12 +23,13 @@ log = logging.getLogger(__name__)
 
 # Order matters: primaries first per docs/research/phase1-source-list.md.
 MARKET_DATA_MODULES = [
-    "sova.ingestion.marketdata.alpaca_source",      # US equities realtime IEX
+    "sova.ingestion.marketdata.alpaca_source",  # US equities realtime IEX
     "sova.ingestion.marketdata.twelvedata_source",  # forex + crypto realtime
-    "sova.ingestion.marketdata.tiingo_source",      # US EOD 30y
-    "sova.ingestion.marketdata.massive_source",     # US EOD (5/min)
-    "sova.ingestion.marketdata.fred_source",        # macro series as 1d bars
-    "sova.ingestion.marketdata.eia_source",         # energy series as 1d bars
+    "sova.ingestion.marketdata.tiingo_source",  # US EOD 30y
+    "sova.ingestion.marketdata.massive_source",  # US EOD (5/min)
+    "sova.ingestion.marketdata.fred_source",  # macro series as 1d bars
+    "sova.ingestion.marketdata.eia_source",  # energy series as 1d bars
+    "sova.ingestion.marketdata.public_source",  # stub: explains why not wired (P3)
 ]
 
 NEWS_MODULES = [
@@ -71,9 +72,11 @@ def build_market_data(settings: Settings) -> FallbackMarketData:
 def build_news_sources(settings: Settings, session: Session | None = None) -> list[NewsSource]:
     sources: list[NewsSource] = []
     if session is not None:
-        rss_rows = session.execute(
-            select(Source).where(Source.kind == "rss", Source.is_active.is_(True))
-        ).scalars().all()
+        rss_rows = (
+            session.execute(select(Source).where(Source.kind == "rss", Source.is_active.is_(True)))
+            .scalars()
+            .all()
+        )
         sources.extend(RSSSource(row.name, row.url) for row in rss_rows if row.url)
     for module_name in NEWS_MODULES:
         module = _import(module_name)

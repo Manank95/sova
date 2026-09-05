@@ -75,8 +75,12 @@ class TwelveDataSource(MarketDataSource):
 
     def _time_series(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         payload = get_json(
-            self.name, self._client, self._budget, f"{self._base}/time_series",
-            params=params, headers=self._headers(),
+            self.name,
+            self._client,
+            self._budget,
+            f"{self._base}/time_series",
+            params=params,
+            headers=self._headers(),
         )
         if not isinstance(payload, dict):
             return []
@@ -96,19 +100,30 @@ class TwelveDataSource(MarketDataSource):
         interval = _INTERVALS.get(timeframe)
         if interval is None:
             raise SourceUnavailable(f"twelvedata: unsupported timeframe {timeframe!r}")
-        values = self._time_series({
-            "symbol": to_twelvedata_symbol(symbol), "interval": interval,
-            "start_date": _stamp(start), "end_date": _stamp(end),
-            "timezone": "UTC", "order": "asc", "outputsize": _OUTPUT_MAX, "format": "JSON",
-        })
+        values = self._time_series(
+            {
+                "symbol": to_twelvedata_symbol(symbol),
+                "interval": interval,
+                "start_date": _stamp(start),
+                "end_date": _stamp(end),
+                "timezone": "UTC",
+                "order": "asc",
+                "outputsize": _OUTPUT_MAX,
+                "format": "JSON",
+            }
+        )
         bars: list[BarData] = []
         for raw in values:
             when = raw.get("datetime")
             if not when:
                 continue
             bar = make_bar(
-                parse_ts(when), raw.get("open"), raw.get("high"), raw.get("low"),
-                raw.get("close"), raw.get("volume"),
+                parse_ts(when),
+                raw.get("open"),
+                raw.get("high"),
+                raw.get("low"),
+                raw.get("close"),
+                raw.get("volume"),
             )
             if bar is not None:
                 bars.append(bar)

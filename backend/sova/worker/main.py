@@ -47,9 +47,7 @@ def _ensure_heartbeat_agent() -> None:
 
 def heartbeat() -> None:
     with session_scope() as session:
-        agent = session.execute(
-            select(Agent).where(Agent.key == HEARTBEAT_AGENT_KEY)
-        ).scalar_one()
+        agent = session.execute(select(Agent).where(Agent.key == HEARTBEAT_AGENT_KEY)).scalar_one()
         run = AgentRun(
             agent_id=agent.id,
             trigger="schedule",

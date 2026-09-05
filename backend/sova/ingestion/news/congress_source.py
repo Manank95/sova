@@ -68,8 +68,12 @@ class CongressTradesSource(NewsSource):
     def fetch(self, since: datetime | None, limit: int = 100) -> list[NewsItem]:
         year = self._year or datetime.now(UTC).year
         response = http_get(
-            self._client, self._zip_url(year), name=self.name, budget=self._budget,
-            headers=self._headers, timeout=60.0,
+            self._client,
+            self._zip_url(year),
+            name=self.name,
+            budget=self._budget,
+            headers=self._headers,
+            timeout=60.0,
         )
         since_date = None
         if since is not None:
@@ -110,8 +114,10 @@ class CongressTradesSource(NewsSource):
                 "doc_id": doc_id,
                 "year": year,
                 "state_district": district,
-                "member": {k.lower(): clean_text(member.get(k), 60) for k in
-                           ("Prefix", "First", "Last", "Suffix")},
+                "member": {
+                    k.lower(): clean_text(member.get(k), 60)
+                    for k in ("Prefix", "First", "Last", "Suffix")
+                },
                 "filing_date": clean_text(member.get("FilingDate"), 20),
                 "trades_parsed": False,
             },
@@ -121,8 +127,12 @@ class CongressTradesSource(NewsSource):
         year = self._year or datetime.now(UTC).year
         try:
             response = http_get(
-                self._client, self._zip_url(year), name=self.name, budget=self._budget,
-                headers=self._headers, method="HEAD",
+                self._client,
+                self._zip_url(year),
+                name=self.name,
+                budget=self._budget,
+                headers=self._headers,
+                method="HEAD",
             )
             size = response.headers.get("content-length", "?")
             modified = response.headers.get("last-modified", "unknown")

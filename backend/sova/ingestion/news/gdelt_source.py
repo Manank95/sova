@@ -40,13 +40,40 @@ EXPECTED_COLUMNS = 61
 MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024  # a slice is single-digit MB; refuse zip bombs
 
 # CAMEO root codes 01-20, phrased so a title reads with or without Actor2.
+# CAMEO root code -> Sova event taxonomy hint (consumed by the canonicalizer).
+GDELT_TYPE_HINTS = {
+    "05": "geopolitics.trade",
+    "06": "geopolitics.trade",
+    "07": "geopolitics.trade",
+    "14": "policy.politics",
+    "15": "geopolitics.conflict",
+    "16": "geopolitics.sanctions",
+    "17": "geopolitics.sanctions",
+    "18": "geopolitics.conflict",
+    "19": "geopolitics.conflict",
+    "20": "geopolitics.conflict",
+}
+
 CAMEO_ROOT_LABELS = {
-    "01": "made a public statement", "02": "appealed", "03": "expressed intent to cooperate",
-    "04": "consulted", "05": "engaged in diplomatic cooperation",
-    "06": "engaged in material cooperation", "07": "provided aid", "08": "yielded",
-    "09": "investigated", "10": "made demands", "11": "disapproved", "12": "rejected",
-    "13": "threatened", "14": "protested", "15": "exhibited force posture",
-    "16": "reduced relations", "17": "coerced", "18": "assaulted", "19": "fought",
+    "01": "made a public statement",
+    "02": "appealed",
+    "03": "expressed intent to cooperate",
+    "04": "consulted",
+    "05": "engaged in diplomatic cooperation",
+    "06": "engaged in material cooperation",
+    "07": "provided aid",
+    "08": "yielded",
+    "09": "investigated",
+    "10": "made demands",
+    "11": "disapproved",
+    "12": "rejected",
+    "13": "threatened",
+    "14": "protested",
+    "15": "exhibited force posture",
+    "16": "reduced relations",
+    "17": "coerced",
+    "18": "assaulted",
+    "19": "fought",
     "20": "used unconventional mass violence",
 }
 CONFLICT_ROOT_CODES = frozenset({"14", "15", "16", "17", "18", "19", "20"})
@@ -88,7 +115,7 @@ class GDELTEventsSource(NewsSource):
             if parts and parts[-1].endswith(".export.CSV.zip"):
                 url = parts[-1]
                 if url.startswith("http://"):
-                    url = "https://" + url[len("http://"):]
+                    url = "https://" + url[len("http://") :]
                 return url
         raise SourceUnavailable(f"{self.name}: lastupdate.txt lists no export file")
 
@@ -122,12 +149,20 @@ class GDELTEventsSource(NewsSource):
         if location:
             title += f" ({location})"
         raw = {
-            "event_code": cols[_EVENT_CODE].strip(), "root_code": root, "quad_class": quad,
-            "goldstein": to_float(cols[_GOLDSTEIN]), "tone": to_float(cols[_TONE]),
-            "mentions": mentions, "sources": to_int(cols[_SOURCES]),
-            "articles": to_int(cols[_ARTICLES]), "actor1": actor1, "actor2": actor2,
-            "location": location, "country": cols[_GEO_COUNTRY].strip() or None,
-            "lat": to_float(cols[_GEO_LAT]), "lon": to_float(cols[_GEO_LON]),
+            "event_code": cols[_EVENT_CODE].strip(),
+            "root_code": root,
+            "quad_class": quad,
+            "goldstein": to_float(cols[_GOLDSTEIN]),
+            "tone": to_float(cols[_TONE]),
+            "mentions": mentions,
+            "sources": to_int(cols[_SOURCES]),
+            "articles": to_int(cols[_ARTICLES]),
+            "actor1": actor1,
+            "actor2": actor2,
+            "location": location,
+            "country": cols[_GEO_COUNTRY].strip() or None,
+            "lat": to_float(cols[_GEO_LAT]),
+            "lon": to_float(cols[_GEO_LON]),
             "event_date": cols[_SQLDATE].strip(),
         }
         text = f"CAMEO {raw['event_code']}; {mentions} mentions"
@@ -137,6 +172,8 @@ class GDELTEventsSource(NewsSource):
             text += f"; goldstein {raw['goldstein']:+.1f}"
         if location:
             text += f"; location {location}"
+        if hint := GDELT_TYPE_HINTS.get(root):
+            raw["event_type_hint"] = hint
         return NewsItem(
             title=title,
             url=clean_url(cols[_SOURCEURL]),

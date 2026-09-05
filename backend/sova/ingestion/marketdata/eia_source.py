@@ -55,7 +55,7 @@ def series_id(symbol: str) -> str | None:
     s = symbol.strip()
     if not s.upper().startswith(PREFIX) or len(s) <= len(PREFIX):
         return None
-    code = s[len(PREFIX):].upper()
+    code = s[len(PREFIX) :].upper()
     return SERIES_ALIASES.get(code, code)
 
 
@@ -90,7 +90,10 @@ class EIASource(MarketDataSource):
 
     def _rows(self, sid: str, params: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
         payload = get_json(
-            self.name, self._client, self._budget, f"{self._base}/seriesid/{sid}",
+            self.name,
+            self._client,
+            self._budget,
+            f"{self._base}/seriesid/{sid}",
             params={"api_key": self._key, "data[0]": "value", **params},
         )
         if not isinstance(payload, dict):
@@ -112,8 +115,11 @@ class EIASource(MarketDataSource):
         if timeframe != "1d":
             raise SourceUnavailable(f"eia: only 1d bars are served (asked {timeframe!r})")
         base = {
-            "start": iso_date(start), "end": iso_date(end),
-            "sort[0][column]": "period", "sort[0][direction]": "asc", "length": _PAGE,
+            "start": iso_date(start),
+            "end": iso_date(end),
+            "sort[0][column]": "period",
+            "sort[0][direction]": "asc",
+            "length": _PAGE,
         }
         bars: list[BarData] = []
         offset = 0

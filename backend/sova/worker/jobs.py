@@ -53,7 +53,7 @@ def _record_run(agent_key: str, agent_name: str, fn) -> None:
 
 
 def job_ingest_news() -> None:
-    from sova.ingestion.news.service import ingest_source
+    from sova.ingestion.news.service import ingest_source_safe
     from sova.ingestion.registry import build_news_sources
 
     def run(session):
@@ -63,17 +63,20 @@ def job_ingest_news() -> None:
         for source in build_news_sources(settings, session):
             if not source.is_configured():
                 continue
-            try:
-                stats = ingest_source(session, source, since=since, limit=100)
-                summary[source.name] = stats.as_dict()
-            except Exception as exc:
-                summary[source.name] = {"error": f"{type(exc).__name__}: {exc}"}
+            summary[source.name] = ingest_source_safe(
+                session, source, since=since, limit=100
+            ).as_dict()
         return summary
 
     _record_run("ingest.news", "News ingestion", run)
 
 
-def job_ingest_bars(asset_classes: tuple[str, ...], timeframe: str = "1d", days: int = 7) -> None:
+def job_ingest_bars(
+    asset_classes: tuple[str, ...],
+    timeframe: str = "1d",
+    days: int = 7,
+    currencies: tuple[str, ...] | None = None,
+) -> None:
     from sova.ingestion.marketdata.service import upsert_bars
     from sova.ingestion.registry import build_market_data
 
@@ -82,15 +85,12 @@ def job_ingest_bars(asset_classes: tuple[str, ...], timeframe: str = "1d", days:
         chain = build_market_data(settings)
         end = datetime.now(UTC)
         start = end - timedelta(days=days)
-        instruments = (
-            session.execute(
-                select(Instrument).where(
-                    Instrument.is_active.is_(True), Instrument.asset_class.in_(asset_classes)
-                )
-            )
-            .scalars()
-            .all()
+        stmt = select(Instrument).where(
+            Instrument.is_active.is_(True), Instrument.asset_class.in_(asset_classes)
         )
+        if currencies:  # market-session jobs must not refetch other markets
+            stmt = stmt.where(Instrument.currency.in_(currencies))
+        instruments = session.execute(stmt).scalars().all()
         summary = {}
         for inst in instruments:
             try:
@@ -113,10 +113,16 @@ def register_ingestion_jobs(scheduler: SchedulerPort) -> None:
     scheduler.add_cron_job("ingest.news", "*/15 * * * *", job_ingest_news)
     # US session close (16:00 ET) -> 21:15 UTC covers both DST states with a margin.
     scheduler.add_cron_job(
-        "bars.us", "15 21 * * 1-5", lambda: job_ingest_bars(("equity", "etf", "index", "future"))
+        "bars.us",
+        "15 21 * * 1-5",
+        lambda: job_ingest_bars(("equity", "etf", "index", "future"), currencies=("USD",)),
     )
     # India close (15:30 IST = 10:00 UTC).
-    scheduler.add_cron_job("bars.in", "15 10 * * 1-5", lambda: job_ingest_bars(("equity", "index")))
+    scheduler.add_cron_job(
+        "bars.in",
+        "15 10 * * 1-5",
+        lambda: job_ingest_bars(("equity", "index"), currencies=("INR",)),
+    )
     # Crypto + forex: every 4 hours.
     scheduler.add_cron_job(
         "bars.24x7",

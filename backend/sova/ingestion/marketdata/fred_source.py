@@ -46,7 +46,7 @@ def series_id(symbol: str) -> str | None:
     s = symbol.strip()
     if not s.upper().startswith(PREFIX) or len(s) <= len(PREFIX):
         return None
-    return s[len(PREFIX):].upper()
+    return s[len(PREFIX) :].upper()
 
 
 class FREDSource(MarketDataSource):
@@ -70,7 +70,10 @@ class FREDSource(MarketDataSource):
 
     def _observations(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         payload = get_json(
-            self.name, self._client, self._budget, f"{self._base}/series/observations",
+            self.name,
+            self._client,
+            self._budget,
+            f"{self._base}/series/observations",
             params={**params, "api_key": self._key, "file_type": "json"},
         )
         if not isinstance(payload, dict):
@@ -89,10 +92,14 @@ class FREDSource(MarketDataSource):
             raise SourceUnavailable(f"fred: not a FRED symbol: {symbol!r}")
         if timeframe != "1d":
             raise SourceUnavailable(f"fred: only 1d bars are served (asked {timeframe!r})")
-        observations = self._observations({
-            "series_id": sid, "observation_start": iso_date(start),
-            "observation_end": iso_date(end), "sort_order": "asc",
-        })
+        observations = self._observations(
+            {
+                "series_id": sid,
+                "observation_start": iso_date(start),
+                "observation_end": iso_date(end),
+                "sort_order": "asc",
+            }
+        )
         bars: list[BarData] = []
         for row in observations:
             value = dec(row.get("value"))  # '.' (no observation) -> None

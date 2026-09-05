@@ -58,7 +58,11 @@ class TiingoNewsSource(NewsSource):
         if self._tickers:
             params["tickers"] = ",".join(self._tickers)
         payload = get_json(
-            self._client, TIINGO_NEWS_URL, name=self.name, budget=self._budget, params=params,
+            self._client,
+            TIINGO_NEWS_URL,
+            name=self.name,
+            budget=self._budget,
+            params=params,
             headers={"Authorization": f"Token {self._api_key}"},
         )
         if isinstance(payload, dict):  # errors arrive as {"detail": "..."}

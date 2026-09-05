@@ -29,13 +29,29 @@ from sova.models._common import EMBEDDING_DIM, created_at_col, uuid_pk
 
 SOURCE_KINDS = ("rss", "api", "edgar", "gdelt", "social", "manual", "agent")
 ENTITY_KINDS = (
-    "company", "person", "country", "region", "commodity", "currency",
-    "crypto", "sector", "org", "instrument", "other",
+    "company",
+    "person",
+    "country",
+    "region",
+    "commodity",
+    "currency",
+    "crypto",
+    "sector",
+    "org",
+    "instrument",
+    "other",
 )
 NODE_TYPES = ("event", "entity", "prediction")
 EDGE_RELATIONS = (
-    "causes", "precedes", "correlates", "amplifies", "contradicts",
-    "part_of", "affects", "derived_from", "links_to",
+    "causes",
+    "precedes",
+    "correlates",
+    "amplifies",
+    "contradicts",
+    "part_of",
+    "affects",
+    "derived_from",
+    "links_to",
 )
 
 

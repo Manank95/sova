@@ -97,13 +97,15 @@ class MarketauxSource(NewsSource):
                 symbol = symbol.strip().upper()
                 if symbol not in symbols:
                     symbols.append(symbol)
-                summary.append({
-                    "symbol": symbol,
-                    "name": clean_text(entity.get("name"), 100),
-                    "type": clean_text(entity.get("type"), 30),
-                    "sentiment_score": to_float(entity.get("sentiment_score")),
-                    "match_score": to_float(entity.get("match_score")),
-                })
+                summary.append(
+                    {
+                        "symbol": symbol,
+                        "name": clean_text(entity.get("name"), 100),
+                        "type": clean_text(entity.get("type"), 30),
+                        "sentiment_score": to_float(entity.get("sentiment_score")),
+                        "match_score": to_float(entity.get("match_score")),
+                    }
+                )
             scores = [e["sentiment_score"] for e in summary if e["sentiment_score"] is not None]
             items.append(
                 NewsItem(

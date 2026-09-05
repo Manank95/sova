@@ -86,9 +86,7 @@ class Signal(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
-        CheckConstraint(
-            "action IN ('buy','sell','close','hold','rebalance')", name="action"
-        ),
+        CheckConstraint("action IN ('buy','sell','close','hold','rebalance')", name="action"),
     )
 
 
@@ -129,9 +127,7 @@ class Decision(Base):
             "status IN ('proposed','approved','rejected','expired','executed')",
             name="status",
         ),
-        CheckConstraint(
-            "action IN ('buy','sell','close','hold','rebalance')", name="action"
-        ),
+        CheckConstraint("action IN ('buy','sell','close','hold','rebalance')", name="action"),
     )
 
 
@@ -348,6 +344,4 @@ class Backtest(Base):
     started_at: Mapped[datetime] = created_at_col()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (
-        CheckConstraint("status IN ('running','succeeded','failed')", name="status"),
-    )
+    __table_args__ = (CheckConstraint("status IN ('running','succeeded','failed')", name="status"),)

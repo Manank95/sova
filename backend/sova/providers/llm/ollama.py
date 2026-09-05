@@ -43,8 +43,6 @@ class OllamaLLM(LLMProvider):
         )
 
     def embed(self, texts: list[str]) -> list[list[float]]:
-        resp = self._client.post(
-            "/api/embed", json={"model": self._embed_model, "input": texts}
-        )
+        resp = self._client.post("/api/embed", json={"model": self._embed_model, "input": texts})
         resp.raise_for_status()
         return resp.json()["embeddings"]

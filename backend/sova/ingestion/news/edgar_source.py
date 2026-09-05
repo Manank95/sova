@@ -61,8 +61,12 @@ class EDGARFilingsSource(NewsSource):
 
         params = {"action": "getcurrent", "type": self.form, "count": count, "output": "atom"}
         response = http_get(
-            self._client, EDGAR_CURRENT_URL, name=self.name, budget=self._budget,
-            params=params, headers=self._headers,
+            self._client,
+            EDGAR_CURRENT_URL,
+            name=self.name,
+            budget=self._budget,
+            params=params,
+            headers=self._headers,
         )
         feed = feedparser.parse(response.content)
         if getattr(feed, "bozo", 0) and not feed.entries:

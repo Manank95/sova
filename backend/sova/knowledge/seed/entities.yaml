@@ -25,12 +25,12 @@ entities:
   - {kind: commodity, name: Wheat, canonical: {symbols: [ZW=F]}, tags: [agri]}
   - {kind: commodity, name: Lithium, canonical: {}, tags: [battery_metals]}
   - {kind: commodity, name: Uranium, canonical: {}, tags: [energy]}
-  - {kind: org, name: OPEC, canonical: {}, tags: [energy, cartel]}
-  - {kind: org, name: Federal Reserve, canonical: {}, tags: [central_bank, US]}
-  - {kind: org, name: Reserve Bank of India, canonical: {}, tags: [central_bank, IN]}
-  - {kind: org, name: European Central Bank, canonical: {}, tags: [central_bank, EU]}
-  - {kind: org, name: SEC, canonical: {}, tags: [regulator, US]}
-  - {kind: org, name: SEBI, canonical: {}, tags: [regulator, IN]}
+  - {kind: org, name: OPEC, canonical: {aliases: [OPEC+]}, tags: [energy, cartel]}
+  - {kind: org, name: Federal Reserve, canonical: {aliases: [the Fed, FOMC]}, tags: [central_bank, US]}
+  - {kind: org, name: Reserve Bank of India, canonical: {aliases: [RBI]}, tags: [central_bank, IN]}
+  - {kind: org, name: European Central Bank, canonical: {aliases: [ECB]}, tags: [central_bank, EU]}
+  - {kind: org, name: SEC, canonical: {aliases: [Securities and Exchange Commission]}, tags: [regulator, US]}
+  - {kind: org, name: SEBI, canonical: {aliases: [Securities and Exchange Board of India]}, tags: [regulator, IN]}
   - {kind: company, name: Apple, canonical: {ticker: AAPL}, tags: [tech]}
   - {kind: company, name: Microsoft, canonical: {ticker: MSFT}, tags: [tech]}
   - {kind: company, name: NVIDIA, canonical: {ticker: NVDA}, tags: [tech, semiconductors]}

@@ -38,8 +38,12 @@ log = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.massive.com"
 _SPANS = {
-    "1m": (1, "minute"), "5m": (5, "minute"), "15m": (15, "minute"),
-    "1h": (1, "hour"), "1d": (1, "day"), "1wk": (1, "week"),
+    "1m": (1, "minute"),
+    "5m": (5, "minute"),
+    "15m": (15, "minute"),
+    "1h": (1, "hour"),
+    "1d": (1, "day"),
+    "1wk": (1, "week"),
 }
 _PAGE_LIMIT = 50_000
 
@@ -101,7 +105,11 @@ class MassiveSource(MarketDataSource):
                 if t is None:
                     continue
                 bar = make_bar(
-                    from_epoch_ms(int(t)), raw.get("o"), raw.get("h"), raw.get("l"), raw.get("c"),
+                    from_epoch_ms(int(t)),
+                    raw.get("o"),
+                    raw.get("h"),
+                    raw.get("l"),
+                    raw.get("c"),
                     raw.get("v"),
                 )
                 if bar is not None:

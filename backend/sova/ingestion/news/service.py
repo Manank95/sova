@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from sova.ingestion.entities.linker import link
+from sova.ingestion.entities.linker import Gazetteer, link
 from sova.ingestion.events.canonicalizer import upsert_event_from_document
 from sova.models import Document, Source
 from sova.providers.base import NewsItem, NewsSource
@@ -54,6 +54,7 @@ def ingest_source(
     stats = IngestStats()
     source_row = ensure_source_row(session, source, getattr(source, "url", None))
     items = source.fetch(since=since, limit=limit)
+    gazetteer = Gazetteer.load(session)  # once per run, not per document
     stats.fetched = len(items)
     now = datetime.now(UTC)
 
@@ -82,7 +83,7 @@ def ingest_source(
         stats.new_documents += 1
 
         try:
-            links = link(session, f"{item.title}. {item.text or ''}", item.symbols)
+            links = link(session, f"{item.title}. {item.text or ''}", item.symbols, gazetteer)
             stats.linked_instruments += len(links.instrument_ids)
             _, created = upsert_event_from_document(
                 session, doc, links, created_by_id=f"ingest.{source.name}"
@@ -93,6 +94,30 @@ def ingest_source(
             log.exception("canonicalization failed for %s", item.url)
             stats.errors.append(f"{item.url}: {type(exc).__name__}: {exc}")
 
-    source_row.config = {**source_row.config, "last_fetch_at": now.isoformat(),
-                         "last_stats": stats.as_dict()}
+    source_row.config = {
+        **source_row.config,
+        "last_fetch_at": now.isoformat(),
+        "last_stats": stats.as_dict(),
+    }
     return stats
+
+
+def ingest_source_safe(
+    session: Session, source: NewsSource, since: datetime | None = None, limit: int = 100
+) -> IngestStats:
+    """ingest_source inside a savepoint: one failing source can't poison the
+    transaction for the others, and the failure is recorded on the source row."""
+    try:
+        with session.begin_nested():
+            return ingest_source(session, source, since=since, limit=limit)
+    except Exception as exc:
+        log.warning("ingest failed for %s: %s: %s", source.name, type(exc).__name__, exc)
+        row = ensure_source_row(session, source, getattr(source, "url", None))
+        row.config = {
+            **row.config,
+            "last_error": f"{type(exc).__name__}: {exc}"[:500],
+            "last_error_at": datetime.now(UTC).isoformat(),
+        }
+        stats = IngestStats()
+        stats.errors.append(f"{type(exc).__name__}: {exc}")
+        return stats

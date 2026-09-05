@@ -71,7 +71,11 @@ class MassiveNewsSource(NewsSource):
         if self._ticker:
             params["ticker"] = self._ticker
         payload = get_json(
-            self._client, self._url, name=self.name, budget=self._budget, params=params,
+            self._client,
+            self._url,
+            name=self.name,
+            budget=self._budget,
+            params=params,
             headers={"Authorization": f"Bearer {self._api_key}"},
         )
         if not isinstance(payload, dict):
@@ -115,7 +119,8 @@ class MassiveNewsSource(NewsSource):
                                 "sentiment": clean_text(i.get("sentiment"), 20),
                                 "reasoning": clean_text(i.get("sentiment_reasoning"), 300),
                             }
-                            for i in insights[:20] if isinstance(i, dict)
+                            for i in insights[:20]
+                            if isinstance(i, dict)
                         ],
                     },
                 )

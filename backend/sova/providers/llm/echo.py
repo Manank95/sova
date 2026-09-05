@@ -18,9 +18,7 @@ class EchoLLM(LLMProvider):
         model: str | None = None,
         temperature: float | None = None,
     ) -> LLMResponse:
-        last_user = next(
-            (m["content"] for m in reversed(messages) if m.get("role") == "user"), ""
-        )
+        last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         return LLMResponse(text=f"ECHO: {last_user}", model="echo")
 
     def embed(self, texts: list[str]) -> list[list[float]]:

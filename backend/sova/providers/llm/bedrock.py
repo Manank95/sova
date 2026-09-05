@@ -40,9 +40,7 @@ class BedrockLLM(LLMProvider):
         temperature: float | None = None,
     ) -> LLMResponse:
         model = model or self._chat_model
-        system = [
-            {"text": m["content"]} for m in messages if m.get("role") == "system"
-        ]
+        system = [{"text": m["content"]} for m in messages if m.get("role") == "system"]
         converse_messages = [
             {"role": m["role"], "content": [{"text": m["content"]}]}
             for m in messages
@@ -71,9 +69,7 @@ class BedrockLLM(LLMProvider):
         for text in texts:  # Titan v2 embeds one input per call
             resp = self._client.invoke_model(
                 modelId=self._embed_model,
-                body=json.dumps(
-                    {"inputText": text, "dimensions": self._dim, "normalize": True}
-                ),
+                body=json.dumps({"inputText": text, "dimensions": self._dim, "normalize": True}),
             )
             body = json.loads(resp["body"].read())
             vectors.append(body["embedding"])

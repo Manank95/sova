@@ -9,21 +9,44 @@ from sova.db import Base
 
 SPEC_CRITICAL_TABLES = {
     # multi-tenancy from day one
-    "users", "portfolios", "portfolio_grants",
+    "users",
+    "portfolios",
+    "portfolio_grants",
     # knowledge graph brain
-    "sources", "documents", "events", "claims", "entities", "event_entities", "edges",
+    "sources",
+    "documents",
+    "events",
+    "claims",
+    "entities",
+    "event_entities",
+    "edges",
     # pre-registered predictions ledger
-    "predictions", "prediction_evidence",
+    "predictions",
+    "prediction_evidence",
     # agents, versioned skills, message bus
-    "agents", "skills", "skill_versions", "agent_runs", "agent_messages",
+    "agents",
+    "skills",
+    "skill_versions",
+    "agent_runs",
+    "agent_messages",
     # strategies + execution audit chain
-    "strategies", "signals", "decisions", "orders", "fills",
+    "strategies",
+    "signals",
+    "decisions",
+    "orders",
+    "fills",
     # tax hooks + portfolio state + allocation controls
-    "lots", "positions", "allocations", "portfolio_snapshots",
+    "lots",
+    "positions",
+    "allocations",
+    "portfolio_snapshots",
     # risk + evidence + audit
-    "risk_limits", "backtests", "audit_log",
+    "risk_limits",
+    "backtests",
+    "audit_log",
     # market data
-    "instruments", "bars",
+    "instruments",
+    "bars",
 }
 
 

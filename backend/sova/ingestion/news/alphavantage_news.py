@@ -100,13 +100,15 @@ class AlphaVantageNewsSource(NewsSource):
                     continue
                 symbol = canonical_symbol(entry.get("ticker"))
                 relevance = to_float(entry.get("relevance_score"))
-                sentiments.append({
-                    "ticker": clean_text(entry.get("ticker"), 30),
-                    "symbol": symbol,
-                    "relevance": relevance,
-                    "sentiment": to_float(entry.get("ticker_sentiment_score")),
-                    "label": clean_text(entry.get("ticker_sentiment_label"), 30),
-                })
+                sentiments.append(
+                    {
+                        "ticker": clean_text(entry.get("ticker"), 30),
+                        "symbol": symbol,
+                        "relevance": relevance,
+                        "sentiment": to_float(entry.get("ticker_sentiment_score")),
+                        "label": clean_text(entry.get("ticker_sentiment_label"), 30),
+                    }
+                )
                 if symbol and relevance is not None and relevance >= self._min_relevance:
                     if symbol not in symbols:
                         symbols.append(symbol)
@@ -124,12 +126,16 @@ class AlphaVantageNewsSource(NewsSource):
                         "source": clean_text(row.get("source"), 100),
                         "overall_sentiment_score": to_float(row.get("overall_sentiment_score")),
                         "overall_sentiment_label": clean_text(
-                            row.get("overall_sentiment_label"), 30),
+                            row.get("overall_sentiment_label"), 30
+                        ),
                         "ticker_sentiment": sentiments[:20],
                         "topics": [
-                            {"topic": clean_text(t.get("topic"), 60),
-                             "relevance": to_float(t.get("relevance_score"))}
-                            for t in topics[:10] if isinstance(t, dict)
+                            {
+                                "topic": clean_text(t.get("topic"), 60),
+                                "relevance": to_float(t.get("relevance_score")),
+                            }
+                            for t in topics[:10]
+                            if isinstance(t, dict)
                         ],
                     },
                 )

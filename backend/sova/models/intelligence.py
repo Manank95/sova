@@ -124,12 +124,8 @@ class AgentRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
-        CheckConstraint(
-            "trigger IN ('schedule','event','manual','message')", name="trigger"
-        ),
-        CheckConstraint(
-            "status IN ('running','succeeded','failed')", name="status"
-        ),
+        CheckConstraint("trigger IN ('schedule','event','manual','message')", name="trigger"),
+        CheckConstraint("status IN ('running','succeeded','failed')", name="status"),
     )
 
 

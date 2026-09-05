@@ -35,7 +35,7 @@ class FallbackMarketData(MarketDataSource):
         for source in candidates:
             try:
                 bars = source.get_bars(symbol, timeframe, start, end)
-            except (SourceUnavailable, BudgetExhausted) as exc:
+            except (SourceUnavailable, BudgetExhausted, ValueError) as exc:
                 errors.append(f"{source.name}: {exc}")
                 log.info("market data source %s unavailable for %s: %s", source.name, symbol, exc)
                 continue

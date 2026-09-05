@@ -54,7 +54,7 @@ class YFinanceSource(MarketDataSource):
 
         interval = _INTERVALS.get(timeframe)
         if interval is None:
-            raise ValueError(f"unsupported timeframe {timeframe!r}")
+            raise SourceUnavailable(f"yfinance: unsupported timeframe {timeframe!r}")
         self._budget.consume()
         try:
             df = yf.Ticker(symbol).history(

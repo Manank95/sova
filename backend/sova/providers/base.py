@@ -33,6 +33,7 @@ class LLMProvider(ABC):
         model: str | None = None,
         temperature: float | None = None,
     ) -> LLMResponse: ...
+
     # temperature is None by default: current frontier models reject explicit
     # sampling params; adapters pass it through only when a caller sets it.
 

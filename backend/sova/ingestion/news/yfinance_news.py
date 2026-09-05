@@ -108,8 +108,9 @@ def normalise_item(row: object, symbol: str) -> NewsItem | None:
     content = row.get("content")
     if isinstance(content, dict):
         title = clean_title(content.get("title"))
-        url = clean_url(_nested(content, "canonicalUrl", "url")
-                        or _nested(content, "clickThroughUrl", "url"))
+        url = clean_url(
+            _nested(content, "canonicalUrl", "url") or _nested(content, "clickThroughUrl", "url")
+        )
         published = parse_utc(content.get("pubDate") or content.get("displayTime"))
         text = clean_text(content.get("summary") or content.get("description"))
         provider = clean_text(_nested(content, "provider", "displayName"), 100)

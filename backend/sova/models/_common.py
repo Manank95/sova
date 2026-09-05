@@ -16,9 +16,7 @@ def uuid_pk() -> Mapped[uuid.UUID]:
 
 
 def created_at_col() -> Mapped[datetime]:
-    return mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
+    return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 # Who performed an action. 'risk_engine' is deliberately distinct from 'agent':

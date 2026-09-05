@@ -18,6 +18,20 @@ from sova.db import session_scope
 from sova.providers.base import SourceCheck
 
 
+def _probe(source) -> SourceCheck:
+    """Unconfigured sources may explain themselves (e.g. the Public.com stub);
+    if their check() doesn't, fall back to a generic SKIP."""
+    if source.is_configured():
+        return source.check()
+    try:
+        chk = source.check()
+        if not chk.configured and chk.detail:
+            return chk
+    except Exception:  # check() must never raise, but never trust that
+        pass
+    return SourceCheck(source.name, False, "no API key configured", configured=False)
+
+
 def cmd_check_sources(args: argparse.Namespace) -> int:
     from sova.ingestion.registry import build_market_data, build_news_sources
 
@@ -25,20 +39,12 @@ def cmd_check_sources(args: argparse.Namespace) -> int:
     chain = build_market_data(settings)
     rows = []
     for source in [*chain._sources, chain._fallback]:
-        if not source.is_configured():
-            rows.append(SourceCheck(source.name, False, "no API key configured", configured=False))
-            continue
-        rows.append(source.check())
+        rows.append(_probe(source))
     with session_scope() as session:
         for source in build_news_sources(settings, session):
             if args.news_filter and args.news_filter not in source.name:
                 continue
-            if not source.is_configured():
-                rows.append(
-                    SourceCheck(source.name, False, "no API key configured", configured=False)
-                )
-                continue
-            rows.append(source.check())
+            rows.append(_probe(source))
 
     width = max(len(r.name) for r in rows) if rows else 10
     failures = 0
@@ -74,7 +80,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
 
 
 def cmd_ingest(args: argparse.Namespace) -> int:
-    from sova.ingestion.news.service import ingest_source
+    from sova.ingestion.news.service import ingest_source_safe
     from sova.ingestion.registry import build_news_sources
 
     settings = get_settings()
@@ -84,10 +90,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         for source in build_news_sources(settings, session):
             if args.source and args.source not in source.name:
                 continue
-            try:
-                stats = ingest_source(session, source, since=since, limit=args.limit)
-            except Exception as exc:
-                print(f"FAIL {source.name}: {type(exc).__name__}: {exc}")
+            stats = ingest_source_safe(session, source, since=since, limit=args.limit)
+            if stats.fetched == 0 and stats.errors:
+                print(f"FAIL {source.name}: {stats.errors[0]}")
                 continue
             print(
                 f"ok   {source.name}: fetched={stats.fetched} new_docs={stats.new_documents} "
@@ -138,7 +143,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("seed", help="load the domain seed pack")
     p.set_defaults(fn=cmd_seed)
 
-    p = sub.add_parser("ingest", help="ingest news into documents/events")
+    p = sub.add_parser(
+        "ingest",
+        help="ingest news into documents/events (API budgets are per-process: repeated "
+        "CLI runs are not capped, the worker is)",
+    )
     p.add_argument("--source", default="", help="only sources whose name contains this")
     p.add_argument("--hours", type=int, default=0, help="only items newer than N hours (0 = all)")
     p.add_argument("--limit", type=int, default=100)
