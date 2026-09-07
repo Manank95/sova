@@ -4,6 +4,7 @@
 - knowledge/seed/skills/*.md -> skills + skill_versions (v1 active) that every
   finance agent loads as baseline domain knowledge (sector taxonomy, market
   calendars, macro/commodity/forex playbooks, instrument constraints, ...).
+- knowledge/seed/skills/agents/*.md -> agent role skills, keyed `agent.<stem>`
 
 Re-running updates YAML-backed rows in place. When a seed markdown file changed,
 a new version is created and ACTIVATED (the previous active version is retired):
@@ -111,12 +112,21 @@ def seed_instruments(
 
 
 def seed_skills(session: Session, report: SeedReport) -> None:
+    """Seed domain skills (`seed.<stem>`) and agent role skills (`agent.<stem>`
+    from skills/agents/). README.md files are documentation, not skills."""
     skills_dir = SEED_DIR / "skills"
     if not skills_dir.exists():
         report.notes.append("no skills/ directory in seed pack")
         return
-    for path in sorted(p for p in skills_dir.glob("*.md") if p.name != "README.md"):
-        key = f"seed.{path.stem}"
+    files = [
+        (f"seed.{p.stem}", p) for p in sorted(skills_dir.glob("*.md")) if p.name != "README.md"
+    ]
+    files += [
+        (f"agent.{p.stem}", p)
+        for p in sorted((skills_dir / "agents").glob("*.md"))
+        if p.name != "README.md"
+    ]
+    for key, path in files:
         content = path.read_text()
         digest = hashlib.sha256(content.encode()).hexdigest()
         title = next(
@@ -155,7 +165,7 @@ def seed_skills(session: Session, report: SeedReport) -> None:
                 skill_id=skill.id,
                 version=next_version,
                 content=content,
-                params={"sha256": digest, "source_file": path.name},
+                params={"sha256": digest, "source_file": str(path.relative_to(skills_dir))},
                 status="active",
                 parent_version_id=versions[0].id if versions else None,
                 promoted_at=now,

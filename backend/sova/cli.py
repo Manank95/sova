@@ -183,7 +183,8 @@ def cmd_triage(args: argparse.Namespace) -> int:
         rep = triage_pending(session, _llm_for(args), limit=args.limit)
     print(
         f"considered={rep.considered} triaged={rep.triaged} swarms_opened={rep.swarms_opened} "
-        f"injections={rep.injections_flagged} tokens={rep.tokens_in}/{rep.tokens_out} errors={len(rep.errors)}"
+        f"injections={rep.injections_flagged} tokens={rep.tokens_in}/{rep.tokens_out} "
+        f"errors={len(rep.errors)}"
     )
     for e in rep.errors[:3]:
         print(f"  error: {e}")
@@ -257,7 +258,8 @@ def cmd_retrodict(args: argparse.Namespace) -> int:
             session, _llm_for(args), spec, chain=build_market_data(get_settings())
         )
     print(
-        f"episode={rep.label or as_of.isoformat()} events={rep.events_considered} swarms={rep.swarms_run} "
+        f"episode={rep.label or as_of.isoformat()} events={rep.events_considered} "
+        f"swarms={rep.swarms_run} "
         f"registered={rep.predictions_registered} scored={rep.predictions_scored} hits={rep.hits} "
         f"mean_brier={rep.mean_brier} tokens={rep.tokens_in}/{rep.tokens_out}"
     )
@@ -387,6 +389,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hours", type=int, default=48)
     p.add_argument("--max-events", type=int, default=5)
     p.add_argument("--label", default="")
+    p.add_argument("--min-importance", type=float, default=None)
+    p.add_argument("--horizon-cap-days", type=int, default=30)
+    p.add_argument("--now", default="", help="score as of this ISO time (default: real now)")
+    p.add_argument("--fixture", default="", help="load a synthetic episode JSON first (smoke runs)")
     p.add_argument("--provider", default="")
     p.set_defaults(fn=cmd_retrodict)
 
