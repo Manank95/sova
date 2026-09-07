@@ -71,4 +71,4 @@ class PublicStubSource(MarketDataSource):
 
 
 def build(settings: Settings) -> PublicStubSource:
-    return PublicStubSource(has_secret=bool(settings.public_api_secret or settings.public_api_key))
+    return PublicStubSource(has_secret=bool(settings.public_secret))

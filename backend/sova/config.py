@@ -1,10 +1,20 @@
 from functools import lru_cache
+from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The owner's .env lives at the repo root; commands run from backend/. Load the
+# repo-root file first, then let a cwd .env (if any) override — never the reverse.
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="SOVA_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="SOVA_",
+        env_file=(str(REPO_ROOT / ".env"), ".env"),
+        extra="ignore",
+    )
 
     database_url: str = "postgresql+psycopg://sova:sova@localhost:5433/sova"
 
@@ -38,8 +48,25 @@ class Settings(BaseSettings):
     alpaca_api_secret: str = ""
     alpaca_base_url: str = "https://paper-api.alpaca.markets"
     alpaca_data_url: str = "https://data.alpaca.markets"
+    # Public.com issues ONE secret key (no key/secret pair). Any of these env
+    # names is accepted; `public_secret` is what code should read.
+    public_secret_key: str = ""
     public_api_key: str = ""
     public_api_secret: str = ""
+
+    @property
+    def public_secret(self) -> str:
+        return self.public_secret_key or self.public_api_secret or self.public_api_key
+
+    @field_validator("alpaca_base_url", "alpaca_data_url", mode="before")
+    @classmethod
+    def _strip_api_version_suffix(cls, value: str) -> str:
+        """Adapters append their own /v2 or /v1beta3 paths; tolerate a pasted suffix."""
+        value = str(value).rstrip("/")
+        for suffix in ("/v2", "/v1"):
+            if value.endswith(suffix):
+                value = value[: -len(suffix)]
+        return value
     # SEC asks for a descriptive User-Agent with contact info on EDGAR requests.
     edgar_user_agent: str = "Sova personal-research contact@example.com"
     # Comma-separated http://user:pass@host:port; used only after a throttle.

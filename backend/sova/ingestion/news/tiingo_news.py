@@ -106,6 +106,16 @@ class TiingoNewsSource(NewsSource):
             rows = self._query(None, 1)
             return SourceCheck(self.name, True, f"{len(rows)} item(s) returned")
         except Exception as exc:
+            if "403" in str(exc):
+                # Valid token but no News entitlement: Tiingo grants the News API
+                # per account on request (lessons/0006). Not a failure of ours.
+                return SourceCheck(
+                    self.name,
+                    False,
+                    "HTTP 403: Tiingo News API needs per-account approval — request it in "
+                    "the Tiingo dashboard (token itself is valid)",
+                    configured=False,
+                )
             return SourceCheck(self.name, False, f"{type(exc).__name__}: {exc}")
 
 

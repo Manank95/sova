@@ -40,11 +40,18 @@ def cmd_check_sources(args: argparse.Namespace) -> int:
     rows = []
     for source in [*chain._sources, chain._fallback]:
         rows.append(_probe(source))
-    with session_scope() as session:
-        for source in build_news_sources(settings, session):
-            if args.news_filter and args.news_filter not in source.name:
-                continue
-            rows.append(_probe(source))
+
+    try:
+        with session_scope() as session:
+            for source in build_news_sources(settings, session):
+                if args.news_filter and args.news_filter not in source.name:
+                    continue
+                rows.append(_probe(source))
+    except Exception as exc:
+        print(
+            f"note: skipped DB-backed news sources ({type(exc).__name__}); "
+            "start Postgres with `make db-up` to probe them\n"
+        )
 
     width = max(len(r.name) for r in rows) if rows else 10
     failures = 0
@@ -62,6 +69,32 @@ def cmd_check_sources(args: argparse.Namespace) -> int:
         f"{sum(1 for r in rows if not r.configured)} unconfigured (blank key)"
     )
     return 1 if failures and args.strict else 0
+
+
+def cmd_check_llm(args: argparse.Namespace) -> int:
+    """Prove the configured LLM provider works: one short chat + one embedding."""
+    from sova.providers.llm import get_llm_provider
+
+    settings = get_settings()
+    print(f"provider={settings.llm_provider} region={settings.aws_region}")
+    try:
+        llm = get_llm_provider(settings)
+        resp = llm.chat([{"role": "user", "content": "Reply with the single word: ready"}])
+        preview = resp.text.strip()[:60]
+        print(f"chat  OK   model={resp.model} tokens_in={resp.tokens_in} -> {preview!r}")
+        vec = llm.embed(["crude oil supply shock"])[0]
+        print(f"embed OK   dim={len(vec)} (schema expects {settings.embedding_dim})")
+        if len(vec) != settings.embedding_dim:
+            print("FAIL  embedding dimension mismatch with DB vector columns")
+            return 1
+        return 0
+    except Exception as exc:
+        print(f"FAIL  {type(exc).__name__}: {exc}")
+        print(
+            "hint: Bedrock needs model access enabled for both the chat and Titan v2 embed "
+            "model ids in your region, and valid AWS credentials (AWS_PROFILE or keys)."
+        )
+        return 1
 
 
 def cmd_seed(args: argparse.Namespace) -> int:
@@ -139,6 +172,9 @@ def main(argv: list[str] | None = None) -> int:
         "--news-filter", default="", help="only probe news sources whose name contains this"
     )
     p.set_defaults(fn=cmd_check_sources)
+
+    p = sub.add_parser("check-llm", help="one tiny chat + embedding call on the configured LLM")
+    p.set_defaults(fn=cmd_check_llm)
 
     p = sub.add_parser("seed", help="load the domain seed pack")
     p.set_defaults(fn=cmd_seed)

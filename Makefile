@@ -1,6 +1,6 @@
 # sova developer entrypoints. Requires: docker, uv, node 22 + corepack(pnpm).
 
-.PHONY: up down db-up migrate api worker dash test lint ollama-up ollama-pull
+.PHONY: up down db-up migrate api worker dash test lint ollama-up ollama-pull check-sources check-llm seed ingest
 
 up:            ## build and start db + api + worker
 	docker compose up -d --build db api worker
@@ -34,4 +34,17 @@ ollama-up:     ## local LLM via Docker (native binary breaks on old glibc)
 
 ollama-pull:   ## pull default chat + embedding models into the ollama container
 	docker compose exec ollama ollama pull qwen3:8b
-	docker compose exec ollama ollama pull nomic-embed-text
+	docker compose exec ollama ollama pull mxbai-embed-large
+
+# --- Sova CLI shortcuts (run from anywhere; .env is read from the repo root) ---
+check-sources: ## probe every configured data/news source (OK / SKIP / FAIL)
+	cd backend && uv run sova check-sources
+
+check-llm:     ## one tiny Bedrock (or configured LLM) chat + embedding call
+	cd backend && uv run sova check-llm
+
+seed:          ## load/refresh the domain seed pack (sources, instruments, entities, skills)
+	cd backend && uv run sova seed
+
+ingest:        ## pull news from all configured sources into the graph
+	cd backend && uv run sova ingest --hours 48

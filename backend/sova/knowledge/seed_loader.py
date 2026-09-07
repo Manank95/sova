@@ -52,6 +52,7 @@ def seed_sources(session: Session, report: SeedReport) -> None:
             row = Source(kind="rss", name=feed["name"], url=feed["url"], config={})
             session.add(row)
         row.url = feed["url"]
+        row.is_active = bool(feed.get("active", True))
         row.config = {
             **row.config,
             "tags": feed.get("tags", []),

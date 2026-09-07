@@ -203,3 +203,39 @@ plus a `paused` strategy status for kill rules. Migration `0002` adds them.
   Proposals from the reviewer appear as diffs to accept or reject.
 - **Trade drawer**: the full chain event → prediction → signal → decision
   (with risk checks and reason) → order → fills → lots, plus the skill version.
+
+## 9. How the risk engine and allocator say "No" (deterministic, no LLM)
+
+Both are pure functions of database state. Each check reads inputs, returns
+`RiskCheckResult(check, passed, detail)`, and the verdict is **all checks must
+pass**. Nothing is weighed or averaged; there is no "overall confidence". The
+results are written onto the `decisions.risk_checks` column and the audit log
+so every "No" is explainable after the fact.
+
+| Check | Reads | Fails when |
+|---|---|---|
+| `paper_mode` | proposal.mode | mode ≠ paper — raises `LiveTradingLockedError`, hard stop (ADR-0005) |
+| `max_position_pct` | portfolio capital, `risk_limits` | proposal notional > X % of capital (default 10) |
+| `reserved_capital` | portfolio.reserved_capital, cash | trade would dip into the owner's reserve |
+| `strategy_bucket` | `allocations` effective targets, strategy's open exposure | strategy's exposure after the trade > its bucket (target ± tilt, clamped to min/max) |
+| `instrument_exposure` | positions across *all* strategies | aggregate exposure in the instrument > cap |
+| `theme_exposure` | positions + `entities`/sector tags | aggregate exposure in a sector/theme (e.g. crude complex) > cap |
+| `currency_exposure` | positions + FX bars | INR (or other) exposure > cap in base currency |
+| `instrument_constraints` | `instruments.constraints` | e.g. leveraged ETF held past `max_holding_days`, or opening a 3x ETF outside its allowed session window |
+| `liquidity` | recent `bars` volume | order size > N % of average daily volume |
+| `daily_loss_breaker` | today's realized+unrealized P&L | portfolio drawdown today > limit → **all** new buys fail until next session |
+| `strategy_loss_limit` | strategy P&L vs `allocations.loss_limit_pct` | breached → strategy status `paused`; every proposal from it fails |
+| `strategy_status` | `strategies.status` | not in {paper, live} (e.g. draft/backtest/paused) |
+| `stale_data` | latest bar timestamp | pricing data older than the strategy's tolerance |
+
+Phase 0 shipped `paper_mode` and `max_position_pct`; Phase 3 adds the rest as
+the execution engine lands. Thresholds live in `risk_limits` (global or
+per-portfolio) and are editable only by the owner; agents can *propose* a new
+limit (written as a suggestion on the allocation view) but cannot write it.
+
+The **allocator** never approves trades — it only produces target
+percentages. Its "No" is arithmetic: a proposed reallocation that violates a
+strategy's `min_pct`/`max_pct`, touches the reserve, or sums above 100 −
+reserve is rejected and logged. Its dynamic tilt is a bounded formula over
+*realized* metrics (Brier, Sharpe vs null, drawdown, hit rate); an LLM may
+write a rationale for the owner to read, but the number comes from the formula.

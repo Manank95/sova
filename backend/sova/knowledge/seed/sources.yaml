@@ -44,6 +44,10 @@ rss:
   - name: rss.moneycontrol.markets
     url: https://www.moneycontrol.com/rss/marketreports.xml
     tags: [india, finance]
+    # 2026-09-07: every Moneycontrol RSS endpoint returns malformed XML to
+    # non-browser clients (see docs/blockers-and-open-items.md). Economic Times
+    # covers India news meanwhile; re-enable if the feed is fixed.
+    active: false
   - name: rss.coindesk
     url: https://www.coindesk.com/arc/outboundfeeds/rss/
     tags: [crypto]

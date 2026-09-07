@@ -37,9 +37,9 @@ Between 8 Mar and 29 Mar, and between 25 Oct and 1 Nov, the US is on DST while E
 | Pre-open order entry | 09:00-09:07/09:08 | 03:30-03:37/03:38 | Random close between 09:07 and 09:08; orders can be entered, modified, cancelled |
 | Pre-open matching + buffer | 09:08-09:15 | 03:38-03:45 | Equilibrium (opening) price discovered; no order changes |
 | Regular (continuous) | 09:15-15:30 | 03:45-10:00 | F&O-underlying stocks: continuous trading to 15:15 with a Closing Auction Session 15:15-15:30 since 3 Aug 2026 per broker documentation (verify against NSE circular); non-F&O stocks close at 15:30 with close = VWAP of 15:00-15:30 |
-| Closing / post-close | 15:40-16:00 historically; broker docs now state 15:50-16:00 (verify) | 10:10/10:20-10:30 | Trades at the closing price only |
+| Closing / post-close | 15:30-16:00 | 10:00-10:30 | Trades at the closing price only |
 | Block-deal windows | 08:45-09:00 and 14:05-14:20 | 03:15-03:30 and 08:35-08:50 | Min ₹10 crore order; ±1% of reference price |
-| Equity F&O | 09:15-15:30 (derivatives on CAS stocks trade to 15:40 per broker docs (verify)) | 03:45-10:00 | Nifty/Bank Nifty/stock F&O |
+| Equity F&O | 09:15-15:40 (derivatives on CAS stocks trade to 15:40 per broker docs) | 03:45-10:10 | Nifty/Bank Nifty/stock F&O |
 | Currency derivatives | 09:00-17:00 | 03:30-11:30 | Underlying-exposure requirement for USD/INR pairs |
 | IPO listing day | trading from 10:00 | 04:30 | Special pre-open 09:00-10:00 for price discovery |
 | Muhurat trading | ~1 hour, evening of Diwali Laxmi Pujan (Sun 8 Nov 2026; exact window announced by exchanges) | — | Symbolic session; thin |
@@ -145,7 +145,7 @@ Early closes (13:00 ET equities; 13:15 options): Fri 27 Nov, Thu 24 Dec. Bond ma
 | Tue 24 Nov | Guru Nanak Jayanti |
 | Fri 25 Dec | Christmas |
 
-Weekend-falling holidays (no extra closure): Maha Shivaratri Sun 15 Feb; Eid-ul-Fitr Sat 21 Mar; Independence Day Sat 15 Aug; Diwali Laxmi Pujan Sun 8 Nov (Muhurat session expected). Settlement-only holidays (trading open, no settlement): 19 Feb, 19 Mar, 1 Apr, 26 Aug (verify). MCX observes a shorter list (26 Jan, 3 Apr, 15 Aug, 2 Oct, 25 Dec, Muhurat) and typically closes only the morning session on other equity holidays (verify per MCX circular). Union Budget day (1 Feb 2026, a Sunday) may have a special live session (verify).
+Weekend-falling holidays (no extra closure): Maha Shivaratri Sun 15 Feb; Eid-ul-Fitr Sat 21 Mar; Independence Day Sat 15 Aug; Diwali Laxmi Pujan Sun 8 Nov (Muhurat session expected). Settlement-only holidays (trading open, no settlement): 19 Feb, 19 Mar, 1 Apr, 26 Aug. MCX observes a shorter list (26 Jan, 3 Apr, 15 Aug, 2 Oct, 25 Dec, Muhurat) and typically closes only the morning session on other equity holidays (verify per MCX circular). Union Budget day (1 Feb 2026, a Sunday) may have a special live session.
 
 ## 5. Recurring scheduled events
 
