@@ -301,3 +301,114 @@ def test_scorer_hit_miss_brier_and_calibration(db_session):
     row = next(r for r in table if r["agent"] == agent.key)
     assert row["n"] == 2 and row["hit_rate"] == 0.5 and abs(row["mean_brier"] - 0.2) < 1e-6
     assert row["reliability"]
+
+
+# ------------------------------------------------------- verifier follow-ups
+def test_register_prediction_accepts_naive_datetimes(db_session):
+    ev = _event(db_session, "naive horizon")
+    inst = _instrument(db_session)
+    naive_end = (NOW + timedelta(days=3)).replace(tzinfo=None)
+    pred = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="naive datetimes are coerced to UTC",
+            direction="up",
+            confidence=0.5,
+            horizon_end=naive_end,
+            instrument_symbol=inst.symbol,
+            evidence_event_ids=[ev.id],
+        ),
+    )
+    assert pred.horizon_end.tzinfo is not None
+
+
+def test_triage_marks_run_failed_when_provider_raises(db_session):
+    from sova.intelligence.triage import TRIAGE_AGENT_KEY
+    from sova.models import AgentRun
+
+    _event(db_session, "provider will blow up", event_type="general.news")
+    with pytest.raises(RuntimeError):
+        triage_pending(db_session, ScriptedLLM([]), limit=5)  # no replies -> provider error
+    agent = db_session.execute(select(Agent).where(Agent.key == TRIAGE_AGENT_KEY)).scalar_one()
+    last = (
+        db_session.execute(
+            select(AgentRun)
+            .where(AgentRun.agent_id == agent.id)
+            .order_by(AgentRun.started_at.desc())
+        )
+        .scalars()
+        .first()
+    )
+    assert last.status == "failed" and "RuntimeError" in (last.error or "")
+
+
+def test_triage_skips_duplicates_at_query_level(db_session):
+    dup = _event(db_session, "dup story", event_type="general.news")
+    dup.attrs = {**dup.attrs, "duplicate_of": str(uuid.uuid4())}
+    db_session.flush()
+    rep = triage_pending(db_session, ScriptedLLM([{"items": []}]), limit=1)
+    # the duplicate must not be the one occupying the single slot
+    assert dup.triaged_at is None and rep.considered <= 1
+
+
+def test_scorer_refuses_stale_bars(db_session):
+    inst = _instrument(db_session)
+    as_of = NOW - timedelta(days=20)
+    _bars(db_session, inst, [(as_of - timedelta(days=3), "100")])  # nothing inside the horizon
+    ev = _event(db_session, "stale evidence", occurred_at=as_of)
+    pred = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="stale bars must not score",
+            direction="up",
+            confidence=0.7,
+            horizon_end=as_of + timedelta(days=5),
+            instrument_symbol=inst.symbol,
+            evidence_event_ids=[ev.id],
+            mode="retrodiction",
+            as_of=as_of,
+        ),
+    )
+    score_matured(db_session, chain=None, now=NOW)
+    assert pred.status == "matured" and "error" in pred.outcome
+
+
+def test_swarm_consumer_survives_python_and_db_errors(db_session):
+    from sqlalchemy import text
+
+    from sova.intelligence.agents import ensure_agent, publish
+    from sova.worker.jobs import consume_swarms
+
+    agent = ensure_agent(db_session, "triage", "Triage analyst", "research")
+    ids = [str(uuid.uuid4()) for _ in range(3)]
+    for eid in ids:
+        publish(db_session, agent, "event.triaged", {"event_id": eid, "importance": 0.9})
+    db_session.flush()
+
+    class Res:
+        registered_prediction_ids = []
+        rejected = []
+
+    def flaky(session, llm, event_id):
+        if event_id == ids[0]:
+            raise RuntimeError("boom")
+        if event_id == ids[1]:
+            session.execute(text("SELECT * FROM table_that_does_not_exist_zz"))
+        return Res()
+
+    out = consume_swarms(db_session, ScriptedLLM([]), max_swarms=3, swarm_fn=flaky)
+    assert out["failed"] == 2 and len(out["swarms"]) == 3
+    # session still usable after the DB error, and the messages are consumed
+    assert db_session.execute(text("SELECT 1")).scalar() == 1
+    left = (
+        db_session.execute(
+            select(AgentMessage).where(
+                AgentMessage.topic == "event.triaged",
+                AgentMessage.processed_at.is_(None),
+                AgentMessage.body["event_id"].astext.in_(ids),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert left == []

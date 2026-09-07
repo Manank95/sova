@@ -58,7 +58,25 @@ MARKETS: dict[str, MarketSpec] = {
 _cache: dict[str, xc.ExchangeCalendar] = {}
 
 
+def coverage_end(code: str) -> date | None:
+    """Last date a precomputed calendar (e.g. XBOM) covers; None for rule-based ones.
+    The December refresh job must fail loudly when next year is not covered."""
+    cls = xc.calendar_utils._default_calendar_factories.get(code)
+    bound = getattr(cls, "bound_max", None)
+    if bound is None:
+        return None
+    try:
+        ts = bound()
+    except TypeError:
+        return None
+    return ts.date() if ts is not None else None
+
+
 def _cal(code: str, start: str = "2015-01-01", end: str | None = None) -> xc.ExchangeCalendar:
+    if end:
+        cov = coverage_end(code)
+        if cov is not None and pd.Timestamp(end).date() > cov:
+            end = cov.isoformat()  # clamp instead of raising inside the library
     key = f"{code}:{start}:{end or ''}"
     if key not in _cache:
         kwargs = {"start": pd.Timestamp(start)}
@@ -125,8 +143,13 @@ def sessions_between(market: str, start: date, end: date) -> list[date]:
 
 def holidays(market: str, year: int) -> list[date]:
     """Weekday non-sessions in `year` — the list to review each December."""
-    cal = _cal(MARKETS[market].calendar_code, end=f"{year + 1}-01-05")
-    days = pd.bdate_range(f"{year}-01-01", f"{year}-12-31")
+    code = MARKETS[market].calendar_code
+    cov = coverage_end(code)
+    if cov is not None and cov < date(year, 1, 1):
+        raise ValueError(f"{code} holidays are only recorded through {cov}; {year} is not covered")
+    end_day = min(cov, date(year, 12, 31)) if cov is not None else date(year, 12, 31)
+    cal = _cal(code, end=(end_day + timedelta(days=5)).isoformat())
+    days = pd.bdate_range(f"{year}-01-01", end_day.isoformat())
     sessions = set(cal.sessions_in_range(days[0], days[-1]))
     return [d.date() for d in days if d not in sessions]
 

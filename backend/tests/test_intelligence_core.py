@@ -72,3 +72,13 @@ def test_crypto_always_open_and_fx_weekend_gap():
     ribbon = calendar.status_now(datetime(2026, 9, 8, 14, 0, tzinfo=UTC))
     assert {r["market"] for r in ribbon} == set(calendar.MARKETS)
     assert all("error" not in r for r in ribbon)
+
+
+def test_calendar_coverage_is_clamped_not_crashed():
+    cov = calendar.coverage_end("XBOM")
+    assert cov is not None and cov.year >= 2026
+    assert calendar.coverage_end("XNYS") is None  # rule-based, unbounded
+    days = calendar.holidays("NSE", cov.year)  # within coverage: works even if partial
+    assert all(d.year == cov.year for d in days)
+    with pytest.raises(ValueError, match="not covered"):
+        calendar.holidays("NSE", cov.year + 2)

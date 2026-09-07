@@ -367,7 +367,7 @@ def test_invalid_final_predictions_are_rejected_not_fatal(db_session):
     assert "confidence" in reasons and "horizon_end" in reasons
     assert res.rejected[0]["prediction"]["final_confidence"] == 1.5
     parent = db_session.get(AgentRun, res.parent_run_id)
-    assert parent.status == "succeeded" and parent.output["rejected"] == 2
+    assert parent.status == "succeeded" and len(parent.output["rejected"]) == 2
     assert (
         db_session.execute(
             select(Prediction).where(Prediction.attrs["swarm_run_id"].astext == str(parent.id))

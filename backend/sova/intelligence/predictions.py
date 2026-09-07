@@ -58,7 +58,16 @@ class PredictionSpec:
     attrs: dict[str, Any] = field(default_factory=dict)
 
 
+def _utc(ts: datetime | None) -> datetime | None:
+    if ts is None:
+        return None
+    return ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts.astimezone(UTC)
+
+
 def _validate(session: Session, spec: PredictionSpec) -> tuple[Instrument | None, list[Event]]:
+    spec.horizon_end = _utc(spec.horizon_end)
+    spec.horizon_start = _utc(spec.horizon_start)
+    spec.as_of = _utc(spec.as_of)
     if spec.direction not in DIRECTIONS:
         raise PredictionValidationError(f"direction must be one of {sorted(DIRECTIONS)}")
     if not (0.0 <= spec.confidence <= 1.0):
@@ -82,6 +91,8 @@ def _validate(session: Session, spec: PredictionSpec) -> tuple[Instrument | None
         raise PredictionValidationError("magnitude_min_pct > magnitude_max_pct")
     if not spec.instrument_symbol and spec.entity_id is None:
         raise PredictionValidationError("prediction needs an instrument or an entity")
+    if spec.market and len(spec.market) > 40:
+        raise PredictionValidationError("market label must be <= 40 chars")
 
     instrument = None
     if spec.instrument_symbol:

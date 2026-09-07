@@ -67,6 +67,7 @@ class Settings(BaseSettings):
             if value.endswith(suffix):
                 value = value[: -len(suffix)]
         return value
+
     # SEC asks for a descriptive User-Agent with contact info on EDGAR requests.
     edgar_user_agent: str = "Sova personal-research contact@example.com"
     # Comma-separated http://user:pass@host:port; used only after a throttle.

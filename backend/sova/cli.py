@@ -152,7 +152,15 @@ def cmd_calendar(args: argparse.Namespace) -> int:
 
     if args.year:
         for market in args.market.split(",") if args.market else calendar.MARKETS:
-            days = calendar.holidays(market, args.year)
+            code = calendar.MARKETS[market].calendar_code
+            cov = calendar.coverage_end(code)
+            if cov is not None:
+                print(f"note: {code} holiday data recorded through {cov} (precomputed calendar)")
+            try:
+                days = calendar.holidays(market, args.year)
+            except ValueError as exc:
+                print(f"{market} ({code}) {args.year}: NOT COVERED — {exc}")
+                continue
             print(
                 f"{market} ({calendar.MARKETS[market].calendar_code}) {args.year}: "
                 f"{len(days)} weekday holidays"
@@ -206,10 +214,14 @@ def cmd_embed(args: argparse.Namespace) -> int:
 def cmd_research(args: argparse.Namespace) -> int:
     from sova.intelligence.swarm import run_swarm
 
-    with session_scope() as session:
-        res = run_swarm(
-            session, _llm_for(args), args.event_id, max_predictions=args.max_predictions
-        )
+    try:
+        with session_scope() as session:
+            res = run_swarm(
+                session, _llm_for(args), args.event_id, max_predictions=args.max_predictions
+            )
+    except Exception as exc:  # LLM/provider failures are reported, not tracebacked
+        print(f"FAIL {type(exc).__name__}: {str(exc)[:300]}")
+        return 1
     print(
         f"swarm run={res.parent_run_id} claims+={res.claims_added} edges+={res.edges_added} "
         f"candidates={res.candidate_predictions} registered={len(res.registered_prediction_ids)} "
@@ -251,11 +263,24 @@ def cmd_retrodict(args: argparse.Namespace) -> int:
     if as_of.tzinfo is None:
         as_of = as_of.replace(tzinfo=UTC)
     spec = EpisodeSpec(
-        as_of=as_of, window_hours=args.hours, max_events=args.max_events, label=args.label
+        as_of=as_of,
+        window_hours=args.hours,
+        max_events=args.max_events,
+        label=args.label,
+        min_importance=args.min_importance,
+        horizon_cap_days=args.horizon_cap_days,
     )
+    now = None
+    if args.now:
+        now = datetime.fromisoformat(args.now)
+        now = now.replace(tzinfo=UTC) if now.tzinfo is None else now
     with session_scope() as session:
+        if args.fixture:
+            from sova.intelligence.retrodiction import load_episode_fixture
+
+            load_episode_fixture(session, args.fixture)
         rep = run_retrodiction(
-            session, _llm_for(args), spec, chain=build_market_data(get_settings())
+            session, _llm_for(args), spec, chain=build_market_data(get_settings()), now=now
         )
     print(
         f"episode={rep.label or as_of.isoformat()} events={rep.events_considered} "
@@ -389,8 +414,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hours", type=int, default=48)
     p.add_argument("--max-events", type=int, default=5)
     p.add_argument("--label", default="")
-    p.add_argument("--min-importance", type=float, default=None)
-    p.add_argument("--horizon-cap-days", type=int, default=30)
+    p.add_argument(
+        "--min-importance",
+        type=float,
+        default=None,
+        help="only replay events with triage importance >= this",
+    )
+    p.add_argument(
+        "--horizon-cap-days",
+        type=int,
+        default=30,
+        help="predictions with longer horizons are recorded but not scored",
+    )
     p.add_argument("--now", default="", help="score as of this ISO time (default: real now)")
     p.add_argument("--fixture", default="", help="load a synthetic episode JSON first (smoke runs)")
     p.add_argument("--provider", default="")

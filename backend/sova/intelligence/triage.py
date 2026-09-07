@@ -95,7 +95,7 @@ def triage_pending(
     events = (
         session.execute(
             select(Event)
-            .where(Event.triaged_at.is_(None))
+            .where(Event.triaged_at.is_(None), ~Event.attrs.has_key("duplicate_of"))
             .order_by(Event.discovered_at.desc())
             .limit(limit)
         )
@@ -124,57 +124,67 @@ def triage_pending(
     )
     now = datetime.now(UTC)
 
-    for i in range(0, len(events), batch_size):
-        chunk = events[i : i + batch_size]
-        by_id = {str(e.id): e for e in chunk}
-        user = "Score every event below. Return one item per event_id.\n\n" + "\n".join(
-            _event_block(session, e) for e in chunk
-        )
-        try:
-            result = call_structured(llm, TriageBatch, system, user, model=model)
-        except StructuredOutputError as exc:
-            report.errors.append(str(exc)[:300])
-            continue
-        report.tokens_in += result.tokens_in or 0
-        report.tokens_out += result.tokens_out or 0
-        for item in result.data.items:
-            ev = by_id.get(item.event_id)
-            if ev is None:
+    try:
+        for i in range(0, len(events), batch_size):
+            chunk = events[i : i + batch_size]
+            by_id = {str(e.id): e for e in chunk}
+            user = "Score every event below. Return one item per event_id.\n\n" + "\n".join(
+                _event_block(session, e) for e in chunk
+            )
+            try:
+                result = call_structured(llm, TriageBatch, system, user, model=model)
+            except StructuredOutputError as exc:
+                report.errors.append(str(exc)[:300])
                 continue
-            attrs = dict(ev.attrs)
-            if item.event_type in KNOWN_TYPES and item.event_type != ev.event_type:
-                attrs["rule_event_type"] = ev.event_type
-                ev.event_type = item.event_type
-            attrs["triage"] = {
-                "importance": round(item.importance, 2),
-                "market_relevance": round(item.market_relevance, 2),
-                "horizon": item.horizon,
-                "why": item.why,
-                "affected_symbols": item.affected_symbols[:10],
-                "affected_entities": item.affected_entities[:10],
-                "model": result.model,
-            }
-            if item.injection_flag:
-                attrs["injection_flag"] = True
-                report.injections_flagged += 1
-            ev.attrs = attrs
-            ev.importance = Decimal(str(round(item.importance, 2)))
-            ev.tags = sorted(set(ev.tags) | {f"horizon:{item.horizon}"})
-            ev.triaged_at = now
-            report.triaged += 1
-            if item.importance >= open_swarm_threshold and not item.injection_flag:
-                publish(
-                    session,
-                    agent,
-                    "event.triaged",
-                    {
-                        "event_id": str(ev.id),
-                        "importance": round(item.importance, 2),
-                        "horizon": item.horizon,
-                        "event_type": ev.event_type,
-                    },
-                )
-                report.swarms_opened += 1
+            report.tokens_in += result.tokens_in or 0
+            report.tokens_out += result.tokens_out or 0
+            for item in result.data.items:
+                ev = by_id.get(item.event_id)
+                if ev is None:
+                    continue
+                attrs = dict(ev.attrs)
+                if item.event_type in KNOWN_TYPES and item.event_type != ev.event_type:
+                    attrs["rule_event_type"] = ev.event_type
+                    ev.event_type = item.event_type
+                attrs["triage"] = {
+                    "importance": round(item.importance, 2),
+                    "market_relevance": round(item.market_relevance, 2),
+                    "horizon": item.horizon,
+                    "why": item.why,
+                    "affected_symbols": item.affected_symbols[:10],
+                    "affected_entities": item.affected_entities[:10],
+                    "model": result.model,
+                }
+                if item.injection_flag:
+                    attrs["injection_flag"] = True
+                    report.injections_flagged += 1
+                ev.attrs = attrs
+                ev.importance = Decimal(str(round(item.importance, 2)))
+                ev.tags = sorted(set(ev.tags) | {f"horizon:{item.horizon}"})
+                ev.triaged_at = now
+                report.triaged += 1
+                if item.importance >= open_swarm_threshold:
+                    publish(
+                        session,
+                        agent,
+                        "event.triaged",
+                        {
+                            "event_id": str(ev.id),
+                            "importance": round(item.importance, 2),
+                            "horizon": item.horizon,
+                            "event_type": ev.event_type,
+                            "needs_human_review": bool(item.injection_flag),
+                        },
+                    )
+                    report.swarms_opened += 1
+    except Exception as exc:  # provider/network failure: never leave a zombie 'running' run
+        finish_run(
+            run,
+            output={"partial": report.triaged, "errors": report.errors[:5]},
+            error=f"{type(exc).__name__}: {exc}"[:500],
+        )
+        session.flush()
+        raise
     finish_run(
         run,
         output={k: v for k, v in report.__dict__.items() if k != "errors"}

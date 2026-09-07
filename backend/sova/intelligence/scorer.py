@@ -89,8 +89,10 @@ def score_prediction(session: Session, pred: Prediction, chain=None) -> dict | N
             log.info("could not backfill bars for %s: %s", inst.symbol, exc)
     if p0 is None or p1 is None or p0 == 0:
         return None
-    ret_pct = float((p1 - p0) / p0 * 100)
     hi, lo = _range_between(session, pred.instrument_id, start_ts, end_ts)
+    if hi is None or lo is None:
+        return None  # no bar inside the horizon: stale closes would fake a 'neutral' outcome
+    ret_pct = float((p1 - p0) / p0 * 100)
     range_pct = float((hi - lo) / p0 * 100) if hi is not None and lo is not None else None
 
     band = float(pred.magnitude_min_pct) if pred.magnitude_min_pct is not None else NEUTRAL_BAND_PCT

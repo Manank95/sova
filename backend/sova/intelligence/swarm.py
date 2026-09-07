@@ -405,7 +405,7 @@ def _summary(r: SwarmResult) -> dict[str, Any]:
         "edges_added": r.edges_added,
         "candidate_predictions": r.candidate_predictions,
         "registered": [str(p) for p in r.registered_prediction_ids],
-        "rejected": len(r.rejected),
+        "rejected": [str(x)[:200] for x in r.rejected[:10]],
         "notes": r.notes[:50],
     }
 

@@ -156,29 +156,37 @@ def job_embed() -> None:
     )
 
 
+def consume_swarms(session, llm, max_swarms: int = 3, swarm_fn=None) -> dict:
+    """Claim `event.triaged` messages and run one swarm per message, each inside a
+    SAVEPOINT so a failing swarm (Python or DB error) cannot poison the batch."""
+    from sova.intelligence.agents import take_messages
+
+    if swarm_fn is None:
+        from sova.intelligence.swarm import run_swarm as swarm_fn
+    results = []
+    for msg in take_messages(session, "event.triaged", limit=max_swarms):
+        event_id = msg.body.get("event_id")
+        try:
+            with session.begin_nested():
+                res = swarm_fn(session, llm, event_id)
+            results.append(
+                {
+                    "event_id": event_id,
+                    "predictions": [str(p) for p in res.registered_prediction_ids],
+                    "rejected": len(res.rejected),
+                }
+            )
+        except Exception as exc:  # savepoint rolled back; message stays processed
+            log.exception("swarm failed for %s", event_id)
+            results.append({"event_id": event_id, "error": f"{type(exc).__name__}: {exc}"[:300]})
+    return {"swarms": results, "failed": sum(1 for r in results if "error" in r)}
+
+
 def job_swarm_consumer(max_swarms: int = 3) -> None:
     """Consume `event.triaged` messages and run research swarms (LLM-heavy; capped)."""
-    from sova.intelligence.agents import take_messages
-    from sova.intelligence.swarm import run_swarm
 
     def run(session):
-        llm = _llm()
-        results = []
-        for msg in take_messages(session, "event.triaged", limit=max_swarms):
-            event_id = msg.body.get("event_id")
-            try:
-                res = run_swarm(session, llm, event_id)
-                results.append(
-                    {
-                        "event_id": event_id,
-                        "predictions": [str(p) for p in res.registered_prediction_ids],
-                        "rejected": len(res.rejected),
-                    }
-                )
-            except Exception as exc:  # one bad swarm must not stop the batch
-                log.exception("swarm failed for %s", event_id)
-                results.append({"event_id": event_id, "error": f"{type(exc).__name__}: {exc}"})
-        return {"swarms": results}
+        return consume_swarms(session, _llm(), max_swarms=max_swarms)
 
     _record_run("swarm.consumer", "Research swarm consumer", run)
 

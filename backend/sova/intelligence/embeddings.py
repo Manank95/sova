@@ -128,6 +128,7 @@ def collapse_near_duplicates(
             "duplicate_of": str(canon.id),
             "collapsed_distance": round(float(d), 4),
         }
+        dup.triaged_at = dup.triaged_at or datetime.now(UTC)  # never occupies a triage batch
         session.add(
             Edge(
                 src_type="event",
@@ -224,9 +225,13 @@ def process_new_events(
     for ev in recent:
         if ev.attrs.get("duplicate_of"):
             continue
-        if collapse_near_duplicates(session, ev):
+        canon = collapse_near_duplicates(session, ev)
+
+        if canon is not None:
             report.duplicates_collapsed += 1
-            continue
+
+            if canon.id != ev.id:
+                continue  # ev was folded away; the canonical event gets links on its own pass
         importance = float(ev.importance) if ev.importance is not None else 0.0
         if importance >= link_min_importance:
             report.historical_links += surface_historical_links(session, ev)

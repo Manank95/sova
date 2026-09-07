@@ -1,6 +1,6 @@
 # sova developer entrypoints. Requires: docker, uv, node 22 + corepack(pnpm).
 
-.PHONY: up down db-up migrate api worker dash test lint ollama-up ollama-pull check-sources check-llm seed ingest
+.PHONY: up down db-up migrate api worker dash test lint ollama-up ollama-pull check-sources check-llm seed ingest triage-smoke
 
 up:            ## build and start db + api + worker
 	docker compose up -d --build db api worker
@@ -48,3 +48,6 @@ seed:          ## load/refresh the domain seed pack (sources, instruments, entit
 
 ingest:        ## pull news from all configured sources into the graph
 	cd backend && uv run sova ingest --hours 48
+
+triage-smoke:  ## LLM-triage 10 untriaged events with the configured provider (costs cents)
+	cd backend && uv run sova triage --limit 10
