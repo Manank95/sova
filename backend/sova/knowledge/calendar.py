@@ -1,0 +1,153 @@
+"""Market calendar service — sessions and holidays that update year over year.
+
+Backed by `exchange_calendars` (rule-based + maintained holiday data; new
+releases carry new-year holidays), so Sova never hardcodes a holiday list.
+The seed skill `02-market-calendars` stays the human-readable narrative; the
+December refresh job regenerates its holiday appendix from this service and
+the owner reviews the diff (see `holidays()`).
+
+Coverage notes:
+- NSE: exchange_calendars has no XNSE code; XBOM (BSE) is used as a proxy —
+  the two exchanges share the SEBI-aligned holiday list almost entirely.
+- MCX: not covered by the library; modelled as XBOM trading days with the
+  MCX 09:00–23:30 IST session (approximate; MCX publishes its own list).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import exchange_calendars as xc
+import pandas as pd
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+@dataclass(frozen=True)
+class MarketSpec:
+    key: str
+    calendar_code: str
+    label: str
+    note: str | None = None
+    # Custom session override (local tz) for markets the library doesn't model.
+    custom_open: time | None = None
+    custom_close: time | None = None
+    custom_tz: ZoneInfo | None = None
+
+
+MARKETS: dict[str, MarketSpec] = {
+    "US": MarketSpec("US", "XNYS", "NYSE/NASDAQ regular session"),
+    "NSE": MarketSpec("NSE", "XBOM", "NSE India", note="XBOM (BSE) holiday calendar used as proxy"),
+    "BSE": MarketSpec("BSE", "XBOM", "BSE India"),
+    "MCX": MarketSpec(
+        "MCX",
+        "XBOM",
+        "MCX commodities",
+        note="approximate: BSE trading days with MCX 09:00–23:30 IST session",
+        custom_open=time(9, 0),
+        custom_close=time(23, 30),
+        custom_tz=IST,
+    ),
+    "CME_ENERGY": MarketSpec("CME_ENERGY", "CMES", "CME/NYMEX Globex (energy, index futures)"),
+    "FX": MarketSpec("FX", "24/5", "Forex (24x5)"),
+    "CRYPTO": MarketSpec("CRYPTO", "24/7", "Crypto (24x7)"),
+}
+
+_cache: dict[str, xc.ExchangeCalendar] = {}
+
+
+def _cal(code: str, start: str = "2015-01-01", end: str | None = None) -> xc.ExchangeCalendar:
+    key = f"{code}:{start}:{end or ''}"
+    if key not in _cache:
+        kwargs = {"start": pd.Timestamp(start)}
+        if end:
+            kwargs["end"] = pd.Timestamp(end)
+        _cache[key] = xc.get_calendar(code, **kwargs)
+    return _cache[key]
+
+
+def _utc(ts: datetime) -> pd.Timestamp:
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return pd.Timestamp(ts.astimezone(UTC)).floor("min")
+
+
+def is_open(market: str, ts: datetime) -> bool:
+    spec = MARKETS[market]
+    cal = _cal(spec.calendar_code)
+    t = _utc(ts)
+    if spec.custom_open is not None:
+        local = ts.astimezone(spec.custom_tz)
+        session = pd.Timestamp(local.date())
+        if not cal.is_session(session):
+            return False
+        return spec.custom_open <= local.time() <= spec.custom_close
+    return bool(cal.is_open_on_minute(t))
+
+
+def next_open(market: str, ts: datetime) -> datetime:
+    spec = MARKETS[market]
+    cal = _cal(spec.calendar_code)
+    if spec.custom_open is not None:
+        local = ts.astimezone(spec.custom_tz)
+        day = local.date()
+        for _ in range(15):
+            candidate = datetime.combine(day, spec.custom_open, tzinfo=spec.custom_tz)
+            if cal.is_session(pd.Timestamp(day)) and candidate > local:
+                return candidate.astimezone(UTC)
+            day += timedelta(days=1)
+        raise RuntimeError("no session found within 15 days")
+    return cal.next_open(_utc(ts)).to_pydatetime().astimezone(UTC)
+
+
+def next_close(market: str, ts: datetime) -> datetime:
+    spec = MARKETS[market]
+    cal = _cal(spec.calendar_code)
+    if spec.custom_open is not None:
+        local = ts.astimezone(spec.custom_tz)
+        day = local.date()
+        for _ in range(15):
+            candidate = datetime.combine(day, spec.custom_close, tzinfo=spec.custom_tz)
+            if cal.is_session(pd.Timestamp(day)) and candidate > local:
+                return candidate.astimezone(UTC)
+            day += timedelta(days=1)
+        raise RuntimeError("no session found within 15 days")
+    return cal.next_close(_utc(ts)).to_pydatetime().astimezone(UTC)
+
+
+def sessions_between(market: str, start: date, end: date) -> list[date]:
+    cal = _cal(MARKETS[market].calendar_code)
+    idx = cal.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end))
+    return [d.date() for d in idx]
+
+
+def holidays(market: str, year: int) -> list[date]:
+    """Weekday non-sessions in `year` — the list to review each December."""
+    cal = _cal(MARKETS[market].calendar_code, end=f"{year + 1}-01-05")
+    days = pd.bdate_range(f"{year}-01-01", f"{year}-12-31")
+    sessions = set(cal.sessions_in_range(days[0], days[-1]))
+    return [d.date() for d in days if d not in sessions]
+
+
+def status_now(now: datetime | None = None) -> list[dict]:
+    """One row per market for the dashboard session ribbon."""
+    now = now or datetime.now(UTC)
+    rows = []
+    for key, spec in MARKETS.items():
+        try:
+            open_ = is_open(key, now)
+            rows.append(
+                {
+                    "market": key,
+                    "label": spec.label,
+                    "open": open_,
+                    "next_open": None if open_ else next_open(key, now).isoformat(),
+                    "next_close": next_close(key, now).isoformat() if open_ else None,
+                    "note": spec.note,
+                }
+            )
+        except Exception as exc:  # a broken calendar must not break the ribbon
+            rows.append({"market": key, "label": spec.label, "open": None, "error": str(exc)})
+    return rows

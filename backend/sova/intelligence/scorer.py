@@ -1,0 +1,225 @@
+"""Retrospection scorer: matures predictions past horizon_end, measures what
+actually happened from bars, scores hit/miss + Brier, and builds calibration
+tables per agent/strategy. Deterministic — no LLM anywhere in scoring."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from sova.models import Agent, Bar, Instrument, Prediction, Strategy
+from sova.services import audit
+
+log = logging.getLogger(__name__)
+
+NEUTRAL_BAND_PCT = 0.5  # |move| below this counts as 'neutral' unless a magnitude band is given
+
+
+@dataclass
+class ScoreReport:
+    matured: int = 0
+    scored: int = 0
+    hits: int = 0
+    unscorable: int = 0
+    mean_brier: float | None = None
+    details: list[dict] = field(default_factory=list)
+
+
+def _close_on_or_before(
+    session: Session, instrument_id, ts: datetime, timeframe: str = "1d"
+) -> Decimal | None:
+    row = session.execute(
+        select(Bar.close)
+        .where(Bar.instrument_id == instrument_id, Bar.timeframe == timeframe, Bar.ts <= ts)
+        .order_by(Bar.ts.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    return row
+
+
+def _range_between(session: Session, instrument_id, start: datetime, end: datetime, timeframe="1d"):
+    row = session.execute(
+        select(func.max(Bar.high), func.min(Bar.low)).where(
+            Bar.instrument_id == instrument_id,
+            Bar.timeframe == timeframe,
+            Bar.ts > start,
+            Bar.ts <= end,
+        )
+    ).one()
+    return row[0], row[1]
+
+
+def realized_direction(ret_pct: float, neutral_band: float) -> str:
+    if ret_pct > neutral_band:
+        return "up"
+    if ret_pct < -neutral_band:
+        return "down"
+    return "neutral"
+
+
+def score_prediction(session: Session, pred: Prediction, chain=None) -> dict | None:
+    """Compute the outcome dict for one matured prediction, or None if unscorable."""
+    if pred.instrument_id is None:
+        return None  # entity-level predictions are scored via linked instruments in P3
+    start_ts = pred.horizon_start or pred.as_of or pred.registered_at
+    end_ts = pred.horizon_end
+    p0 = _close_on_or_before(session, pred.instrument_id, start_ts)
+    p1 = _close_on_or_before(session, pred.instrument_id, end_ts)
+    if (p0 is None or p1 is None) and chain is not None:
+        inst = session.get(Instrument, pred.instrument_id)
+        try:
+            from sova.ingestion.marketdata.service import upsert_bars
+
+            bars = chain.get_bars(
+                inst.symbol,
+                "1d",
+                start_ts - timedelta(days=7),
+                end_ts + timedelta(days=1),
+                asset_class=inst.asset_class,
+            )
+            upsert_bars(session, inst, "1d", bars, chain.last_source or "?")
+            p0 = _close_on_or_before(session, pred.instrument_id, start_ts)
+            p1 = _close_on_or_before(session, pred.instrument_id, end_ts)
+        except Exception as exc:
+            log.info("could not backfill bars for %s: %s", inst.symbol, exc)
+    if p0 is None or p1 is None or p0 == 0:
+        return None
+    ret_pct = float((p1 - p0) / p0 * 100)
+    hi, lo = _range_between(session, pred.instrument_id, start_ts, end_ts)
+    range_pct = float((hi - lo) / p0 * 100) if hi is not None and lo is not None else None
+
+    band = float(pred.magnitude_min_pct) if pred.magnitude_min_pct is not None else NEUTRAL_BAND_PCT
+    realized = realized_direction(ret_pct, band)
+    if pred.direction == "volatile":
+        hit = range_pct is not None and range_pct >= band
+    else:
+        hit = realized == pred.direction
+    in_band = None
+    if pred.magnitude_min_pct is not None or pred.magnitude_max_pct is not None:
+        lo_b = float(pred.magnitude_min_pct) if pred.magnitude_min_pct is not None else 0.0
+        hi_b = float(pred.magnitude_max_pct) if pred.magnitude_max_pct is not None else float("inf")
+        in_band = lo_b <= abs(ret_pct) <= hi_b
+    conf = float(pred.confidence)
+    brier = (conf - (1.0 if hit else 0.0)) ** 2
+    return {
+        "p_start": float(p0),
+        "p_end": float(p1),
+        "return_pct": round(ret_pct, 4),
+        "range_pct": round(range_pct, 4) if range_pct is not None else None,
+        "realized_direction": realized,
+        "hit": hit,
+        "magnitude_in_band": in_band,
+        "brier": round(brier, 5),
+        "scored_with": "1d bars",
+    }
+
+
+def score_matured(
+    session: Session, chain=None, now: datetime | None = None, limit: int = 200
+) -> ScoreReport:
+    now = now or datetime.now(UTC)
+    report = ScoreReport()
+    preds = (
+        session.execute(
+            select(Prediction)
+            .where(Prediction.status.in_(("open", "matured")), Prediction.horizon_end <= now)
+            .order_by(Prediction.horizon_end)
+            .limit(limit)
+        )
+        .scalars()
+        .all()
+    )
+    briers = []
+    for pred in preds:
+        report.matured += 1
+        outcome = score_prediction(session, pred, chain)
+        if outcome is None:
+            pred.status = "matured"
+            pred.outcome = {
+                **pred.outcome,
+                "error": "no bars available to score",
+                "checked_at": now.isoformat(),
+            }
+            report.unscorable += 1
+            continue
+        pred.status = "scored"
+        pred.outcome = outcome
+        pred.brier = Decimal(str(outcome["brier"]))
+        pred.scored_at = now
+        report.scored += 1
+        report.hits += 1 if outcome["hit"] else 0
+        briers.append(outcome["brier"])
+        report.details.append({"prediction_id": str(pred.id), **outcome})
+        audit.record(
+            session,
+            actor_kind="system",
+            actor_id="intelligence.scorer",
+            action="prediction.scored",
+            object_type="prediction",
+            object_id=str(pred.id),
+            after=outcome,
+        )
+    if briers:
+        report.mean_brier = round(sum(briers) / len(briers), 5)
+    return report
+
+
+def calibration_table(
+    session: Session, group_by: str = "agent", mode: str | None = "live"
+) -> list[dict]:
+    """Per-agent (or per-strategy) calibration: n, hit rate, mean Brier, mean confidence,
+    plus a 5-bucket reliability curve. Allocation uses THIS, never self-reported confidence."""
+    key_col = Prediction.agent_id if group_by == "agent" else Prediction.strategy_id
+    stmt = select(Prediction).where(Prediction.status == "scored")
+    if mode:
+        stmt = stmt.where(Prediction.mode == mode)
+    rows = session.execute(stmt).scalars().all()
+    groups: dict = {}
+    for p in rows:
+        k = getattr(p, key_col.key)
+        g = groups.setdefault(
+            k, {"n": 0, "hits": 0, "brier_sum": 0.0, "conf_sum": 0.0, "buckets": {}}
+        )
+        hit = bool(p.outcome.get("hit"))
+        conf = float(p.confidence)
+        g["n"] += 1
+        g["hits"] += 1 if hit else 0
+        g["brier_sum"] += float(p.brier or 0)
+        g["conf_sum"] += conf
+        b = min(int(conf * 5), 4)  # 0.0-0.2, ..., 0.8-1.0
+        bucket = g["buckets"].setdefault(b, {"n": 0, "hits": 0, "conf_sum": 0.0})
+        bucket["n"] += 1
+        bucket["hits"] += 1 if hit else 0
+        bucket["conf_sum"] += conf
+    names = {}
+    if group_by == "agent":
+        names = {a.id: a.key for a in session.execute(select(Agent)).scalars()}
+    else:
+        names = {s.id: s.key for s in session.execute(select(Strategy)).scalars()}
+    out = []
+    for k, g in groups.items():
+        out.append(
+            {
+                group_by: names.get(k, str(k) if k else None),
+                "n": g["n"],
+                "hit_rate": round(g["hits"] / g["n"], 4),
+                "mean_brier": round(g["brier_sum"] / g["n"], 5),
+                "mean_confidence": round(g["conf_sum"] / g["n"], 4),
+                "reliability": [
+                    {
+                        "bucket": f"{b / 5:.1f}-{(b + 1) / 5:.1f}",
+                        "n": v["n"],
+                        "predicted": round(v["conf_sum"] / v["n"], 3),
+                        "observed": round(v["hits"] / v["n"], 3),
+                    }
+                    for b, v in sorted(g["buckets"].items())
+                ],
+            }
+        )
+    out.sort(key=lambda r: r["mean_brier"])
+    return out

@@ -139,6 +139,8 @@ class Event(Base):
     tags: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
     embedding = mapped_column(Vector(EMBEDDING_DIM), nullable=True)
     dedup_key: Mapped[str | None] = mapped_column(String(200), unique=True)
+    # Set by the triage agent once importance/type/entities have been LLM-reviewed.
+    triaged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     created_by_kind: Mapped[str] = mapped_column(String(20), nullable=False, default="system")
     created_by_id: Mapped[str | None] = mapped_column(String(100))
     attrs: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)

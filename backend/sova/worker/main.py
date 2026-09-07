@@ -72,9 +72,10 @@ def main() -> None:
 
     scheduler = LocalScheduler()
     scheduler.add_cron_job("heartbeat", "*/5 * * * *", heartbeat)
-    from sova.worker.jobs import register_ingestion_jobs
+    from sova.worker.jobs import register_ingestion_jobs, register_intelligence_jobs
 
     register_ingestion_jobs(scheduler)
+    register_intelligence_jobs(scheduler)
     scheduler.start()
     log.info("worker started; heartbeat every 5 minutes; ingestion jobs registered")
 

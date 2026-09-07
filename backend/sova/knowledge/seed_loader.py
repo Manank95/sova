@@ -5,8 +5,10 @@
   finance agent loads as baseline domain knowledge (sector taxonomy, market
   calendars, macro/commodity/forex playbooks, instrument constraints, ...).
 
-Re-running updates YAML-backed rows in place and creates a new *staged* skill
-version only when a markdown file's content changed (promotion stays explicit).
+Re-running updates YAML-backed rows in place. When a seed markdown file changed,
+a new version is created and ACTIVATED (the previous active version is retired):
+the seed pack is owner-curated and therefore authoritative. Agent-proposed
+changes take a different path (staged -> evidence -> promotion), never this one.
 """
 
 from __future__ import annotations
@@ -142,19 +144,22 @@ def seed_skills(session: Session, report: SeedReport) -> None:
             report.skill_versions_unchanged += 1
             continue
         next_version = (versions[0].version + 1) if versions else 1
-        # First version of a seed skill is active by definition; later edits are
-        # staged so promotion remains an explicit, evidenced step (ADR-0003 spirit).
-        status = "active" if not versions else "staged"
+        # Owner-curated seed content is authoritative: activate and retire the
+        # previous active version. (Agent self-improvement uses staged versions.)
+        now = datetime.now(UTC)
+        for v in versions:
+            if v.status == "active":
+                v.status = "retired"
         session.add(
             SkillVersion(
                 skill_id=skill.id,
                 version=next_version,
                 content=content,
                 params={"sha256": digest, "source_file": path.name},
-                status=status,
+                status="active",
                 parent_version_id=versions[0].id if versions else None,
-                promoted_at=datetime.now(UTC) if status == "active" else None,
-                evaluation={"origin": "seed pack"},
+                promoted_at=now,
+                evaluation={"origin": "seed pack (owner-curated)"},
             )
         )
         report.skill_versions_created += 1

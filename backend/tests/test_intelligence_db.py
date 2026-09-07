@@ -1,0 +1,303 @@
+"""DB tests: prediction registration, triage, embeddings/similarity, scorer, calibration."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
+
+from sova.intelligence.embeddings import (
+    collapse_near_duplicates,
+    embed_pending_events,
+    similar_events,
+    surface_historical_links,
+)
+from sova.intelligence.llm_json import ScriptedLLM
+from sova.intelligence.predictions import (
+    PredictionSpec,
+    PredictionValidationError,
+    register_prediction,
+)
+from sova.intelligence.scorer import calibration_table, score_matured
+from sova.intelligence.triage import triage_pending
+from sova.models import (
+    Agent,
+    AgentMessage,
+    Bar,
+    Edge,
+    Event,
+    Instrument,
+    PredictionEvidence,
+)
+from tests.conftest import requires_db
+
+pytestmark = requires_db
+NOW = datetime.now(UTC)
+
+
+def _event(session, title, occurred_at=NOW, summary=None, event_type="energy.supply"):
+    ev = Event(
+        title=title,
+        summary=summary or title,
+        event_type=event_type,
+        occurred_at=occurred_at,
+        dedup_key=uuid.uuid4().hex[:40],
+        created_by_kind="system",
+        created_by_id="test",
+    )
+    session.add(ev)
+    session.flush()
+    return ev
+
+
+def _instrument(session):
+    inst = Instrument(
+        symbol=f"ZZ{uuid.uuid4().hex[:6].upper()}", exchange="TEST", asset_class="etf"
+    )
+    session.add(inst)
+    session.flush()
+    return inst
+
+
+# -------------------------------------------------------------- predictions
+def test_register_prediction_writes_evidence_edge_message_and_is_immutable(db_session):
+    ev = _event(db_session, "Hormuz tanker seized")
+    inst = _instrument(db_session)
+    pred = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="Crude-tracking ETF rises after Hormuz seizure",
+            direction="up",
+            confidence=0.7,
+            horizon_end=NOW + timedelta(days=5),
+            instrument_symbol=inst.symbol,
+            market="commodities",
+            magnitude_min_pct=2,
+            magnitude_max_pct=8,
+            rationale="supply risk premium",
+            falsifier="Brent gives back the move within 48h",
+            evidence_event_ids=[ev.id],
+        ),
+        actor_id="test",
+    )
+    assert pred.status == "open" and pred.mode == "live" and pred.attrs["falsifier"]
+    assert (
+        db_session.execute(
+            select(PredictionEvidence).where(PredictionEvidence.prediction_id == pred.id)
+        )
+        .scalar_one()
+        .event_id
+        == ev.id
+    )
+    edge = db_session.execute(select(Edge).where(Edge.src_id == pred.id)).scalar_one()
+    assert edge.relation == "derived_from" and edge.evidence["provenance"] == "INFERRED"
+    msg = db_session.execute(
+        select(AgentMessage).where(
+            AgentMessage.topic == "prediction.registered",
+            AgentMessage.body["prediction_id"].astext == str(pred.id),
+        )
+    ).scalar_one()
+    assert msg.body["direction"] == "up"
+    with pytest.raises(DBAPIError, match="immutable"):
+        with db_session.begin_nested():
+            pred.attrs = {**pred.attrs, "falsifier": "rewritten"}
+            db_session.flush()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(confidence=1.5),
+        dict(direction="sideways"),
+        dict(horizon_end=NOW - timedelta(days=1)),
+        dict(instrument_symbol="NOPE-NOT-REAL"),
+        dict(evidence_event_ids=[]),
+        dict(mode="retrodiction"),  # needs as_of
+    ],
+)
+def test_register_prediction_validation(db_session, bad):
+    ev = _event(db_session, "Fed surprise")
+    inst = _instrument(db_session)
+    base = dict(
+        claim="Index ETF falls after hawkish surprise",
+        direction="down",
+        confidence=0.6,
+        horizon_end=NOW + timedelta(days=2),
+        instrument_symbol=inst.symbol,
+        evidence_event_ids=[ev.id],
+    )
+    base.update(bad)
+    with pytest.raises(PredictionValidationError):
+        register_prediction(db_session, PredictionSpec(**base))
+
+
+# ------------------------------------------------------------------- triage
+def test_triage_updates_events_and_opens_swarms(db_session):
+    big = _event(db_session, "Iran closes Strait of Hormuz to tankers", event_type="general.news")
+    small = _event(db_session, "Local bakery wins award", event_type="general.news")
+    llm = ScriptedLLM(
+        [
+            {
+                "items": [
+                    {
+                        "event_id": str(big.id),
+                        "importance": 0.95,
+                        "market_relevance": 0.9,
+                        "event_type": "geopolitics.conflict",
+                        "horizon": "days",
+                        "affected_symbols": ["USO"],
+                        "affected_entities": ["Iran", "Crude Oil"],
+                        "why": "major supply chokepoint disruption",
+                    },
+                    {
+                        "event_id": str(small.id),
+                        "importance": 0.05,
+                        "market_relevance": 0.0,
+                        "event_type": "general.news",
+                        "horizon": "none",
+                        "why": "not market relevant",
+                        "injection_flag": False,
+                    },
+                ]
+            }
+        ]
+    )
+    rep = triage_pending(db_session, llm, limit=10)
+    assert rep.triaged == 2 and rep.swarms_opened == 1 and not rep.errors
+    pass  # objects are live in the identity map; refresh() would discard unflushed state
+    assert (
+        big.event_type == "geopolitics.conflict" and big.attrs["rule_event_type"] == "general.news"
+    )
+    assert big.importance == Decimal("0.95") and big.triaged_at is not None
+    assert "horizon:days" in big.tags
+    msgs = (
+        db_session.execute(
+            select(AgentMessage).where(
+                AgentMessage.topic == "event.triaged",
+                AgentMessage.body["event_id"].astext == str(big.id),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(msgs) == 1
+    # both events are now triaged; the live DB may hold other untriaged rows, so scope the check
+    still_pending = db_session.execute(
+        select(Event.id).where(Event.triaged_at.is_(None), Event.id.in_([big.id, small.id]))
+    ).all()
+    assert still_pending == []
+
+
+# --------------------------------------------------------------- embeddings
+def test_embeddings_collapse_duplicates_and_surface_history(db_session):
+    llm = ScriptedLLM([])
+    canon = _event(
+        db_session, "OPEC+ agrees 1m bpd output cut", occurred_at=NOW - timedelta(hours=3)
+    )
+    dup = _event(db_session, "OPEC+ agrees 1m bpd output cut", occurred_at=NOW)  # same text, later
+    old = _event(db_session, "OPEC+ agrees 1m bpd output cut", occurred_at=NOW - timedelta(days=90))
+    other = _event(db_session, "Nvidia earnings beat estimates", event_type="corporate.earnings")
+    assert embed_pending_events(db_session, llm, limit=50) >= 4
+
+    got = collapse_near_duplicates(db_session, dup)
+    assert got is not None and got.id in (canon.id, old.id)
+    db_session.flush()
+    assert dup.attrs["duplicate_of"] and got.attrs["source_count"] == 2
+
+    sims = similar_events(db_session, canon, k=5, min_age_days=30, max_distance=0.3)
+    assert [e.id for e, _ in sims] == [old.id]
+    assert other.id not in [
+        e.id for e, _ in similar_events(db_session, canon, k=5, max_distance=0.3)
+    ]
+
+    assert surface_historical_links(db_session, canon, k=3, min_age_days=30) == 1
+    edge = db_session.execute(
+        select(Edge).where(Edge.src_id == canon.id, Edge.relation == "links_to")
+    ).scalar_one()
+    assert edge.dst_id == old.id and edge.evidence["provenance"] == "INFERRED"
+    assert surface_historical_links(db_session, canon, k=3, min_age_days=30) == 0  # idempotent
+
+
+# ------------------------------------------------------------------- scorer
+def _bars(session, inst, closes: list[tuple[datetime, str]]):
+    for ts, c in closes:
+        px = Decimal(c)
+        session.add(
+            Bar(
+                instrument_id=inst.id,
+                ts=ts,
+                timeframe="1d",
+                open=px,
+                high=px * Decimal("1.01"),
+                low=px * Decimal("0.99"),
+                close=px,
+                volume=Decimal("1000"),
+                source="test",
+            )
+        )
+    session.flush()
+
+
+def test_scorer_hit_miss_brier_and_calibration(db_session):
+    inst = _instrument(db_session)
+    agent = Agent(key=f"research.test{uuid.uuid4().hex[:4]}", name="t", kind="research")
+    db_session.add(agent)
+    db_session.flush()
+    as_of = NOW - timedelta(days=20)
+    _bars(
+        db_session,
+        inst,
+        [
+            (as_of - timedelta(days=1), "100"),
+            (as_of + timedelta(days=3), "104"),
+            (as_of + timedelta(days=7), "106"),
+            (as_of + timedelta(days=10), "103"),
+        ],
+    )
+    ev = _event(db_session, "test evidence", occurred_at=as_of)
+    common = dict(
+        instrument_symbol=inst.symbol,
+        evidence_event_ids=[ev.id],
+        mode="retrodiction",
+        as_of=as_of,
+        agent_key=agent.key,
+    )
+    hit = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="rises about 5% within a week",
+            direction="up",
+            confidence=0.8,
+            horizon_end=as_of + timedelta(days=7),
+            magnitude_min_pct=2,
+            magnitude_max_pct=8,
+            **common,
+        ),
+    )
+    miss = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="falls within 10 days",
+            direction="down",
+            confidence=0.6,
+            horizon_end=as_of + timedelta(days=10),
+            **common,
+        ),
+    )
+    rep = score_matured(db_session, chain=None, now=NOW)
+    assert rep.scored >= 2 and rep.hits >= 1
+    db_session.refresh(hit)
+    db_session.refresh(miss)
+    assert (
+        hit.status == "scored"
+        and hit.outcome["hit"] is True
+        and hit.outcome["magnitude_in_band"] is True
+    )
+    assert abs(float(hit.brier) - 0.04) < 1e-6  # (0.8-1)^2
+    assert miss.outcome["hit"] is False and abs(float(miss.brier) - 0.36) < 1e-6  # (0.6-0)^2
+    table = calibration_table(db_session, group_by="agent", mode="retrodiction")
+    row = next(r for r in table if r["agent"] == agent.key)
+    assert row["n"] == 2 and row["hit_rate"] == 0.5 and abs(row["mean_brier"] - 0.2) < 1e-6
+    assert row["reliability"]

@@ -190,6 +190,12 @@ class Prediction(Base):
     confidence: Mapped[Decimal] = mapped_column(Numeric(3, 2), nullable=False)
     rationale: Mapped[str | None] = mapped_column(Text)
     registered_at: Mapped[datetime] = created_at_col()
+    # 'live' predictions are made in real time; 'retrodiction' ones are made by
+    # replaying history with a time cutoff (as_of) to validate the pipeline.
+    mode: Mapped[str] = mapped_column(String(12), nullable=False, default="live")
+    as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Registration extras (falsifier, base rate, magnitude basis) — immutable too.
+    attrs: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     # --- Mutable outcome side ---
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="open", index=True)
     outcome: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
@@ -202,6 +208,7 @@ class Prediction(Base):
         CheckConstraint(
             "status IN ('open','matured','scored','invalidated','withdrawn')", name="status"
         ),
+        CheckConstraint("mode IN ('live','retrodiction')", name="mode"),
     )
 
 

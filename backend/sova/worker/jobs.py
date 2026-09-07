@@ -129,3 +129,74 @@ def register_ingestion_jobs(scheduler: SchedulerPort) -> None:
         "5 */4 * * *",
         lambda: job_ingest_bars(("crypto", "forex"), timeframe="1h", days=3),
     )
+
+
+# ----------------------------------------------------------------- intelligence
+def _llm():
+    from sova.providers.llm import get_llm_provider
+
+    return get_llm_provider(get_settings())
+
+
+def job_triage() -> None:
+    from sova.intelligence.triage import triage_pending
+
+    _record_run(
+        "triage.job", "Triage job", lambda session: triage_pending(session, _llm()).__dict__
+    )
+
+
+def job_embed() -> None:
+    from sova.intelligence.embeddings import process_new_events
+
+    _record_run(
+        "embeddings.job",
+        "Embeddings job",
+        lambda session: process_new_events(session, _llm()).__dict__,
+    )
+
+
+def job_swarm_consumer(max_swarms: int = 3) -> None:
+    """Consume `event.triaged` messages and run research swarms (LLM-heavy; capped)."""
+    from sova.intelligence.agents import take_messages
+    from sova.intelligence.swarm import run_swarm
+
+    def run(session):
+        llm = _llm()
+        results = []
+        for msg in take_messages(session, "event.triaged", limit=max_swarms):
+            event_id = msg.body.get("event_id")
+            try:
+                res = run_swarm(session, llm, event_id)
+                results.append(
+                    {
+                        "event_id": event_id,
+                        "predictions": [str(p) for p in res.registered_prediction_ids],
+                        "rejected": len(res.rejected),
+                    }
+                )
+            except Exception as exc:  # one bad swarm must not stop the batch
+                log.exception("swarm failed for %s", event_id)
+                results.append({"event_id": event_id, "error": f"{type(exc).__name__}: {exc}"})
+        return {"swarms": results}
+
+    _record_run("swarm.consumer", "Research swarm consumer", run)
+
+
+def job_score() -> None:
+    from sova.ingestion.registry import build_market_data
+    from sova.intelligence.scorer import score_matured
+
+    def run(session):
+        chain = build_market_data(get_settings())
+        rep = score_matured(session, chain)
+        return {k: v for k, v in rep.__dict__.items() if k != "details"}
+
+    _record_run("scorer.job", "Retrospection scorer", run)
+
+
+def register_intelligence_jobs(scheduler: SchedulerPort) -> None:
+    scheduler.add_cron_job("triage", "10,40 * * * *", job_triage)  # after news ingest
+    scheduler.add_cron_job("embed", "20,50 * * * *", job_embed)
+    scheduler.add_cron_job("swarm", "25 * * * *", job_swarm_consumer)  # hourly, ≤3 swarms
+    scheduler.add_cron_job("score", "0 23 * * *", job_score)  # after all closes

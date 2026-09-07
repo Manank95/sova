@@ -97,6 +97,177 @@ def cmd_check_llm(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_skills(args: argparse.Namespace) -> int:
+    """List skills/versions or promote a version to active (owner action)."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from sova.models import Skill, SkillVersion
+    from sova.services import audit
+
+    with session_scope() as session:
+        if args.action == "list":
+            rows = session.execute(
+                select(Skill.key, SkillVersion.version, SkillVersion.status)
+                .join(SkillVersion, SkillVersion.skill_id == Skill.id)
+                .order_by(Skill.key, SkillVersion.version)
+            ).all()
+            for key, version, status in rows:
+                print(f"{status:<8} v{version:<3} {key}")
+            return 0
+        skill = session.execute(select(Skill).where(Skill.key == args.key)).scalar_one_or_none()
+        if skill is None:
+            print(f"unknown skill {args.key!r}")
+            return 1
+        versions = (
+            session.execute(select(SkillVersion).where(SkillVersion.skill_id == skill.id))
+            .scalars()
+            .all()
+        )
+        target = next((v for v in versions if v.version == args.version), None)
+        if target is None:
+            print(f"no version {args.version} for {args.key}")
+            return 1
+        for v in versions:
+            if v.status == "active" and v.id != target.id:
+                v.status = "retired"
+        target.status, target.promoted_at = "active", datetime.now(UTC)
+        target.evaluation = {**target.evaluation, "promoted_by": "owner", "via": "cli"}
+        audit.record(
+            session,
+            actor_kind="user",
+            actor_id="owner",
+            action="skill.promoted",
+            object_type="skill_version",
+            object_id=str(target.id),
+        )
+        print(f"promoted {args.key} v{args.version} -> active")
+    return 0
+
+
+def cmd_calendar(args: argparse.Namespace) -> int:
+    """Session ribbon now, or the holiday list for a market/year (December review)."""
+    from sova.knowledge import calendar
+
+    if args.year:
+        for market in args.market.split(",") if args.market else calendar.MARKETS:
+            days = calendar.holidays(market, args.year)
+            print(
+                f"{market} ({calendar.MARKETS[market].calendar_code}) {args.year}: "
+                f"{len(days)} weekday holidays"
+            )
+            for d in days:
+                print(f"  {d.isoformat()} {d.strftime('%a')}")
+        return 0
+    for row in calendar.status_now():
+        state = "OPEN " if row.get("open") else "closed"
+        nxt = row.get("next_close") if row.get("open") else row.get("next_open")
+        print(f"{state} {row['market']:<11} {row['label']:<40} next={nxt} {row.get('note') or ''}")
+    return 0
+
+
+def _llm_for(args: argparse.Namespace):
+    from sova.providers.llm import get_llm_provider
+
+    settings = get_settings()
+    if getattr(args, "provider", None):
+        settings = settings.model_copy(update={"llm_provider": args.provider})
+    return get_llm_provider(settings)
+
+
+def cmd_triage(args: argparse.Namespace) -> int:
+    from sova.intelligence.triage import triage_pending
+
+    with session_scope() as session:
+        rep = triage_pending(session, _llm_for(args), limit=args.limit)
+    print(
+        f"considered={rep.considered} triaged={rep.triaged} swarms_opened={rep.swarms_opened} "
+        f"injections={rep.injections_flagged} tokens={rep.tokens_in}/{rep.tokens_out} errors={len(rep.errors)}"
+    )
+    for e in rep.errors[:3]:
+        print(f"  error: {e}")
+    return 0
+
+
+def cmd_embed(args: argparse.Namespace) -> int:
+    from sova.intelligence.embeddings import process_new_events
+
+    with session_scope() as session:
+        rep = process_new_events(session, _llm_for(args), limit=args.limit)
+    print(
+        f"embedded={rep.embedded} duplicates_collapsed={rep.duplicates_collapsed} "
+        f"historical_links={rep.historical_links} errors={rep.errors}"
+    )
+    return 0
+
+
+def cmd_research(args: argparse.Namespace) -> int:
+    from sova.intelligence.swarm import run_swarm
+
+    with session_scope() as session:
+        res = run_swarm(
+            session, _llm_for(args), args.event_id, max_predictions=args.max_predictions
+        )
+    print(
+        f"swarm run={res.parent_run_id} claims+={res.claims_added} edges+={res.edges_added} "
+        f"candidates={res.candidate_predictions} registered={len(res.registered_prediction_ids)} "
+        f"rejected={len(res.rejected)} tokens={res.tokens_in}/{res.tokens_out}"
+    )
+    for pid in res.registered_prediction_ids:
+        print(f"  prediction {pid}")
+    for r in res.rejected[:5]:
+        print(f"  rejected: {r}")
+    for n in res.notes[:5]:
+        print(f"  note: {n}")
+    return 0
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    from sova.ingestion.registry import build_market_data
+    from sova.intelligence.scorer import calibration_table, score_matured
+
+    with session_scope() as session:
+        rep = score_matured(session, build_market_data(get_settings()))
+        table = calibration_table(session, group_by=args.by, mode=args.mode)
+    print(
+        f"matured={rep.matured} scored={rep.scored} hits={rep.hits} unscorable={rep.unscorable} "
+        f"mean_brier={rep.mean_brier}"
+    )
+    for row in table:
+        print(
+            f"  {row[args.by]!s:<28} n={row['n']:<4} hit={row['hit_rate']:.2f} "
+            f"brier={row['mean_brier']:.3f} conf={row['mean_confidence']:.2f}"
+        )
+    return 0
+
+
+def cmd_retrodict(args: argparse.Namespace) -> int:
+    from sova.ingestion.registry import build_market_data
+    from sova.intelligence.retrodiction import EpisodeSpec, run_retrodiction
+
+    as_of = datetime.fromisoformat(args.as_of)
+    if as_of.tzinfo is None:
+        as_of = as_of.replace(tzinfo=UTC)
+    spec = EpisodeSpec(
+        as_of=as_of, window_hours=args.hours, max_events=args.max_events, label=args.label
+    )
+    with session_scope() as session:
+        rep = run_retrodiction(
+            session, _llm_for(args), spec, chain=build_market_data(get_settings())
+        )
+    print(
+        f"episode={rep.label or as_of.isoformat()} events={rep.events_considered} swarms={rep.swarms_run} "
+        f"registered={rep.predictions_registered} scored={rep.predictions_scored} hits={rep.hits} "
+        f"mean_brier={rep.mean_brier} tokens={rep.tokens_in}/{rep.tokens_out}"
+    )
+    for row in rep.per_prediction[:10]:
+        print(f"  {row}")
+    for n in rep.notes[:8]:
+        print(f"  note: {n}")
+    return 0
+
+
 def cmd_seed(args: argparse.Namespace) -> int:
     from sova.knowledge.seed_loader import run_seed
 
@@ -175,6 +346,49 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("check-llm", help="one tiny chat + embedding call on the configured LLM")
     p.set_defaults(fn=cmd_check_llm)
+
+    p = sub.add_parser("skills", help="list skill versions or promote one")
+    p.add_argument("action", choices=["list", "promote"])
+    p.add_argument("key", nargs="?")
+    p.add_argument("--version", type=int)
+    p.set_defaults(fn=cmd_skills)
+
+    p = sub.add_parser("calendar", help="market session ribbon, or --year N for holidays")
+    p.add_argument("--year", type=int)
+    p.add_argument("--market", default="", help="comma-separated market keys (default all)")
+    p.set_defaults(fn=cmd_calendar)
+
+    for name, fn, help_ in (
+        ("triage", cmd_triage, "LLM-triage untriaged events (importance, type, horizon)"),
+        ("embed", cmd_embed, "embed events, collapse near-duplicates, surface historical links"),
+    ):
+        p = sub.add_parser(name, help=help_)
+        p.add_argument("--limit", type=int, default=60)
+        p.add_argument(
+            "--provider", default="", help="override SOVA_LLM_PROVIDER (bedrock|ollama|echo)"
+        )
+        p.set_defaults(fn=fn)
+
+    p = sub.add_parser("research", help="run a research swarm on one event")
+    p.add_argument("event_id")
+    p.add_argument("--max-predictions", type=int, default=5)
+    p.add_argument("--provider", default="")
+    p.set_defaults(fn=cmd_research)
+
+    p = sub.add_parser("score", help="score matured predictions and print calibration")
+    p.add_argument("--by", choices=["agent", "strategy"], default="agent")
+    p.add_argument("--mode", default="live")
+    p.set_defaults(fn=cmd_score)
+
+    p = sub.add_parser(
+        "retrodict", help="replay a historical moment with a time cutoff and score it"
+    )
+    p.add_argument("--as-of", required=True, help="ISO timestamp, e.g. 2026-06-10T08:00:00+00:00")
+    p.add_argument("--hours", type=int, default=48)
+    p.add_argument("--max-events", type=int, default=5)
+    p.add_argument("--label", default="")
+    p.add_argument("--provider", default="")
+    p.set_defaults(fn=cmd_retrodict)
 
     p = sub.add_parser("seed", help="load the domain seed pack")
     p.set_defaults(fn=cmd_seed)

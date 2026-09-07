@@ -5,7 +5,7 @@ from sqlalchemy import func, select, text
 import sova
 from sova.config import get_settings
 from sova.db import session_scope
-from sova.models import AgentRun, Event, Prediction, Source, Strategy
+from sova.models import AgentRun, Event, Instrument, Prediction, Source, Strategy
 
 app = FastAPI(title="Sova", version=sova.__version__)
 
@@ -95,3 +95,67 @@ def sources_status() -> list[dict]:
             }
             for s in rows
         ]
+
+
+@app.get("/api/v0/predictions")
+def predictions(status: str | None = None, mode: str = "live", limit: int = 50) -> list[dict]:
+    """Pre-registered predictions with outcomes (the ledger the dashboard rail shows)."""
+    with session_scope() as session:
+        stmt = (
+            select(Prediction)
+            .where(Prediction.mode == mode)
+            .order_by(Prediction.registered_at.desc())
+        )
+        if status:
+            stmt = stmt.where(Prediction.status == status)
+        rows = session.execute(stmt.limit(min(limit, 200))).scalars().all()
+        symbols = (
+            {
+                i.id: i.symbol
+                for i in session.execute(
+                    select(Instrument).where(
+                        Instrument.id.in_([r.instrument_id for r in rows if r.instrument_id])
+                    )
+                ).scalars()
+            }
+            if rows
+            else {}
+        )
+        return [
+            {
+                "id": str(p.id),
+                "claim": p.claim,
+                "instrument": symbols.get(p.instrument_id),
+                "market": p.market,
+                "direction": p.direction,
+                "confidence": float(p.confidence),
+                "magnitude_pct": [
+                    float(p.magnitude_min_pct) if p.magnitude_min_pct is not None else None,
+                    float(p.magnitude_max_pct) if p.magnitude_max_pct is not None else None,
+                ],
+                "horizon_end": p.horizon_end.isoformat(),
+                "registered_at": p.registered_at.isoformat(),
+                "status": p.status,
+                "brier": float(p.brier) if p.brier is not None else None,
+                "outcome": p.outcome,
+                "falsifier": p.attrs.get("falsifier"),
+            }
+            for p in rows
+        ]
+
+
+@app.get("/api/v0/calibration")
+def calibration(group_by: str = "agent", mode: str = "live") -> list[dict]:
+    from sova.intelligence.scorer import calibration_table
+
+    with session_scope() as session:
+        return calibration_table(
+            session, group_by="strategy" if group_by == "strategy" else "agent", mode=mode
+        )
+
+
+@app.get("/api/v0/calendar")
+def calendar_status() -> list[dict]:
+    from sova.knowledge import calendar
+
+    return calendar.status_now()
