@@ -1,10 +1,14 @@
 """Scheduled paper execution (weekdays, UTC):
 
-- `paper.fill`  14:35 — submit orders deferred while the market was closed (the
-  strict simulator prices them off the latest stored close + slippage; Alpaca paper
-  fills at market). 14:35 UTC is inside the US session in both DST states.
-- `paper.run`   21:30 — one `on_schedule` tick per strategy in status 'paper',
-  after the 21:15 bars job. Orders it approves are deferred to the next open.
+- `paper.fill`  14:35 — first reconcile orders the broker accepted asynchronously
+  (Alpaca paper: poll GET /v2/orders/{id}, book new fills, close terminal ones; the
+  sim fills synchronously so this is a no-op for it), then submit orders deferred
+  while the market was closed (the strict simulator prices them off the latest
+  stored close + slippage; Alpaca paper fills at market). On a weekday holiday the
+  deferred orders stay pending. 14:35 UTC is inside the US session in both DST states.
+- `paper.run`   21:30 — reconcile in-flight orders, then one `on_schedule` tick per
+  strategy in status 'paper', after the 21:15 bars job. Orders it approves are
+  deferred to the next open (sim) or queued at the broker (Alpaca paper).
 
 Strategies are looked up at run time, so promoting one needs no restart. Each
 strategy runs inside a SAVEPOINT so one failure cannot poison the others.
@@ -46,6 +50,20 @@ def run_paper_strategies(session, broker_name: str = "sim", now: datetime | None
         .all()
     )
     summary: dict = {}
+    # Book fills the broker completed since the last tick before any strategy sizes new
+    # exposure against the ledger (no-op for the synchronous sim).
+    recon: dict = {}
+    try:
+        with session.begin_nested():
+            engine = ExecutionEngine(session, _broker(session, broker_name, now), risk_engine=None)
+            rep = engine.reconcile_submitted(now)
+            recon = {
+                k: rep.as_dict()[k]
+                for k in ("reconciled", "filled", "partial", "cancelled", "fill_ids", "notes")
+            }
+    except Exception as exc:
+        log.exception("paper reconcile failed")
+        recon = {"error": f"{type(exc).__name__}: {exc}"[:300]}
     for row in rows:
         try:
             with session.begin_nested():
@@ -72,18 +90,29 @@ def run_paper_strategies(session, broker_name: str = "sim", now: datetime | None
         except Exception as exc:
             log.exception("paper run failed for %s", row.key)
             summary[row.key] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
-    return {"strategies": summary, "count": len(rows)}
+    return {"strategies": summary, "count": len(rows), "reconcile": recon}
 
 
 def fill_pending_orders(session, broker_name: str = "sim", now: datetime | None = None) -> dict:
+    """Reconcile in-flight orders first (so a fill that landed overnight is booked
+    before new exposure is added), then submit the deferred ones."""
     from sova.execution.engine import ExecutionEngine
 
     now = now or datetime.now(UTC)
     engine = ExecutionEngine(
         session, _broker(session, broker_name, now), risk_engine=None, defer_when_closed=False
     )
+    recon = engine.reconcile_submitted(now)
     rep = engine.fill_pending()
-    return {k: rep.as_dict()[k] for k in ("order_ids", "filled", "unfilled", "equity", "cash")}
+    out = {
+        k: rep.as_dict()[k]
+        for k in ("order_ids", "filled", "partial", "unfilled", "pending", "equity", "cash")
+    }
+    out["reconcile"] = {
+        k: recon.as_dict()[k]
+        for k in ("reconciled", "filled", "partial", "cancelled", "fill_ids", "notes")
+    }
+    return out
 
 
 def job_paper_run() -> None:

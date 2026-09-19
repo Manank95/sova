@@ -7,13 +7,25 @@ dropped. Paper only: orders are written with mode='paper' and the DB CHECK plus
 Market hours: strategies tick after the close, so with `defer_when_closed` an
 approved order is left in status 'new' (pending) while the instrument's market is
 closed and `fill_pending()` submits it at the next open — the same
-next-session-open semantics the backtest uses. Brokers that queue after-hours
+next-session-open semantics the backtest uses. If the market is still closed at
+fill time (weekday holiday) and the broker would refuse, the order stays 'new'
+and is re-deferred (audited once), never rejected. Brokers that queue after-hours
 orders themselves (Alpaca paper) are submitted immediately.
+
+Asynchronous fills: a broker may accept an order without filling it (Alpaca answers
+`accepted`/`pending_new`; fills arrive later). Such orders sit in 'submitted' (or
+'partially_filled') with a `broker_order_id`; `reconcile_submitted()` polls the
+broker's `get_order`, books only the quantity not yet recorded (idempotent: recorded
+sum of fills vs the broker's cumulative filled quantity), marks terminal statuses and
+audits every transition. A decision becomes 'executed' only when its order is fully
+filled; a partial fill leaves it 'approved'. The sim fills synchronously, so
+reconciliation is a no-op for it.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import logging
 import uuid
 from collections.abc import Callable
@@ -26,14 +38,26 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from sova.execution import portfolio as pf
+from sova.execution.fx import FxRateMissing
 from sova.execution.registry import ensure_strategy_row, load_strategy
 from sova.execution.strategy import SignalSpec, StrategyContext
 from sova.ingestion.marketdata.service import resolve_instrument
 from sova.knowledge import calendar as mcal
-from sova.models import Bar, Decision, Fill, Instrument, Order, Portfolio, Prediction, Signal
+from sova.models import (
+    AuditLog,
+    Bar,
+    Decision,
+    Fill,
+    Instrument,
+    Order,
+    Portfolio,
+    Prediction,
+    Signal,
+)
 from sova.models.trading import ORDER_STATUSES
 from sova.providers.base import (
     BrokerAdapter,
+    FillResult,
     LiveTradingLockedError,
     LLMProvider,
     OrderRequest,
@@ -47,6 +71,8 @@ log = logging.getLogger("sova.execution")
 ACTOR = "execution.engine"
 DEFAULT_BUCKET_PCT = Decimal("10")
 DEFAULT_SIZE_PCT = Decimal("5")
+DEFAULT_SLIPPAGE_BUFFER_BPS = Decimal("10")
+IN_FLIGHT_STATUSES = ("submitted", "partially_filled")
 _TIMEFRAME_SPAN = {
     "1m": timedelta(minutes=1),
     "5m": timedelta(minutes=5),
@@ -54,6 +80,7 @@ _TIMEFRAME_SPAN = {
     "1h": timedelta(hours=1),
     "1wk": timedelta(days=7),
 }
+_PRICE_Q = Decimal("0.00000001")
 
 
 @dataclass
@@ -63,9 +90,12 @@ class RunReport:
     signals: int = 0
     approved: int = 0
     rejected: int = 0
-    filled: int = 0
-    unfilled: int = 0  # broker rejected / resting
+    filled: int = 0  # orders fully filled
+    partial: int = 0  # orders with a partial fill still working at the broker
+    unfilled: int = 0  # orders that ended (or are still working) with no fill
     pending: int = 0  # deferred to the next session open
+    reconciled: int = 0  # in-flight orders polled at the broker
+    cancelled: int = 0  # accepted orders the broker later cancelled/expired/rejected
     holds: int = 0
     noops: int = 0
     signal_ids: list[uuid.UUID] = field(default_factory=list)
@@ -175,6 +205,7 @@ class ExecutionEngine:
         llm: LLMProvider | None = None,
         use_allocator: bool = True,
         defer_when_closed: bool = False,
+        strict_marks: bool = False,
     ):
         self.session = session
         self.broker = broker
@@ -189,6 +220,9 @@ class ExecutionEngine:
         self._sim_clock = now_fn is not None
         self.portfolio = portfolio or pf.ensure_default_portfolio(session)
         self._mark_fn = mark_fn
+        # strict: a symbol `mark_fn` cannot price has NO price (backtests must never
+        # fall back to the bars table, where a same-day stamp could leak t+1's close)
+        self.strict_marks = strict_marks
         self.write_snapshot = write_snapshot
         self.llm = llm
         self.defer_when_closed = defer_when_closed
@@ -205,7 +239,37 @@ class ExecutionEngine:
             self._instruments[symbol] = inst
         return inst
 
+    def _price_base(self, inst_or_symbol, price_ccy, now) -> tuple[Decimal | None, str | None]:
+        """Instrument-currency price -> base currency for bucket/cash math. Base-currency
+        instruments pass through; foreign ones need an FX bar as of `now` (fail closed)."""
+        if price_ccy is None:
+            return None, None
+        inst = inst_or_symbol
+        if isinstance(inst_or_symbol, str):
+            inst = (
+                self.session.execute(
+                    select(Instrument).where(
+                        Instrument.symbol == inst_or_symbol, Instrument.is_active
+                    )
+                )
+                .scalars()
+                .first()
+            )
+        ccy = (getattr(inst, "currency", None) or self.portfolio.base_currency).upper()
+        if ccy == self.portfolio.base_currency.upper():
+            return price_ccy, None
+        try:
+            px = pf.sizing_price_base(
+                self.session, self.portfolio, inst, now, price_fn=lambda s, at=None: price_ccy
+            )
+        except (pf.LedgerError, FxRateMissing) as exc:
+            return None, f"no FX rate for {ccy}: {exc}"
+        return px, f"{ccy} priced in {self.portfolio.base_currency} for sizing"
+
     def mark(self, symbol: str, now: datetime | None = None) -> Decimal | None:
+        """Latest price KNOWN at `now`: the injected mark first, else the close of the
+        latest 1d bar whose session had closed by `now` (a bar stamped this morning is
+        not known until tonight — B11 semantics, no t+1 leak)."""
         if self._mark_fn is not None:
             try:
                 px = self._mark_fn(symbol)
@@ -213,11 +277,10 @@ class ExecutionEngine:
                 px = None
             if px is not None:
                 return Decimal(px)
-        inst = self.instrument(symbol)
-        if inst is None:
+        if self.strict_marks:
             return None
-        px = pf.latest_close(self.session, inst, now or self.now())
-        return Decimal(px) if px is not None else None
+        known = self._known_bars(symbol, 1, "1d", now or self.now())
+        return Decimal(known[-1].close) if known else None
 
     def _known_bars(self, symbol: str, n: int, timeframe: str, now: datetime) -> list[Bar]:
         """Bars whose close is at or before `now` (a 1d bar stamped this morning is not
@@ -248,6 +311,7 @@ class ExecutionEngine:
     ) -> StrategyContext:
         now = now or self.now()
         session, portfolio = self.session, self.portfolio
+        sim_clock = self._sim_clock
 
         def bars(symbol: str, n: int, timeframe: str = "1d") -> list[Bar]:
             return self._known_bars(symbol, n, timeframe, now)
@@ -261,9 +325,17 @@ class ExecutionEngine:
             min_confidence: float | None = None,
             limit: int = 50,
         ) -> list[Prediction]:
+            # "Open as of `now`" is a property of the horizon, not of today's status:
+            # a prediction registered before `now` whose horizon has not ended yet is
+            # what a strategy could have seen then, whether or not it has since been
+            # scored (filtering status=='open' at wall-clock is survivorship bias in a
+            # backtest). Under the real clock the status filter is kept so withdrawn /
+            # invalidated predictions stay hidden.
             stmt = select(Prediction).where(
-                Prediction.status == "open", Prediction.registered_at <= now
+                Prediction.registered_at <= now, Prediction.horizon_end > now
             )
+            if not sim_clock:
+                stmt = stmt.where(Prediction.status == "open")
             if symbol:
                 stmt = stmt.join(Instrument, Instrument.id == Prediction.instrument_id).where(
                     Instrument.symbol == symbol
@@ -321,6 +393,30 @@ class ExecutionEngine:
         return pf._money(equity * pct / 100), f"config.bucket_pct={pct}{note}"
 
     # -------------------------------------------------------------------- sizing
+    def _estimate_fee(self, asset_class: str, quantity: Decimal, price: Decimal) -> Decimal:
+        """What the broker would charge for this fill (sim: its FeeModel; Alpaca: 0;
+        brokers without an estimate: 0)."""
+        fn = getattr(self.broker, "estimate_fee", None)
+        if fn is None or quantity <= 0:
+            return Decimal(0)
+        try:
+            return Decimal(str(fn(asset_class, Decimal(quantity), Decimal(price))))
+        except Exception as exc:  # never let a fee lookup block sizing
+            log.warning("fee estimate failed (%s): %s", type(self.broker).__name__, exc)
+            return Decimal(0)
+
+    def _slippage_factor(self, cfg: dict[str, Any]) -> Decimal:
+        """1 + buffer: the larger of the strategy's `slippage_buffer_bps` (default 10)
+        and the slippage the broker says it applies."""
+        buffer_bps = Decimal(str(cfg.get("slippage_buffer_bps", DEFAULT_SLIPPAGE_BUFFER_BPS)))
+        broker_bps = getattr(self.broker, "slippage_bps", None)
+        if broker_bps is not None:
+            try:
+                buffer_bps = max(buffer_bps, Decimal(str(broker_bps)))
+            except Exception:
+                pass
+        return 1 + buffer_bps / Decimal(10000)
+
     def _size(
         self,
         spec: SignalSpec,
@@ -330,6 +426,7 @@ class ExecutionEngine:
         held: Decimal,
         cash_available: Decimal,
         now: datetime,
+        asset_class: str = "equity",
     ) -> _Sizing:
         checks: list[dict[str, Any]] = []
         if price is None or price <= 0:
@@ -338,6 +435,7 @@ class ExecutionEngine:
         checks.append(_check("price_available", True, f"latest known close {price}"))
         cfg = strategy_row.config
         fractional = bool(cfg.get("fractional_units", False))
+        step = Decimal("0.0001") if fractional else Decimal(1)
         size_pct = Decimal(
             str(
                 spec.size_pct_of_bucket
@@ -352,16 +450,24 @@ class ExecutionEngine:
         for sym, signed in pf.pending_orders_by_symbol(
             self.session, self.portfolio, strategy_row.id
         ).items():
-            px = self.mark(sym, now)
+            px, _ = self._price_base(sym, self.mark(sym, now), now)
             if px is not None:
                 exposure += signed * px
         exposure = max(exposure, Decimal(0))
         headroom = max(bucket - exposure, Decimal(0))
         held_notional = held * price
-        # buys are sized off the pre-fill mark; keep a slippage buffer so the fill cannot
-        # push cash below the owner's reserve
-        buffer_bps = Decimal(str(cfg.get("slippage_buffer_bps", 10)))
-        cash_cap = cash_available / (1 + buffer_bps / Decimal(10000))
+        # Buys are sized off the pre-fill mark: keep room for slippage AND the broker's
+        # fee so the fill can never push cash below the owner's reserve. The fee is
+        # estimated at the largest quantity cash could buy (fees are monotone in size),
+        # then the chosen quantity is verified against the worst-case fill.
+        slip = self._slippage_factor(cfg)
+        fill_px = price * slip
+        est_fee = (
+            self._estimate_fee(asset_class, cash_available / fill_px, fill_px)
+            if cash_available > 0
+            else Decimal(0)
+        )
+        cash_cap = max((cash_available - est_fee) / slip, Decimal(0))
 
         def units(notional: Decimal) -> Decimal:
             if notional <= 0:
@@ -371,10 +477,20 @@ class ExecutionEngine:
                 return q.quantize(Decimal("0.0001"), rounding=ROUND_DOWN)
             return Decimal(int(q))
 
+        def affordable(q: Decimal) -> Decimal:
+            """Trim until notional at the worst-case fill price plus its fee fits."""
+            for _ in range(100):
+                if q <= 0 or q * fill_px + self._estimate_fee(asset_class, q, fill_px) <= (
+                    cash_available
+                ):
+                    return q
+                q -= step
+            return max(q, Decimal(0))
+
         if spec.action == "buy":
             target = bucket * size_pct / 100
             notional = min(target, headroom, cash_cap)
-            qty = units(notional)
+            qty = affordable(units(notional))
             checks.append(
                 _check(
                     "strategy_bucket_headroom",
@@ -383,7 +499,11 @@ class ExecutionEngine:
                 )
             )
             checks.append(
-                _check("cash_available", cash_available > 0, f"cash above reserve {cash_available}")
+                _check(
+                    "cash_available",
+                    cash_available > 0,
+                    f"cash above reserve {cash_available} (slippage x{slip}, est. fee {est_fee})",
+                )
             )
             checks.append(
                 _check("sizing", qty > 0, f"{qty} units at {price} (notional {qty * price:.2f})")
@@ -406,7 +526,7 @@ class ExecutionEngine:
         delta = target - held_notional
         if delta > 0:
             notional = min(delta, headroom, cash_cap)
-            qty = units(notional)
+            qty = affordable(units(notional))
             side = "buy"
         else:
             qty = min(units(-delta), held)
@@ -454,7 +574,10 @@ class ExecutionEngine:
         return report
 
     def fill_pending(self, strategy_key: str | None = None) -> RunReport:
-        """Submit orders left in status 'new' (deferred while the market was closed)."""
+        """Submit orders left in status 'new' (deferred while the market was closed)
+        that belong to THIS broker. An order whose market is still closed at `now`
+        (weekday holiday, early close) is left 'new' — re-deferred, audited once —
+        unless the broker queues closed-market orders itself."""
         now = self.now()
         report = RunReport(strategy_key=strategy_key or "*", portfolio_id=self.portfolio.id)
         stmt = (
@@ -463,6 +586,7 @@ class ExecutionEngine:
             .join(Instrument, Instrument.id == Order.instrument_id)
             .where(
                 Order.portfolio_id == self.portfolio.id,
+                Order.broker == self.broker.name,
                 Order.status == "new",
                 Order.broker_order_id.is_(None),
             )
@@ -476,11 +600,64 @@ class ExecutionEngine:
                 select(Strategy.id).where(Strategy.key == strategy_key)
             ).scalar_one_or_none()
             rows = [r for r in rows if r[0].strategy_id == sid]
+        accepts_closed = bool(getattr(self.broker, "accepts_when_closed", False))
+        submitted = 0
         for order, decision, inst in rows:
+            market = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange)
+            if not accepts_closed and not mcal.is_open(market, now):
+                self._redefer(order, decision, market, now, report)
+                continue
             report.order_ids.append(order.id)
+            submitted += 1
             self._submit(order, decision, inst, now, report, defer=False)
-        if rows and self.write_snapshot:
+        if submitted and self.write_snapshot:
             self._snapshot(report.strategy_key, now, report)
+        self.session.flush()
+        return report
+
+    def reconcile_submitted(self, now: datetime | None = None) -> RunReport:
+        """Poll the broker for this portfolio's in-flight orders (status 'submitted' or
+        'partially_filled' with a broker id, placed through THIS broker) and book
+        whatever has filled since the last look. Idempotent: only the quantity above
+        what `fills` already records is booked; a second poll with the same broker
+        state changes nothing. Terminal broker states close the order (filled ->
+        decision executed; cancelled/expired/rejected -> decision stays approved with
+        the broker's reason recorded). Brokers without `get_order` (the sim fills
+        synchronously) make this a no-op."""
+        now = now or self.now()
+        report = RunReport(strategy_key="*", portfolio_id=self.portfolio.id)
+        get_order = getattr(self.broker, "get_order", None)
+        if get_order is None:
+            return report
+        rows = self.session.execute(
+            select(Order, Decision, Instrument)
+            .join(Decision, Decision.id == Order.decision_id)
+            .join(Instrument, Instrument.id == Order.instrument_id)
+            .where(
+                Order.portfolio_id == self.portfolio.id,
+                Order.broker == self.broker.name,
+                Order.status.in_(IN_FLIGHT_STATUSES),
+                Order.broker_order_id.is_not(None),
+            )
+            .order_by(Order.placed_at)
+        ).all()
+        changed = False
+        for order, decision, inst in rows:
+            report.reconciled += 1
+            report.order_ids.append(order.id)
+            try:
+                result = get_order(order.broker_order_id)
+            except LiveTradingLockedError:
+                raise
+            except Exception as exc:  # broker unreachable: leave the order in flight
+                log.warning(
+                    "reconcile: %s failed for order %s: %s", self.broker.name, order.id, exc
+                )
+                report.notes.append(f"{order.id}: {type(exc).__name__}: {exc}"[:200])
+                continue
+            changed |= self._reconcile_one(order, decision, inst, result, now, report)
+        if changed and self.write_snapshot:
+            self._snapshot("*", now, report)
         self.session.flush()
         return report
 
@@ -499,6 +676,13 @@ class ExecutionEngine:
             after={"equity": str(snap.equity), "cash": str(snap.cash)},
             context={"strategy": strategy_key},
         )
+
+    def _order_context(self, order: Order, decision: Decision) -> dict[str, Any]:
+        return {
+            "portfolio_id": str(self.portfolio.id),
+            "order_id": str(order.id),
+            "decision_id": str(decision.id),
+        }
 
     def _process_one(
         self, strategy_row, spec: SignalSpec, now: datetime, bucket: Decimal, report: RunReport
@@ -538,13 +722,34 @@ class ExecutionEngine:
             report.holds += 1
             return
 
-        # 2. Sizing at the latest known close, capped by bucket headroom and cash above reserve
-        price = self.mark(spec.symbol, now)
+        # 2. Sizing at the latest known close, capped by bucket headroom and cash above reserve.
+        # Bucket, cash and reserve are in the portfolio's base currency, so the sizing price
+        # is the instrument's close converted to base (fails closed without an FX bar);
+        # the broker proposal keeps the instrument-currency price/notional.
+        price_ccy = self.mark(spec.symbol, now)
+        price, fx_note = self._price_base(inst, price_ccy, now)
         held = pf.committed_positions_by_symbol(session, self.portfolio, strategy_row.id).get(
             spec.symbol, Decimal(0)
         )
-        cash_available = pf.cash(session, self.portfolio) - Decimal(self.portfolio.reserved_capital)
-        sizing = self._size(spec, strategy_row, bucket, price, held, cash_available, now)
+        try:
+            cash_available = pf.cash(session, self.portfolio, now) - Decimal(
+                self.portfolio.reserved_capital
+            )
+        except (pf.LedgerError, FxRateMissing) as exc:  # fail closed: no FX / bad ledger
+            cash_available = Decimal(0)
+            fx_note = fx_note or f"cash unknown: {exc}"
+        sizing = self._size(
+            spec,
+            strategy_row,
+            bucket,
+            price,
+            held,
+            cash_available,
+            now,
+            asset_class=inst.asset_class or asset_class,
+        )
+        if fx_note:  # a failed fx_rate check makes sizing.ok False on its own
+            sizing.checks.append(_check("fx_rate", price is not None, fx_note))
         if sizing.noop:
             report.noops += 1
             audit.record(
@@ -566,14 +771,19 @@ class ExecutionEngine:
                 portfolio_id=self.portfolio.id,
                 symbol=spec.symbol,
                 side=sizing.side,
-                notional=sizing.notional,
+                notional=sizing.quantity * price_ccy,  # instrument currency (risk converts)
                 mode="paper",
                 strategy_id=strategy_row.id,
                 instrument_id=inst.id,
                 quantity=sizing.quantity,
-                price=price,
+                price=price_ccy,
             )
-            ok, results = self.risk.approves(proposal)
+            # enforce=True applies the deterministic side effects (pause a strategy that
+            # breached its loss limit, latch the daily breaker) — real proposals only.
+            if "enforce" in inspect.signature(self.risk.approves).parameters:
+                ok, results = self.risk.approves(proposal, enforce=True)
+            else:  # test doubles / older engines without side-effect enforcement
+                ok, results = self.risk.approves(proposal)
             risk_results = [r.as_json() for r in results]
             approved = bool(ok)
         checks = [*sizing.checks, *risk_results]
@@ -646,6 +856,38 @@ class ExecutionEngine:
         )
         self._submit(order, decision, inst, now, report, defer=self.defer_when_closed)
 
+    def _redefer(
+        self, order: Order, decision: Decision, market: str, now: datetime, report: RunReport
+    ) -> None:
+        """The market is still closed at fill time: keep the order 'new' and say so once
+        (a second look on the same closed day adds no audit row)."""
+        report.pending += 1
+        already = self.session.execute(
+            select(AuditLog.id)
+            .where(
+                AuditLog.object_id == str(order.id),
+                AuditLog.action == "order.deferred",
+                AuditLog.context["phase"].astext == "fill_pending",
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if already is not None:
+            return
+        audit.record(
+            self.session,
+            actor_kind="system",
+            actor_id=ACTOR,
+            action="order.deferred",
+            object_type="order",
+            object_id=str(order.id),
+            after={
+                "market": market,
+                "reason": f"{market} closed at fill time ({now.isoformat(timespec='minutes')}); "
+                "kept pending for the next open",
+            },
+            context={**self._order_context(order, decision), "phase": "fill_pending"},
+        )
+
     def _submit(
         self,
         order: Order,
@@ -656,11 +898,7 @@ class ExecutionEngine:
         defer: bool,
     ) -> None:
         session = self.session
-        ctx_common = {
-            "portfolio_id": str(self.portfolio.id),
-            "order_id": str(order.id),
-            "decision_id": str(decision.id),
-        }
+        ctx_common = self._order_context(order, decision)
         market = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange)
         if defer and not mcal.is_open(market, now):
             report.pending += 1
@@ -686,25 +924,30 @@ class ExecutionEngine:
         except Exception as exc:  # broker auth/network/5xx: record, never dangle
             log.warning("broker %s failed for order %s: %s", self.broker.name, order.id, exc)
             result = OrderResult(status="rejected", reason=f"{type(exc).__name__}: {exc}"[:300])
+        order.broker = self.broker.name  # the broker that actually took it
         order.broker_order_id = result.broker_order_id
-        order.status = result.status if result.status in ORDER_STATUSES else "rejected"
-        order.updated_at = now
-        if not result.fills:
-            report.unfilled += 1
-            audit.record(
-                session,
-                actor_kind="system",
-                actor_id=ACTOR,
-                action=f"order.{order.status}",
-                object_type="order",
-                object_id=str(order.id),
-                after={"reason": result.reason},
-                context=ctx_common,
-            )
-            return
+        total = Decimal(0)
+        if result.fills:
+            total = self._apply_fills(order, decision, inst, result.fills, now, report, ctx_common)
+        self._settle(order, decision, total, result, now, report, ctx_common, phase="submit")
 
-        filled_qty = Decimal(0)
-        for f in result.fills:
+    def _apply_fills(
+        self,
+        order: Order,
+        decision: Decision,
+        inst: Instrument,
+        fills: list[FillResult],
+        now: datetime,
+        report: RunReport,
+        ctx_common: dict[str, Any],
+        already_recorded: Decimal = Decimal(0),
+    ) -> Decimal:
+        """Book broker fills as Fill rows, FIFO lots and the position. Returns the
+        order's total filled quantity (previously recorded + these fills). Shared by
+        synchronous submission and asynchronous reconciliation."""
+        session = self.session
+        total = Decimal(already_recorded)
+        for f in fills:
             fill = Fill(
                 order_id=order.id,
                 quantity=f.quantity,
@@ -714,7 +957,7 @@ class ExecutionEngine:
             )
             session.add(fill)
             session.flush()
-            filled_qty += Decimal(f.quantity)
+            total += Decimal(f.quantity)
             report.fill_ids.append(fill.id)
             if order.side == "buy":
                 lot = pf.open_lot(
@@ -761,9 +1004,157 @@ class ExecutionEngine:
                 action="order.filled",
                 object_type="fill",
                 object_id=str(fill.id),
-                after={"quantity": str(f.quantity), "price": str(f.price), "fee": str(f.fee)},
+                after={
+                    "quantity": str(f.quantity),
+                    "price": str(f.price),
+                    "fee": str(f.fee),
+                    "order_filled": str(total),
+                    "order_quantity": str(order.quantity),
+                },
                 context=ctx_common,
             )
-        order.status = "filled" if filled_qty >= Decimal(order.quantity) else "partially_filled"
-        decision.status = "executed"
-        report.filled += 1
+        return total
+
+    def _settle(
+        self,
+        order: Order,
+        decision: Decision,
+        total: Decimal,
+        result: OrderResult,
+        now: datetime,
+        report: RunReport,
+        ctx_common: dict[str, Any],
+        phase: str,
+    ) -> None:
+        """Set order/decision status from what has been booked (`total`) and what the
+        broker says. The decision is 'executed' only once the order is fully filled;
+        a partial fill leaves it 'approved'; a broker cancel/reject leaves it
+        'approved' with the reason appended."""
+        qty = Decimal(order.quantity)
+        before = order.status
+        if total >= qty or result.status == "filled":
+            order.status = "filled"
+            decision.status = "executed"
+            report.filled += 1
+            if total < qty:
+                report.notes.append(
+                    f"order {order.id}: broker reports filled but only {total} of {qty} booked"
+                )
+        elif result.status in ("cancelled", "rejected"):
+            order.status = "cancelled" if total > 0 else result.status
+            why = result.reason or result.status
+            decision.reason = (
+                f"{decision.reason} | broker {order.broker}: {order.status} ({why}); "
+                f"filled {total} of {qty}"
+            )
+            if phase == "submit":
+                report.unfilled += 1
+            else:
+                report.cancelled += 1
+            audit.record(
+                self.session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action=f"order.{order.status}",
+                object_type="order",
+                object_id=str(order.id),
+                after={"reason": why, "filled": str(total), "quantity": str(qty)},
+                context=ctx_common,
+            )
+        elif total > 0:
+            order.status = "partially_filled"
+            report.partial += 1
+        else:
+            order.status = result.status if result.status in ORDER_STATUSES else "rejected"
+            report.unfilled += 1
+            audit.record(
+                self.session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action=f"order.{order.status}",
+                object_type="order",
+                object_id=str(order.id),
+                after={"reason": result.reason, "broker_order_id": order.broker_order_id},
+                context=ctx_common,
+            )
+        order.updated_at = now
+        if phase == "reconcile" and order.status != before:
+            audit.record(
+                self.session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action="order.reconciled",
+                object_type="order",
+                object_id=str(order.id),
+                before={"status": before},
+                after={
+                    "status": order.status,
+                    "broker_status": result.reason or result.status,
+                    "filled": str(total),
+                    "quantity": str(qty),
+                    "decision_status": decision.status,
+                },
+                context=ctx_common,
+            )
+
+    def _reconcile_one(
+        self,
+        order: Order,
+        decision: Decision,
+        inst: Instrument,
+        result: OrderResult,
+        now: datetime,
+        report: RunReport,
+    ) -> bool:
+        """Diff the broker's cumulative fill against the ledger and book the increment.
+        Returns True when anything changed."""
+        session = self.session
+        ctx_common = self._order_context(order, decision)
+        recorded = session.execute(
+            select(Fill.quantity, Fill.price, Fill.fee).where(Fill.order_id == order.id)
+        ).all()
+        rec_qty = sum((Decimal(q) for q, _, _ in recorded), Decimal(0))
+        rec_cost = sum((Decimal(q) * Decimal(p) for q, p, _ in recorded), Decimal(0))
+        rec_fee = sum((Decimal(f) for _, _, f in recorded), Decimal(0))
+        brk_qty = sum((Decimal(f.quantity) for f in result.fills), Decimal(0))
+        brk_cost = sum((Decimal(f.quantity) * Decimal(f.price) for f in result.fills), Decimal(0))
+        brk_fee = sum((Decimal(f.fee) for f in result.fills), Decimal(0))
+        before = order.status
+        total = rec_qty
+        new_qty = brk_qty - rec_qty
+        if new_qty > 0:
+            # The broker reports cumulative quantity at the cumulative average price;
+            # back out the increment so the ledger's average matches the broker's.
+            inc_cost = brk_cost - rec_cost
+            inc_price = (
+                (inc_cost / new_qty).quantize(_PRICE_Q)
+                if inc_cost > 0
+                else Decimal(result.fills[-1].price)
+            )
+            increment = FillResult(
+                quantity=new_qty,
+                price=inc_price,
+                fee=max(brk_fee - rec_fee, Decimal(0)),
+                filled_at=result.fills[-1].filled_at,
+            )
+            total = self._apply_fills(
+                order, decision, inst, [increment], now, report, ctx_common, rec_qty
+            )
+        elif new_qty < 0:
+            # Fills are append-only; never unwind. Record the discrepancy and leave the
+            # order in flight for a human to look at.
+            log.error("reconcile: %s", note)
+            report.notes.append(note)
+            audit.record(
+                session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action="order.reconcile_mismatch",
+                object_type="order",
+                object_id=str(order.id),
+                after={"broker_filled": str(brk_qty), "recorded": str(rec_qty)},
+                context=ctx_common,
+            )
+            return True
+        self._settle(order, decision, total, result, now, report, ctx_common, phase="reconcile")
+        return new_qty > 0 or order.status != before

@@ -14,6 +14,7 @@ from sova.providers.base import LiveTradingLockedError, OrderRequest
 from sova.providers.broker import BROKERS, build_broker, default_broker_name
 from sova.providers.broker.alpaca_paper import (
     PAPER_HOST,
+    TERMINAL_STATUSES,
     AlpacaAuthError,
     AlpacaError,
     AlpacaPaperBroker,
@@ -176,7 +177,7 @@ def test_alpaca_accepted_limit_order_is_submitted_without_fills():
     assert body["time_in_force"] == "day" and body["side"] == "sell"
 
 
-def test_alpaca_partial_fill_is_submitted_with_the_partial_fill():
+def test_alpaca_partial_fill_reports_partially_filled_with_the_cumulative_fill():
     broker, _ = make_broker(
         {
             ("POST", "/v2/orders"): (
@@ -186,8 +187,8 @@ def test_alpaca_partial_fill_is_submitted_with_the_partial_fill():
         }
     )
     result = broker.submit_order(OrderRequest("AAPL", "buy", Decimal("5")))
-    assert result.status == "submitted"
-    assert result.fills[0].quantity == Decimal("3")
+    assert result.status == "partially_filled"
+    assert result.fills[0].quantity == Decimal("3") and "partially_filled" in result.reason
 
 
 def test_alpaca_http_refusals_and_terminal_statuses_map_to_rejected():
@@ -204,16 +205,131 @@ def test_alpaca_http_refusals_and_terminal_statuses_map_to_rejected():
 
     broker, _ = make_broker({("POST", "/v2/orders"): (200, order_payload(status="canceled"))})
     result = broker.submit_order(OrderRequest("AAPL", "buy", Decimal("1")))
-    assert result.status == "rejected" and "canceled" in result.reason
+    assert result.status == "cancelled" and "canceled" in result.reason
+
+    broker, _ = make_broker({("POST", "/v2/orders"): (200, order_payload(status="rejected"))})
+    assert broker.submit_order(OrderRequest("AAPL", "buy", Decimal("1"))).status == "rejected"
 
 
 def test_alpaca_status_mapping_table():
     assert map_order_status("filled") == "filled"
-    for status in ("new", "accepted", "pending_new", "partially_filled", "held", "done_for_day"):
+    assert map_order_status("partially_filled") == "partially_filled"
+    for status in ("new", "accepted", "pending_new", "held", "done_for_day", "pending_cancel"):
         assert map_order_status(status) == "submitted", status
-    for status in ("rejected", "canceled", "expired", "replaced"):
-        assert map_order_status(status) == "rejected", status
+    for status in ("canceled", "cancelled", "expired", "replaced"):
+        assert map_order_status(status) == "cancelled", status
+    assert map_order_status("rejected") == "rejected"
     assert map_order_status("some_future_state") == "submitted"  # never fakes a fill
+    assert TERMINAL_STATUSES == {"filled", "cancelled", "rejected"}
+
+
+def test_alpaca_get_order_polls_the_order_and_maps_cumulative_fills():
+    filled = order_payload(
+        id="ord-9",
+        status="filled",
+        filled_qty="5",
+        filled_avg_price="187.25",
+        filled_at="2026-09-18T15:00:01Z",
+    )
+    partial = order_payload(
+        id="ord-9", status="partially_filled", filled_qty="2", filled_avg_price="187.10"
+    )
+    broker, rec = make_broker({("GET", "/v2/orders/ord-9"): (200, filled)})
+    result = broker.get_order("ord-9")
+    assert result.status == "filled" and result.broker_order_id == "ord-9"
+    (fill,) = result.fills
+    assert (fill.quantity, fill.price, fill.fee) == (Decimal("5"), Decimal("187.25"), Decimal("0"))
+    assert fill.filled_at == datetime(2026, 9, 18, 15, 0, 1, tzinfo=UTC)
+    (req,) = rec.calls
+    assert req.method == "GET" and req.url.path == "/v2/orders/ord-9"
+    assert req.headers["APCA-API-KEY-ID"] == KEY and KEY not in str(req.url)
+
+    broker, _ = make_broker({("GET", "/v2/orders/ord-9"): (200, partial)})
+    result = broker.get_order("ord-9")
+    assert result.status == "partially_filled" and result.fills[0].quantity == Decimal("2")
+
+    broker, _ = make_broker(
+        {("GET", "/v2/orders/ord-9"): (200, order_payload(id="ord-9", status="expired"))}
+    )
+    result = broker.get_order("ord-9")
+    assert result.status == "cancelled" and result.fills == [] and "expired" in result.reason
+
+    broker, _ = make_broker({("GET", "/v2/orders/nope"): (404, {"message": "order not found"})})
+    with pytest.raises(AlpacaError) as excinfo:
+        broker.get_order("nope")
+    assert excinfo.value.status_code == 404  # unknown id is an error, never a fake reject
+
+    # path segment is escaped: an id can never smuggle a different route
+    broker, rec = make_broker({})
+    with pytest.raises(AlpacaError):
+        broker.get_order("../account")
+    assert rec.calls[0].url.raw_path == b"/v2/orders/..%2Faccount"
+
+
+def test_alpaca_list_open_orders():
+    rows = [
+        order_payload(id="a", status="accepted", symbol="AAPL"),
+        order_payload(
+            id="b",
+            status="partially_filled",
+            symbol="BRK.B",
+            filled_qty="1",
+            filled_avg_price="450",
+        ),
+        "garbage",
+    ]
+    broker, rec = make_broker({("GET", "/v2/orders"): (200, rows)})
+    open_orders = broker.list_open_orders()
+    assert [(sym, r.broker_order_id, r.status) for sym, r in open_orders] == [
+        ("AAPL", "a", "submitted"),
+        ("BRK-B", "b", "partially_filled"),
+    ]
+    assert rec.calls[0].url.params["status"] == "open"
+    broker, _ = make_broker({("GET", "/v2/orders"): (500, {"message": "oops"})})
+    with pytest.raises(AlpacaError):
+        broker.list_open_orders()
+
+
+def test_alpaca_never_follows_redirects_even_on_an_injected_client():
+    """A 307 to the live host must not carry the keys anywhere: the redirect is not
+    followed (even though the injected client was built to follow them) and the
+    gate raises."""
+
+    def to_live(_request):
+        return httpx.Response(
+            307, headers={"location": "https://api.alpaca.markets/v2/orders"}, json={}
+        )
+
+    rec = Recorder({("POST", "/v2/orders"): to_live, ("GET", "/v2/account"): to_live})
+    client = httpx.Client(transport=httpx.MockTransport(rec), follow_redirects=True)
+    broker = AlpacaPaperBroker(KEY, SECRET, client=client)
+    assert client.follow_redirects is False  # disabled on the injected client
+    with pytest.raises(LiveTradingLockedError):
+        broker.submit_order(OrderRequest("AAPL", "buy", Decimal("1")))
+    assert len(rec.calls) == 1 and rec.calls[0].url.host == PAPER_HOST
+    # check() must never raise, but it must also never follow: it reports the gate
+    chk = broker.check()
+    assert not chk.ok and "redirect" in chk.detail
+    assert all(c.url.host == PAPER_HOST for c in rec.calls) and len(rec.calls) == 2
+
+    # a redirect within the paper host is still not followed (plain error, no keys leak)
+    def to_paper(_request):
+        return httpx.Response(301, headers={"location": f"https://{PAPER_HOST}/v2/orders/"})
+
+    broker, rec = make_broker({("POST", "/v2/orders"): to_paper})
+    with pytest.raises(AlpacaError) as excinfo:
+        broker.submit_order(OrderRequest("AAPL", "buy", Decimal("1")))
+    assert not isinstance(excinfo.value, LiveTradingLockedError) and len(rec.calls) == 1
+
+
+def test_alpaca_base_url_is_read_only_and_pinned_to_the_paper_host():
+    broker, _ = make_broker({})
+    assert broker.base_url == f"https://{PAPER_HOST}"
+    with pytest.raises(AttributeError):
+        broker.base_url = "https://api.alpaca.markets"
+    assert broker.base_url == f"https://{PAPER_HOST}"
+    assert broker.accepts_when_closed is True  # Alpaca queues after-hours orders itself
+    assert broker.estimate_fee("etf", Decimal("10"), Decimal("100")) == 0  # commission-free
 
 
 def test_alpaca_rejects_non_us_equities_and_bad_requests_without_calling_the_api():
@@ -351,6 +467,8 @@ def test_sim_refuses_market_orders_while_closed_unless_allow_closed():
     result = allowed.submit_order(OrderRequest("AAPL", "buy", Decimal("1")))
     assert result.status == "filled"
     assert result.fills[0].filled_at == CLOSED_AT  # stamped with the injected clock
+    # the engine asks before submitting into a closed market
+    assert closed.accepts_when_closed is False and allowed.accepts_when_closed is True
 
 
 def test_sim_price_fn_gets_evaluation_time_and_legacy_single_arg_form_still_works():
@@ -382,6 +500,12 @@ def test_sim_fee_model_per_asset_class_and_legacy_flat_fee():
     assert broker.submit_order(OrderRequest("AAPL", "buy", Decimal("10"))).fills[0].fee == 0
     crypto = broker.submit_order(OrderRequest("BTC-USD", "buy", Decimal("1")))
     assert crypto.fills[0].fee == Decimal("125.00")  # 25 bps of 50,000
+    # the engine sizes off the same schedule the fill will be charged with
+    assert broker.estimate_fee("crypto", Decimal("1"), Decimal("50000")) == Decimal("125.00")
+    assert broker.estimate_fee("equity", Decimal("10"), Decimal("100")) == 0
+    assert broker.estimate_fee("crypto", Decimal("0"), Decimal("50000")) == 0
+    assert broker.fee_model.fee("future", Decimal("2"), Decimal("1")) == Decimal("5.00")
+    assert broker.slippage_bps == Decimal("0")
     future = broker.submit_order(OrderRequest("CL=F", "buy", Decimal("2")))
     assert future.fills[0].fee == Decimal("5.00")  # 2.50 per contract
     assert broker.fees_paid == Decimal("130.00")
@@ -438,7 +562,7 @@ def test_sim_partial_fill_model_is_off_by_default_and_opt_in():
         price_fn=_flat("10"), allow_closed=True, partial_fill_ratio=Decimal("0.5")
     )
     result = partial.submit_order(OrderRequest("AAPL", "buy", Decimal("10")))
-    assert result.status == "submitted" and result.fills[0].quantity == Decimal("5")
+    assert result.status == "partially_filled" and result.fills[0].quantity == Decimal("5")
     assert partial.get_positions() == {"AAPL": Decimal("5")}
 
 

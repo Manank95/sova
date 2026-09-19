@@ -10,6 +10,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
+from sova.execution import portfolio as pf
 from sova.models import (
     Allocation,
     AuditLog,
@@ -27,7 +28,7 @@ from sova.models import (
     User,
 )
 from sova.providers.base import LiveTradingLockedError
-from sova.risk.engine import CHECKS, ProposedTrade, RiskEngine
+from sova.risk.engine import BREAKER_ACTION, CHECKS, ProposedTrade, RiskEngine
 from tests.conftest import requires_db
 
 pytestmark = requires_db
@@ -137,6 +138,43 @@ def _world(
     return World(nonce, user, portfolio, strategy, allocation, inst)
 
 
+def _fill(session, w: World, inst: Instrument, side, qty, price, at, sid, fee="0") -> Fill:
+    """decision -> order -> fill, stamped `at` (the ledger reads fills, so fixtures must
+    write real ones: cash, today's P&L and start-of-day positions all derive from them)."""
+    qty, price = Decimal(qty), Decimal(price)
+    decision = Decision(
+        portfolio_id=w.portfolio.id,
+        instrument_id=inst.id,
+        decided_by_kind="system",
+        decided_by_id="test",
+        action=side,
+        quantity=qty,
+        notional=qty * price,
+        reason="test fixture",
+        status="executed",
+    )
+    session.add(decision)
+    session.flush()
+    order = Order(
+        decision_id=decision.id,
+        portfolio_id=w.portfolio.id,
+        strategy_id=sid,
+        instrument_id=inst.id,
+        side=side,
+        quantity=qty,
+        mode="paper",
+        broker="sim",
+        status="filled",
+        placed_at=at,
+    )
+    session.add(order)
+    session.flush()
+    fill = Fill(order_id=order.id, quantity=qty, price=price, fee=Decimal(fee), filled_at=at)
+    session.add(fill)
+    session.flush()
+    return fill
+
+
 def _hold(
     session,
     w: World,
@@ -149,39 +187,13 @@ def _hold(
     closed=False,
     realized=None,
 ):
-    """Create decision -> order -> fill -> lot (+ position unless closed)."""
+    """Buy fill at `opened_at` -> lot (+ position). `closed=True` also writes the sell
+    fill (today, 30 min ago) that realized `realized`, so fills and positions agree."""
     sid = w.strategy.id if strategy_id == "default" else strategy_id
     qty, cost = Decimal(qty), Decimal(cost)
-    decision = Decision(
-        portfolio_id=w.portfolio.id,
-        instrument_id=inst.id,
-        decided_by_kind="system",
-        decided_by_id="test",
-        action="buy",
-        quantity=qty,
-        notional=qty * cost,
-        reason="test fixture",
-        status="executed",
-    )
-    session.add(decision)
-    session.flush()
-    order = Order(
-        decision_id=decision.id,
-        portfolio_id=w.portfolio.id,
-        strategy_id=sid,
-        instrument_id=inst.id,
-        side="buy",
-        quantity=qty,
-        mode="paper",
-        broker="sim",
-        status="filled",
-    )
-    session.add(order)
-    session.flush()
-    fill = Fill(order_id=order.id, quantity=qty, price=cost, fee=Decimal("0"))
-    session.add(fill)
-    session.flush()
     opened_at = opened_at or NOW - timedelta(hours=1)
+    fill = _fill(session, w, inst, "buy", qty, cost, opened_at, sid)
+    closed_at = NOW - timedelta(minutes=30)
     lot = Lot(
         portfolio_id=w.portfolio.id,
         strategy_id=sid,
@@ -191,11 +203,14 @@ def _hold(
         quantity_remaining=Decimal("0") if closed else qty,
         cost_basis_per_unit=cost,
         opened_at=opened_at,
-        closed_at=(NOW - timedelta(minutes=30)) if closed else None,
+        closed_at=closed_at if closed else None,
         realized_pnl=Decimal(realized) if realized is not None else None,
     )
     session.add(lot)
-    if not closed:
+    if closed:
+        exit_px = cost + Decimal(realized or 0) / qty
+        _fill(session, w, inst, "sell", qty, exit_px, closed_at, sid)
+    else:
         pos = session.execute(
             select(Position).where(
                 Position.portfolio_id == w.portfolio.id,
@@ -217,6 +232,49 @@ def _hold(
             pos.quantity += qty
     session.flush()
     return lot
+
+
+def _sell(session, w: World, inst: Instrument, qty, price, *, at=None, strategy_id="default"):
+    """Sell fill through the ledger's own FIFO/position helpers (what the engine does)."""
+    sid = w.strategy.id if strategy_id == "default" else strategy_id
+    at = at or NOW - timedelta(minutes=30)
+    fill = _fill(session, w, inst, "sell", qty, price, at, sid)
+    realized, _ = pf.close_lots_fifo(session, w.portfolio, sid, inst, fill, at)
+    pf.apply_fill_to_position(
+        session, w.portfolio.id, sid, inst.id, "sell", fill.quantity, fill.price, at
+    )
+    return realized
+
+
+def _daily_bars(session, inst, closes):
+    """1d bars for today, yesterday, ... (newest first)."""
+    for k, close in enumerate(closes):
+        c = Decimal(close)
+        session.add(
+            Bar(
+                instrument_id=inst.id,
+                ts=TODAY0 - timedelta(days=k),
+                timeframe="1d",
+                open=c,
+                high=c,
+                low=c,
+                close=c,
+                volume=Decimal(1e6),
+            )
+        )
+    session.flush()
+
+
+def _breaker_rows(session, portfolio):
+    return (
+        session.execute(
+            select(AuditLog).where(
+                AuditLog.action == BREAKER_ACTION, AuditLog.object_id == str(portfolio.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
 
 
 def _proposal(w: World, notional, side="buy", inst=None, **kw) -> ProposedTrade:
@@ -436,53 +494,154 @@ def test_daily_loss_breaker_blocks_buys_not_sells(db_session):
     assert not r.passed and "TRIPPED" in r.detail and "-4.00% of capital" in r.detail
     r = _result(engine.evaluate(_proposal(w, "1000", side="sell"), now=NOW), "daily_loss_breaker")
     assert r.passed and "sells may reduce risk" in r.detail
-    # realized losses closed today count too
+    # realized losses closed today count too (bought and sold today: vs today's cost)
     w2 = _world(db_session)
-    _hold(db_session, w2, w2.instrument, "10", "100", closed=True, realized="-3500")
+    _hold(db_session, w2, w2.instrument, "100", "100", closed=True, realized="-3500")
     r = _result(engine.evaluate(_proposal(w2, "1000"), now=NOW), "daily_loss_breaker")
     assert not r.passed and "realized -3500.00" in r.detail
     # a lot opened before today is measured against the previous close, not its cost
     w3 = _world(db_session, bars=False)
-    for k, close in enumerate(("96", "100", "100")):  # today, yesterday, ...
-        c = Decimal(close)
-        db_session.add(
-            Bar(
-                instrument_id=w3.instrument.id,
-                ts=TODAY0 - timedelta(days=k),
-                timeframe="1d",
-                open=c,
-                high=c,
-                low=c,
-                close=c,
-                volume=Decimal(1e6),
-            )
-        )
+    _daily_bars(db_session, w3.instrument, ("96", "100", "100"))  # today, yesterday, ...
     _hold(db_session, w3, w3.instrument, "1000", "50", opened_at=NOW - timedelta(days=3))
     r = _result(engine.evaluate(_proposal(w3, "1000"), now=NOW), "daily_loss_breaker")
     assert not r.passed and "unrealized -4000.00" in r.detail
 
 
-def test_strategy_loss_limit_pauses_strategy(db_session):
+def test_daily_loss_breaker_counts_only_todays_move_on_partial_and_full_closes(db_session):
+    """A lot opened days ago at 50 and (partly) sold today at 96 has a large cumulative
+    gain, but TODAY it lost 100 -> 96 per unit: only today's move counts (m10)."""
+    engine = RiskEngine(db_session)
+    # partial close: 400 of 1000 sold today -> realized 400 x (96-100), unrealized 600 x (96-100)
+    w = _world(db_session, bars=False)
+    _daily_bars(db_session, w.instrument, ("96", "100", "100"))
+    lot = _hold(db_session, w, w.instrument, "1000", "50", opened_at=NOW - timedelta(days=3))
+    realized_lifetime = _sell(db_session, w, w.instrument, "400", "96")
+    assert realized_lifetime == Decimal("18400") and lot.quantity_remaining == 600
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "daily_loss_breaker")
+    assert not r.passed and "TRIPPED" in r.detail
+    assert "realized -1600.00" in r.detail and "unrealized -2400.00" in r.detail
+    assert "18400" not in r.detail  # the lot's cumulative gain is not today's P&L
+    day = pf.daily_pnl(db_session, w.portfolio, NOW)
+    assert (day.realized, day.unrealized, day.total) == (
+        Decimal("-1600"),
+        Decimal("-2400"),
+        Decimal("-4000"),
+    )
+    # full close today of a lot opened earlier: -4000 vs previous close, not +46000 vs cost
+    w2 = _world(db_session, bars=False)
+    _daily_bars(db_session, w2.instrument, ("96", "100", "100"))
+    _hold(db_session, w2, w2.instrument, "1000", "50", opened_at=NOW - timedelta(days=3))
+    assert _sell(db_session, w2, w2.instrument, "1000", "96") == Decimal("46000")
+    r = _result(engine.evaluate(_proposal(w2, "1000"), now=NOW), "daily_loss_breaker")
+    assert not r.passed and "realized -4000.00" in r.detail and "unrealized +0.00" in r.detail
+    # today's P&L is exactly the equity move since the previous close
+    equity_prev_close = Decimal("100000") - 1000 * Decimal("50") + 1000 * Decimal("100")
+    assert pf.valuation(db_session, w2.portfolio, NOW).equity - equity_prev_close == Decimal(
+        "-4000"
+    )
+    # a held name with no previous close cannot be measured -> fail closed
+    w3 = _world(db_session, bars=False)
+    _daily_bars(db_session, w3.instrument, ("96",))  # today only
+    _hold(db_session, w3, w3.instrument, "10", "100", opened_at=NOW - timedelta(days=3))
+    r = _result(engine.evaluate(_proposal(w3, "1000"), now=NOW), "daily_loss_breaker")
+    assert not r.passed and "no previous close" in r.detail
+
+
+def test_daily_loss_breaker_latches_for_the_session(db_session):
+    w = _world(db_session, bars=False)
+    _bars(db_session, w.instrument, close="90")
+    _hold(db_session, w, w.instrument, "400", "100")  # -4% today
+    engine = RiskEngine(db_session)
+    buy, sell = _proposal(w, "1000"), _proposal(w, "1000", side="sell")
+
+    # evaluate() is pure: tripped verdict, but nothing written
+    results = engine.evaluate(buy, now=NOW)
+    r = _result(results, "daily_loss_breaker")
+    assert not r.passed and "TRIPPED" in r.detail and "LATCHED" not in r.detail
+    assert r.side_effect["kind"] == "latch_daily_loss_breaker"
+    assert engine.breaker_latch(w.portfolio.id, NOW) is None and not _breaker_rows(
+        db_session, w.portfolio
+    )
+
+    # the execution engine applies the side effects after a real proposal -> latch row
+    actions = engine.apply_side_effects(results, buy, now=NOW)
+    assert actions == [f"daily_loss_breaker.latched:{NOW.date().isoformat()}"]
+    rows = _breaker_rows(db_session, w.portfolio)
+    assert len(rows) == 1 and rows[0].actor_kind == "risk_engine"
+    assert rows[0].context["session_date"] == NOW.date().isoformat()
+    assert rows[0].after["loss_pct"].startswith("4.0")
+    assert engine.apply_side_effects(results, buy, now=NOW) == []  # idempotent
+    assert len(_breaker_rows(db_session, w.portfolio)) == 1
+
+    # prices recover to flat: without the latch the buy would pass; it stays blocked
+    today_bar = db_session.execute(
+        select(Bar).where(Bar.instrument_id == w.instrument.id, Bar.ts == TODAY0)
+    ).scalar_one()
+    today_bar.close = Decimal("100")
+    db_session.flush()
+    r = _result(engine.evaluate(buy, now=NOW), "daily_loss_breaker")
+    assert not r.passed and "+0.00" in r.detail and "LATCHED" in r.detail and "TRIPPED" in r.detail
+    assert r.side_effect is None  # already latched: nothing more to write
+    r = _result(engine.evaluate(sell, now=NOW), "daily_loss_breaker")
+    assert r.passed and "sells may reduce risk" in r.detail
+    # the latch expires with the session: tomorrow the same portfolio is clean
+    tomorrow = NOW + timedelta(days=1)
+    assert engine.breaker_latch(w.portfolio.id, tomorrow) is None
+    # approves(enforce=True) does evaluate + apply in one call
+    w2 = _world(db_session, bars=False)
+    _bars(db_session, w2.instrument, close="90")
+    _hold(db_session, w2, w2.instrument, "400", "100")
+    ok, _ = engine.approves(_proposal(w2, "1000", side="sell"), now=NOW, enforce=True)
+    assert ok and len(_breaker_rows(db_session, w2.portfolio)) == 1  # sells pass but still latch
+
+
+def test_strategy_loss_limit_flags_breach_and_pauses_only_when_enforced(db_session):
     w = _world(db_session, target="20", loss_limit="5")  # 5% of a 20k bucket = 1k
     engine = RiskEngine(db_session)
     r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "strategy_loss_limit")
     assert r.passed
-    _hold(db_session, w, w.instrument, "10", "100", closed=True, realized="-2000")
-    results = engine.evaluate(_proposal(w, "1000"), now=NOW)
+    _hold(db_session, w, w.instrument, "100", "100", closed=True, realized="-2000")
+    proposal = _proposal(w, "1000")
+    results = engine.evaluate(proposal, now=NOW)
     r = _result(results, "strategy_loss_limit")
-    assert not r.passed and "paused" in r.detail and "-10.00%" in r.detail
+    assert not r.passed and "would be paused" in r.detail and "-10.00%" in r.detail
+    assert r.side_effect["kind"] == "pause_strategy"
+    # evaluate() is pure: the strategy is still live and nothing was audited
+    db_session.refresh(w.strategy)
+    assert w.strategy.status == "paper"
+    assert _result(results, "strategy_status").passed
+    paused_rows = select(AuditLog).where(
+        AuditLog.action == "strategy.paused", AuditLog.object_id == str(w.strategy.id)
+    )
+    assert db_session.execute(paused_rows).scalars().all() == []
+
+    # the execution engine applies the side effects after a real proposal
+    assert engine.apply_side_effects(results, proposal, now=NOW) == [
+        f"strategy.paused:{w.strategy.key}"
+    ]
     db_session.refresh(w.strategy)
     assert w.strategy.status == "paused"
-    assert not _result(results, "strategy_status").passed
-    entry = db_session.execute(
-        select(AuditLog).where(
-            AuditLog.action == "strategy.paused", AuditLog.object_id == str(w.strategy.id)
-        )
-    ).scalar_one()
+    entry = db_session.execute(paused_rows).scalar_one()
     assert entry.actor_kind == "risk_engine" and entry.after["status"] == "paused"
+    assert (
+        entry.before == {"status": "paper"}
+        and entry.context["proposal_symbol"] == w.instrument.symbol
+    )
+    assert engine.apply_side_effects(results, proposal, now=NOW) == []  # idempotent
+    results = engine.evaluate(proposal, now=NOW)
+    r = _result(results, "strategy_loss_limit")
+    assert not r.passed and "already paused" in r.detail and r.side_effect is None
+    assert not _result(results, "strategy_status").passed
+
+    # approves(enforce=True) pauses in one call
+    w2 = _world(db_session, target="20", loss_limit="5")
+    _hold(db_session, w2, w2.instrument, "100", "100", closed=True, realized="-2000")
+    ok, _ = engine.approves(_proposal(w2, "1000"), now=NOW, enforce=True)
+    db_session.refresh(w2.strategy)
+    assert not ok and w2.strategy.status == "paused"
     # no limit configured is an owner choice, not missing data
-    w2 = _world(db_session)
-    r = _result(engine.evaluate(_proposal(w2, "1000"), now=NOW), "strategy_loss_limit")
+    w3 = _world(db_session)
+    r = _result(engine.evaluate(_proposal(w3, "1000"), now=NOW), "strategy_loss_limit")
     assert r.passed and "no loss_limit_pct" in r.detail
 
 

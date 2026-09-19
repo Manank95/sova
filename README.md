@@ -42,7 +42,7 @@ Two long-lived processes plus an optional UI. Everything else is ad-hoc.
 
 | Command | What it does |
 |---|---|
-| `make worker` | Scheduler: news ingest every 15 min; triage :10/:40; embeddings :20/:50; swarm consumer hourly at :25 (≤3 swarms); US bars 21:15 UTC, India bars 10:15 UTC, crypto/forex every 4 h; scoring daily 23:00 UTC |
+| `make worker` | Scheduler: news ingest every 15 min; triage :10/:40; embeddings :20/:50; swarm consumer hourly at :25 (≤3 swarms); US bars 21:15 UTC, India bars 10:15 UTC, crypto/forex every 4 h; scoring daily 23:00 UTC; paper loop weekdays — `paper.fill` 14:35 UTC (reconcile in-flight orders, submit deferred ones) and `paper.run` 21:30 UTC (reconcile, then one strategy tick) |
 | `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |
@@ -69,6 +69,14 @@ or `docker compose up -d worker`.
 | `sova calendar [--market US\|NSE\|...] [--year 2027]` | Session status, next open/close, holidays | free |
 | `sova skills list\|promote <key> <version>` | Versioned skill pack management | free |
 | `sova check-sources` / `sova check-llm` / `sova bars` / `sova seed` | Diagnostics and data loading | free |
+| `sova broker check\|account\|positions [--broker sim\|alpaca_paper]` (`make broker-check`) | Read-only probes of the paper broker (Alpaca paper when keys are set, else the in-process sim); never places an order | free; ~1 s |
+| `sova paper init [--capital 100000 --reserve 20000 --target-pct 10]` (`make paper-init`) | Create the default paper portfolio, strategy rows and a base allocation per strategy | free; instant |
+| `sova backtest <strategy> --start YYYY-MM-DD --end YYYY-MM-DD [--universe SPY,QQQ] [--persist] [--no-backfill]` (`make backtest`) | Deterministic 1d backtest: next-session-open fills, strict marks (no lookahead), null baselines; writes a `backtests` row | free (bars backfilled via the market-data chain, yfinance fallback); seconds to ~1 min |
+| `sova paper promote <strategy> [--to paper]` | Move a strategy to status `paper` (requires a succeeded backtest) or `paused` / `retired` | free; instant |
+| `sova paper run <strategy> [--broker sim\|alpaca_paper] [--allow-closed]` (`make paper-run STRATEGY=…`) | Reconcile in-flight orders, submit deferred ones, then one `on_schedule` tick through risk engine and broker | free; seconds (Alpaca: a few API calls, 200/min budget) |
+| `sova paper fill [--broker sim\|alpaca_paper]` (`make paper-fill`) | Reconcile + submit deferred orders without ticking a strategy (what the worker's `paper.fill` does) | free; seconds |
+| `sova paper status [--last N]` (`make paper-status`) | Equity, cash, positions, pending and in-flight orders, last decisions | free; instant |
+| `sova allocate show` / `sova allocate review [--apply]` (`make allocate-show` / `make allocate-review`) | Allocator: base/tilt/effective targets per strategy; dry-run (or write) a rebalance proposal | free; instant |
 
 Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10).
 
@@ -93,6 +101,36 @@ timings), rejected candidates with reasons, and immutable predictions with
 evidence links. Resources: Bedrock tokens (~50k uncached + ~90k cached reads in,
 ~15k out), a few dozen Postgres rows, negligible CPU. Swarms run one at a time;
 the worker caps a tick at 3.
+
+### Paper loop (execution is paper-only, ADR-0005)
+
+```
+sova paper init                                   # portfolio (100k, 20k reserve) + strategy rows, status 'backtest'
+sova backtest baseline_momentum --start 2025-01-01 --end 2026-09-01    # evidence: a `backtests` row
+sova paper promote baseline_momentum              # backtest -> paper (refused without a succeeded backtest)
+make worker                                        # paper.fill 14:35 UTC + paper.run 21:30 UTC, weekdays
+#   or by hand: make paper-run STRATEGY=baseline_momentum [BROKER=alpaca_paper]; make paper-fill
+sova paper status                                 # positions, pending/in-flight orders, last decisions
+```
+
+How an approved order becomes a position depends on the broker:
+
+- **`sim`** (default, no keys): strict market hours. A strategy ticks after the
+  close, so its orders are left `new` and submitted by the next `paper.fill`/`paper run`
+  once the market is open, priced off the latest stored close plus slippage. If that
+  day is a holiday the order simply stays pending (audited once). Sizing reserves
+  room for slippage *and* the sim's per-asset-class fee (25 bps on crypto) so a fill
+  can never dip into the owner's reserve.
+- **`alpaca_paper`** (`SOVA_ALPACA_API_KEY/_SECRET`, US equities/ETFs only): order
+  placement is **asynchronous**. `POST /v2/orders` answers `accepted`; the order is
+  stored as `submitted` with its Alpaca id and the fill arrives later. The worker
+  (`paper.fill`, `paper.run`) — or a manual `sova paper run|fill` — performs the
+  **reconciliation**: it polls `GET /v2/orders/{id}`, books only the quantity not yet
+  recorded (idempotent), turns partial fills into `partially_filled` (decision stays
+  `approved` until fully filled) and closes cancelled/expired/rejected orders with the
+  broker's reason on the decision. Nothing is booked until Alpaca confirms it. The
+  adapter only ever talks to `paper-api.alpaca.markets`: any other host, or a redirect
+  away from it, raises `LiveTradingLockedError` before the keys travel.
 
 ## Tests and lint
 

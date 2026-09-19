@@ -68,7 +68,7 @@ broker-check:  ## probe the paper broker (Alpaca paper when keys set, else sim);
 	cd backend && uv run sova broker check
 
 # --- P3 execution layer (paper only) ---
-.PHONY: paper-init paper-status paper-run backtest
+.PHONY: paper-init paper-status paper-run paper-fill backtest
 
 paper-init:    ## create the default paper portfolio (100k, 20k reserve) + strategy rows
 	cd backend && uv run sova paper init
@@ -76,8 +76,11 @@ paper-init:    ## create the default paper portfolio (100k, 20k reserve) + strat
 paper-status:  ## equity, cash, positions, last decisions of the paper portfolio
 	cd backend && uv run sova paper status
 
-paper-run:     ## one on_schedule tick through the engine: make paper-run STRATEGY=baseline_momentum
+paper-run:     ## reconcile + submit deferred, then one on_schedule tick: make paper-run STRATEGY=baseline_momentum [BROKER=alpaca_paper]
 	cd backend && uv run sova paper run $(STRATEGY) --broker $(or $(BROKER),sim)
+
+paper-fill:    ## reconcile in-flight (Alpaca) orders and submit deferred ones, no strategy tick: make paper-fill [BROKER=alpaca_paper]
+	cd backend && uv run sova paper fill --broker $(or $(BROKER),sim)
 
 backtest:      ## make backtest STRATEGY=baseline_momentum START=2025-01-01 END=2026-09-01 [UNIVERSE=SPY,QQQ]
 	cd backend && uv run sova backtest $(STRATEGY) --start $(START) --end $(END) $(if $(UNIVERSE),--universe $(UNIVERSE),) $(if $(PERSIST),--persist,)

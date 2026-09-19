@@ -1,11 +1,13 @@
-"""Backtest harness: no lookahead through ctx.bars, deterministic metrics on a
-synthetic series, null baselines, backtests row + throwaway portfolio.
+"""Backtest harness: no lookahead through ctx.bars or through marks (a symbol whose
+first bar is t+1 cannot be priced at t+1's open), deterministic metrics on a
+synthetic series, null baselines, 24/7-market fill timestamps, backtests row +
+throwaway portfolio.
 
 Bars are synthetic and stamped like vendors do (session start, 04:00 UTC for US);
 symbols carry a nonce; the whole run lives inside the rolled-back db_session."""
 
 import uuid
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
@@ -16,7 +18,15 @@ from sova.execution.registry import register
 from sova.execution.strategy import CodeStrategy, SignalSpec
 from sova.ingestion.marketdata.service import upsert_bars
 from sova.knowledge import calendar as mcal
-from sova.models import Backtest, Fill, Instrument, Order, Portfolio, PortfolioSnapshot
+from sova.models import (
+    Backtest,
+    Decision,
+    Fill,
+    Instrument,
+    Order,
+    Portfolio,
+    PortfolioSnapshot,
+)
 from sova.providers.base import BarData
 from tests.conftest import requires_db
 
@@ -33,14 +43,17 @@ def _window():
     return [d for d in _sessions() if START <= d <= END]
 
 
-def _make_instrument(session, closes_fn):
-    """Bars for every session in the window: close = closes_fn(i), open = previous close."""
+def _make_instrument(session, closes_fn, first_session: date | None = None):
+    """Bars for every session in the window (from `first_session` on, when given):
+    close = closes_fn(i), open = previous close."""
     sym = f"ZB{uuid.uuid4().hex[:6].upper()}"
     inst = Instrument(symbol=sym, exchange="TEST", asset_class="etf", currency="USD")
     session.add(inst)
     session.flush()
     bars, prev = [], None
     for i, d in enumerate(_sessions()):
+        if first_session is not None and d < first_session:
+            continue
         close = Decimal(str(round(closes_fn(i), 4)))
         open_ = prev if prev is not None else close
         bars.append(
@@ -244,3 +257,164 @@ def test_signals_execute_at_next_session_open(db_session):
     ).scalar_one()
     assert fill.price == Decimal(by_date[window[1]].open)  # not the first session's close
     assert fill.filled_at.date() == window[1]
+
+
+def test_symbol_whose_first_bar_is_tomorrow_cannot_be_priced_today(db_session):
+    """Lookahead edge: a name lists mid-window. Yesterday's signal for it is executable
+    at its first session's open, but no close is known yet — the naive `latest_close`
+    (Bar.ts <= open, bars stamped at session start) would size it off that day's close.
+    Strict marks make it 'no price' -> rejected; the next day's signal fills at the open."""
+    early, _ = _make_instrument(db_session, lambda i: 100.0)
+    window = _window()
+    listing_day = window[20]
+    late, late_bars = _make_instrument(db_session, lambda i: 200 + i, first_session=listing_day)
+    asked_at: list[date] = []
+
+    class WantsLate(CodeStrategy):
+        family = "quant"
+        default_config = {"asset_class": "etf"}
+
+        def on_schedule(self, ctx):
+            if late in ctx.positions():
+                return []
+            asked_at.append(ctx.now.date())
+            return [
+                SignalSpec(
+                    late, "buy", 1.0, "days", "want the new listing", size_pct_of_bucket=50.0
+                )
+            ]
+
+    cls = _register(WantsLate)
+    res = run_backtest(
+        db_session,
+        cls.key,
+        START,
+        END,
+        universe=[early, late],
+        chain=None,
+        persist=True,
+        slippage_bps=Decimal("0"),
+        benchmark=early,
+    )
+    portfolio = _persisted_portfolio(db_session, res)
+    fill = db_session.execute(
+        select(Fill)
+        .join(Order, Fill.order_id == Order.id)
+        .where(Order.portfolio_id == portfolio.id)
+    ).scalar_one()
+    after_listing = window[21]
+    assert fill.filled_at.date() == after_listing  # not on the listing day itself
+    assert fill.price == Decimal(late_bars[after_listing].open)
+    decisions = (
+        db_session.execute(
+            select(Decision)
+            .where(Decision.portfolio_id == portfolio.id)
+            .order_by(Decision.resolved_at)
+        )
+        .scalars()
+        .all()
+    )
+    assert [d.status for d in decisions] == ["rejected", "executed"]
+    rejected = decisions[0]
+    assert rejected.resolved_at.date() == listing_day
+    assert any(c["check"] == "price_available" and not c["passed"] for c in rejected.risk_checks)
+    assert res.metrics["rejected"] == 1 and res.metrics["filled"] == 1
+    # signals before the listing were skipped (no bar to execute on), then asked once
+    # more after the listing day's close, when the price was finally known
+    assert asked_at[-1] == listing_day and listing_day in asked_at
+    assert any("skipped" in n for n in res.notes)
+
+
+def _make_crypto_instrument(session, closes_fn, start: date, end: date):
+    """One bar per calendar day stamped 00:00 UTC (24/7 market, vendor convention)."""
+    sym = f"ZB{uuid.uuid4().hex[:6].upper()}-USD"
+    inst = Instrument(symbol=sym, exchange="", asset_class="crypto", currency="USD")
+    session.add(inst)
+    session.flush()
+    bars, prev, d, i = [], None, start, 0
+    while d <= end:
+        close = Decimal(str(round(closes_fn(i), 4)))
+        open_ = prev if prev is not None else close
+        bars.append(
+            BarData(
+                ts=datetime.combine(d, time(0), tzinfo=UTC),
+                open=open_,
+                high=max(open_, close),
+                low=min(open_, close),
+                close=close,
+                volume=Decimal("1000"),
+            )
+        )
+        prev, d, i = close, d + timedelta(days=1), i + 1
+    upsert_bars(session, inst, "1d", bars, "test")
+    return sym, {b.ts.date(): b for b in bars}
+
+
+def test_crypto_backtest_fills_at_the_next_bar_not_the_day_after(db_session):
+    """24/7 market: a crypto bar stamped D-1 00:00 UTC becomes known at D 00:00, so the
+    strategy decides at D 00:00 and the 'next session open' is the very next bar's own
+    timestamp — D 00:00, the same instant — not the calendar's next open (D+1 00:00),
+    which used to stamp fills a day after the decision at a price from a day before."""
+    start, end = date(2024, 1, 2), date(2024, 2, 28)
+    sym, by_date = _make_crypto_instrument(
+        db_session, lambda i: 50 + (i % 5), start - timedelta(days=30), end + timedelta(days=2)
+    )
+    fired = {"done": False}
+
+    class Once(CodeStrategy):
+        family = "quant"
+        markets = ["CRYPTO"]
+        default_config = {"asset_class": "crypto"}
+
+        def on_schedule(self, ctx):
+            if fired["done"]:
+                return []
+            fired["done"] = True
+            return [SignalSpec(sym, "buy", 1.0, "days", "once", size_pct_of_bucket=50.0)]
+
+    cls = _register(Once)
+    res = run_backtest(
+        db_session,
+        cls.key,
+        start,
+        end,
+        universe=[sym],
+        chain=None,
+        persist=True,
+        slippage_bps=Decimal("0"),
+        benchmark=sym,
+        config_overrides={"benchmark": sym},
+    )
+    sessions = mcal.sessions_between("CRYPTO", start, end)
+    assert res.metrics["sessions"] == len(sessions) == (end - start).days + 1  # every day
+    assert db_session.get(Backtest, res.backtest_id).universe["market"] == "CRYPTO"
+    portfolio = _persisted_portfolio(db_session, res)
+    fill = db_session.execute(
+        select(Fill)
+        .join(Order, Fill.order_id == Order.id)
+        .where(Order.portfolio_id == portfolio.id)
+    ).scalar_one()
+    # decided at the close of the bar stamped Jan 1 (= Jan 2 00:00), filled at the open
+    # of the bar stamped Jan 2 — the same instant, never a day later
+    decision = db_session.execute(
+        select(Decision).where(Decision.portfolio_id == portfolio.id)
+    ).scalar_one()
+    first_bar = by_date[sessions[0]]
+    assert fill.filled_at == first_bar.ts == datetime(2024, 1, 2, 0, 0, tzinfo=UTC)
+    assert decision.resolved_at == fill.filled_at
+    assert fill.price == Decimal(first_bar.open)
+    assert fill.fee > 0  # the sim's 25 bps crypto schedule applied
+    snaps = (
+        db_session.execute(
+            select(PortfolioSnapshot)
+            .where(PortfolioSnapshot.portfolio_id == portfolio.id)
+            .order_by(PortfolioSnapshot.ts)
+        )
+        .scalars()
+        .all()
+    )
+    assert len(snaps) == len(sessions)
+    # session D is marked when its bar (stamped D-1) closes, at D 00:00
+    assert snaps[0].ts == datetime(2024, 1, 2, 0, 0, tzinfo=UTC)
+    assert snaps[1].ts == datetime(2024, 1, 3, 0, 0, tzinfo=UTC)
+    assert snaps[1].cash < snaps[0].cash  # the fill shows up from the next mark on

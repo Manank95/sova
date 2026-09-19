@@ -167,6 +167,29 @@ class SimulatedPaperBroker(BrokerAdapter):
         self._last_price: dict[str, Decimal] = {}
         self.fees_paid = Decimal("0")
 
+    # -------------------------------------------------------- engine-facing facts
+    @property
+    def accepts_when_closed(self) -> bool:
+        """Whether a market order may be submitted while the calendar says closed
+        (only with `allow_closed`); the engine re-defers otherwise instead of taking a
+        certain refusal."""
+        return self._allow_closed
+
+    @property
+    def fee_model(self) -> FeeModel:
+        return self._fees
+
+    @property
+    def slippage_bps(self) -> Decimal:
+        return self._slippage_bps
+
+    def estimate_fee(self, asset_class: str, quantity: Decimal, price: Decimal) -> Decimal:
+        """What a fill of `quantity` at `price` would be charged — the engine sizes
+        buys so notional + slippage + fee never dips into the owner's reserve."""
+        if quantity <= 0:
+            return Decimal("0")
+        return self._fees.fee(asset_class, Decimal(quantity), Decimal(price))
+
     # ------------------------------------------------------------------ orders
     def submit_order(self, request: OrderRequest) -> OrderResult:
         assert_paper_mode(request.mode)
@@ -232,7 +255,7 @@ class SimulatedPaperBroker(BrokerAdapter):
         self._last_price[request.symbol] = ref
 
         fill = FillResult(quantity=quantity, price=price, fee=fee, filled_at=at)
-        status = "filled" if quantity == request.quantity else "submitted"
+        status = "filled" if quantity == request.quantity else "partially_filled"
         return OrderResult(status=status, broker_order_id=_order_id(), fills=[fill])
 
     @staticmethod

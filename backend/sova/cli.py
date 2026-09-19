@@ -4,7 +4,7 @@ check-sources   probe every configured data/news source and report status
 seed            load the domain seed pack (sources, instruments, entities, skills)
 ingest          pull news from all (or one) configured source(s) into the graph
 bars            fetch bars for a symbol through the fallback chain and store them
-paper           paper portfolio: init | run <strategy> | status | promote <strategy>
+paper           paper portfolio: init | run <strategy> | fill | status | promote <strategy>
 backtest        deterministic 1d backtest with next-open execution and null baselines
 """
 
@@ -487,8 +487,22 @@ def _ensure_base_allocation(session, portfolio, strategy, target_pct):
     return alloc
 
 
+def _print_reconcile(recon) -> None:
+    if recon.reconciled:
+        print(
+            f"reconciled in-flight orders: polled={recon.reconciled} filled={recon.filled} "
+            f"partial={recon.partial} cancelled={recon.cancelled} new_fills={len(recon.fill_ids)}"
+        )
+    for n in recon.notes:
+        print(f"  note: {n}")
+
+
 def cmd_paper(args: argparse.Namespace) -> int:
-    """Paper portfolio lifecycle: init | run <strategy> | status | promote <strategy>."""
+    """Paper portfolio lifecycle: init | run <strategy> | fill | status | promote <strategy>.
+
+    `run` and `fill` first reconcile orders the broker accepted asynchronously
+    (Alpaca paper) — booking fills that landed since the last tick — then submit
+    orders deferred while the market was closed, then (`run`) tick the strategy."""
     from sqlalchemy import select
 
     from sova.execution import portfolio as pf
@@ -518,7 +532,10 @@ def cmd_paper(args: argparse.Namespace) -> int:
             return 0
 
         portfolio = pf.ensure_default_portfolio(session)
-        if args.action == "run":
+        if args.action in ("run", "fill"):
+            if args.action == "run" and not args.strategy_key:
+                print("paper run needs a strategy key (see `sova paper init`)")
+                return 2
             broker = _paper_broker(session, args.broker, now, args.allow_closed)
             engine = ExecutionEngine(
                 session,
@@ -527,12 +544,17 @@ def cmd_paper(args: argparse.Namespace) -> int:
                 portfolio=portfolio,
                 defer_when_closed=(args.broker == "sim" and not args.allow_closed),
             )
+            _print_reconcile(engine.reconcile_submitted(now))
             pend = engine.fill_pending(args.strategy_key)
-            if pend.order_ids:
+            if pend.order_ids or pend.pending:
                 print(
-                    f"pending orders: submitted={len(pend.order_ids)} filled={pend.filled} "
-                    f"unfilled={pend.unfilled}"
+                    f"deferred orders: submitted={len(pend.order_ids)} filled={pend.filled} "
+                    f"partial={pend.partial} unfilled={pend.unfilled} "
+                    f"still_pending={pend.pending}"
                 )
+            if args.action == "fill":
+                print(f"broker={broker.name} equity={pend.equity} cash={pend.cash}")
+                return 0
             rep = engine.run_schedule(args.strategy_key)
             print(
                 f"{rep.strategy_key}: signals={rep.signals} approved={rep.approved} "
@@ -618,7 +640,24 @@ def cmd_paper(args: argparse.Namespace) -> int:
             print("pending orders (submit at next open):")
             for o, inst in pending:
                 print(
-                    f"  {o.side:<4} {inst.symbol:<8} qty={o.quantity} "
+                    f"  {o.side:<4} {inst.symbol:<8} qty={o.quantity} broker={o.broker} "
+                    f"placed={o.placed_at:%Y-%m-%d %H:%M}"
+                )
+        in_flight = session.execute(
+            select(Order, Instrument)
+            .join(Instrument, Instrument.id == Order.instrument_id)
+            .where(
+                Order.portfolio_id == portfolio.id,
+                Order.status.in_(("submitted", "partially_filled")),
+            )
+            .order_by(Order.placed_at)
+        ).all()
+        if in_flight:
+            print("in-flight orders (accepted by the broker; reconciled on the next fill/run):")
+            for o, inst in in_flight:
+                print(
+                    f"  {o.side:<4} {inst.symbol:<8} qty={o.quantity} status={o.status} "
+                    f"broker={o.broker} id={o.broker_order_id} "
                     f"placed={o.placed_at:%Y-%m-%d %H:%M}"
                 )
         rows = session.execute(
@@ -885,10 +924,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.set_defaults(fn=cmd_broker)
 
-    p = sub.add_parser("paper", help="paper portfolio: init | run <strategy> | status | promote")
-    p.add_argument("action", choices=["init", "run", "status", "promote"])
+    p = sub.add_parser(
+        "paper",
+        help="paper portfolio: init | run <strategy> | fill | status | promote <strategy>",
+    )
+    p.add_argument("action", choices=["init", "run", "fill", "status", "promote"])
     p.add_argument("strategy_key", nargs="?")
-    p.add_argument("--broker", default="sim", help="sim (default) | alpaca_paper")
+    p.add_argument(
+        "--broker",
+        choices=["sim", "alpaca_paper"],
+        default="sim",
+        help="run/fill: sim (default, strict market hours) | alpaca_paper (async fills, "
+        "reconciled on the next run/fill)",
+    )
     p.add_argument(
         "--allow-closed",
         action="store_true",

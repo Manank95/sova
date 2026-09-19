@@ -2,18 +2,28 @@
 
 Structural live gate (ADR-0005): the constructor raises `LiveTradingLockedError`
 for any base URL whose hostname is not exactly `paper-api.alpaca.markets`, so a
-pasted live URL (api.alpaca.markets) can never build a broker; the URL is then
-canonicalised to the paper host root. Every order additionally runs
-`assert_paper_mode(request.mode)`.
+pasted live URL (api.alpaca.markets) can never build a broker; `base_url` is a
+read-only property pinned to the paper host root. Redirects are never followed
+(also on an injected client) and every response is checked to have come from the
+paper host — a 3xx pointing anywhere else raises `LiveTradingLockedError` before
+the keys could travel. Every order additionally runs `assert_paper_mode(request.mode)`.
 
 Credentials travel only in the APCA-API-KEY-ID / APCA-API-SECRET-KEY headers; they
 never appear in URLs, logs, exception text or reprs.
 
+Order lifecycle is asynchronous: POST /v2/orders normally answers `accepted` or
+`pending_new` and the fill happens later, so `submit_order` returns
+status 'submitted' with no fills and the execution engine reconciles through
+`get_order(broker_order_id)` (GET /v2/orders/{id}) on the next tick. `filled_qty` /
+`filled_avg_price` in the order JSON are cumulative; the engine backs out the
+increment against the fills it has already recorded.
+
 Docs verified 2026-09: POST /v2/orders (symbol, qty, side, type, time_in_force,
-limit_price) returns the order JSON with `id`, `status`, `filled_qty`,
-`filled_avg_price`, `filled_at`; GET /v2/positions; GET /v2/account (cash, equity,
-buying_power, status). Order-level refusals come back as HTTP 403 (buying power)
-or 422 (invalid parameters) with a JSON `message`. Limit: 200 requests/minute.
+limit_price) and GET /v2/orders/{id} return the order JSON with `id`, `status`,
+`filled_qty`, `filled_avg_price`, `filled_at`; GET /v2/orders?status=open lists
+working orders; GET /v2/positions; GET /v2/account (cash, equity, buying_power,
+status). Order-level refusals come back as HTTP 403 (buying power) or 422 (invalid
+parameters) with a JSON `message`. Limit: 200 requests/minute.
 
 Scope: US equities/ETFs only. Crypto/options routes are deliberately not wired."""
 
@@ -23,7 +33,7 @@ import logging
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -46,7 +56,9 @@ DEFAULT_TIMEOUT = 20.0
 
 # Alpaca order lifecycle -> OrderResult.status. Anything unknown is treated as
 # still working ("submitted") so a new vendor state never fakes a fill or a reject.
-_TERMINAL_REJECTED = frozenset({"rejected", "canceled", "expired", "replaced"})
+_CANCELLED = frozenset({"canceled", "cancelled", "expired", "replaced"})
+_REJECTED = frozenset({"rejected"})
+TERMINAL_STATUSES = frozenset({"filled", "cancelled", "rejected"})
 
 
 class AlpacaError(RuntimeError):
@@ -71,11 +83,17 @@ def from_alpaca_symbol(symbol: str) -> str:
 
 
 def map_order_status(status: str) -> str:
+    """Alpaca status -> orders.status vocabulary: filled | partially_filled |
+    cancelled (canceled/expired/replaced) | rejected | submitted (anything working)."""
     status = (status or "").lower()
     if status == "filled":
         return "filled"
-    if status in _TERMINAL_REJECTED:
+    if status == "partially_filled":
+        return "partially_filled"
+    if status in _REJECTED:
         return "rejected"
+    if status in _CANCELLED:
+        return "cancelled"
     return "submitted"
 
 
@@ -105,6 +123,9 @@ def _message(payload: Any, fallback: str = "") -> str:
 
 
 def parse_order(payload: dict[str, Any]) -> OrderResult:
+    """Order JSON -> OrderResult. `fills` carries at most one entry: the CUMULATIVE
+    filled quantity at the cumulative average price (that is what Alpaca reports);
+    callers reconciling an order they already booked must diff against their ledger."""
     raw_status = str(payload.get("status") or "")
     status = map_order_status(raw_status)
     fills: list[FillResult] = []
@@ -115,7 +136,7 @@ def parse_order(payload: dict[str, Any]) -> OrderResult:
                 quantity=filled_qty,
                 price=avg_price,
                 fee=Decimal("0"),  # Alpaca paper: commission-free US equities
-                filled_at=_parse_ts(payload.get("filled_at")),
+                filled_at=_parse_ts(payload.get("filled_at") or payload.get("updated_at")),
             )
         )
     reason = None if status == "filled" else f"alpaca status {raw_status or 'unknown'}"
@@ -130,6 +151,9 @@ def parse_order(payload: dict[str, Any]) -> OrderResult:
 class AlpacaPaperBroker(BrokerAdapter):
     name = "alpaca_paper"
     mode = "paper"
+    # Alpaca queues market orders placed outside the session for the next open, so
+    # the engine may submit deferred orders even while the calendar says closed.
+    accepts_when_closed = True
 
     def __init__(
         self,
@@ -147,11 +171,26 @@ class AlpacaPaperBroker(BrokerAdapter):
             )
         if parsed.scheme != "https":
             raise ValueError("Alpaca base_url must use https: API keys travel in headers")
-        self.base_url = f"https://{PAPER_HOST}"  # canonical; any pasted /v2 path is dropped
         self._key = (api_key or "").strip()
         self._secret = (secret or "").strip()
-        self._client = client if client is not None else httpx.Client(timeout=DEFAULT_TIMEOUT)
+        self._client = (
+            client
+            if client is not None
+            else httpx.Client(timeout=DEFAULT_TIMEOUT, follow_redirects=False)
+        )
+        # Belt and braces: an injected client built with follow_redirects=True must not
+        # be able to carry the keys to whatever host a 3xx names. Every request below
+        # also passes follow_redirects=False explicitly.
+        try:
+            self._client.follow_redirects = False
+        except Exception:  # pragma: no cover - exotic client doubles
+            pass
         self._budget = budget or RateBudget("alpaca_paper", per_minute=200)
+
+    @property
+    def base_url(self) -> str:
+        """Canonical paper root; any pasted /v2 path is dropped. Read-only by design."""
+        return f"https://{PAPER_HOST}"
 
     def __repr__(self) -> str:  # never expose credentials
         return f"AlpacaPaperBroker(host={PAPER_HOST!r}, configured={self.is_configured()})"
@@ -166,25 +205,54 @@ class AlpacaPaperBroker(BrokerAdapter):
             "Accept": "application/json",
         }
 
+    @staticmethod
+    def _assert_paper_response(resp: httpx.Response) -> None:
+        """The gate, re-checked on the way back: the answer must come from the paper
+        host and must not be a redirect (never followed; the target may be live)."""
+        host = resp.url.host
+        if host != PAPER_HOST:
+            raise LiveTradingLockedError(
+                f"response came from host {host!r}, not {PAPER_HOST}; refusing (ADR-0005)"
+            )
+        if resp.is_redirect or 300 <= resp.status_code < 400:
+            target = urlparse(resp.headers.get("location", "")).hostname
+            if target != PAPER_HOST:
+                raise LiveTradingLockedError(
+                    f"Alpaca paper API answered HTTP {resp.status_code} redirect to host "
+                    f"{target!r}; redirects are never followed (ADR-0005)"
+                )
+            raise AlpacaError(
+                f"HTTP {resp.status_code} redirect within {PAPER_HOST}; not followed",
+                resp.status_code,
+            )
+
     def _request(
         self,
         method: str,
         path: str,
         *,
         json: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
     ) -> tuple[int, Any]:
         """One budgeted call. Raises AlpacaAuthError when unconfigured or on 401,
-        AlpacaError on network failure or 5xx; returns (status, payload) otherwise so
-        callers decide what a 4xx means for their endpoint."""
+        AlpacaError on network failure or 5xx, LiveTradingLockedError when the answer
+        did not come straight from the paper host; returns (status, payload) otherwise
+        so callers decide what a 4xx means for their endpoint."""
         if not self.is_configured():
             raise AlpacaAuthError("API key/secret not set (SOVA_ALPACA_API_KEY/_SECRET)")
         self._budget.consume()
         try:
             resp = self._client.request(
-                method, f"{self.base_url}{path}", json=json, headers=self._headers()
+                method,
+                f"{self.base_url}{path}",
+                json=json,
+                params=params,
+                headers=self._headers(),
+                follow_redirects=False,
             )
         except httpx.HTTPError as exc:
             raise AlpacaError(f"network error: {type(exc).__name__}: {exc}") from exc
+        self._assert_paper_response(resp)
         try:
             payload = resp.json()
         except ValueError:
@@ -219,6 +287,37 @@ class AlpacaPaperBroker(BrokerAdapter):
         if not isinstance(payload, dict):
             raise AlpacaError("unexpected order response shape", code)
         return parse_order(payload)
+
+    def get_order(self, broker_order_id: str) -> OrderResult:
+        """Current state of an accepted order (GET /v2/orders/{id}); `fills` holds the
+        cumulative filled quantity/average price. Raises AlpacaError when the id is
+        unknown to Alpaca (never a silent 'rejected')."""
+        code, payload = self._request("GET", f"/v2/orders/{quote(str(broker_order_id), safe='')}")
+        if code == 404:
+            raise AlpacaError(f"order {broker_order_id} not found at Alpaca", 404)
+        if code >= 400:
+            raise AlpacaError(f"order {broker_order_id}: HTTP {code}: {_message(payload)}", code)
+        if not isinstance(payload, dict):
+            raise AlpacaError("unexpected order response shape", code)
+        return parse_order(payload)
+
+    def list_open_orders(self) -> list[tuple[str, OrderResult]]:
+        """(symbol, OrderResult) for every working order on the paper account."""
+        code, payload = self._request(
+            "GET", "/v2/orders", params={"status": "open", "limit": 500, "nested": "false"}
+        )
+        if code >= 400:
+            raise AlpacaError(f"orders: HTTP {code}: {_message(payload)}", code)
+        out: list[tuple[str, OrderResult]] = []
+        for row in payload or []:
+            if isinstance(row, dict):
+                out.append((from_alpaca_symbol(str(row.get("symbol", ""))), parse_order(row)))
+        return out
+
+    @staticmethod
+    def estimate_fee(asset_class: str, quantity: Decimal, price: Decimal) -> Decimal:
+        """Commission-free US equities/ETFs on paper; used by the engine's sizing buffer."""
+        return Decimal("0")
 
     @staticmethod
     def _validate(request: OrderRequest) -> str | None:

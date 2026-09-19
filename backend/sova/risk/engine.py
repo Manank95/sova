@@ -10,11 +10,19 @@ strategy-scoped checks (`strategy_bucket`, `strategy_loss_limit`,
 `strategy_status`), which report "not applicable" for owner/manual proposals
 that carry no `strategy_id` (NULL strategy = owner position, see Position).
 
-Money is measured off Sova's own ledger only - `initial_capital`, lots,
-positions and the latest bars - never off a broker account (Alpaca paper reports
-4x margin buying power, which must never size anything). `ProposedTrade.notional`
-is in the instrument's quote currency; the engine converts to the portfolio's
-base currency with the latest FX bar and fails closed when there is none.
+Money is measured off Sova's own ledger only (`sova.execution.portfolio`: fills,
+lots, positions and the latest bars) - never off a broker account (Alpaca paper
+reports 4x margin buying power, which must never size anything).
+`ProposedTrade.notional` is in the instrument's quote currency unless
+`notional_currency` says otherwise; the engine converts to the portfolio's base
+currency with the latest FX bar as of `now` and fails closed when there is none.
+
+`evaluate()` is PURE: it reads and returns verdicts, nothing else. Verdicts that
+call for a state change (pausing a strategy that breached its loss limit, latching
+the daily-loss breaker for the rest of the session) carry a `side_effect` and are
+applied only when the execution engine calls `apply_side_effects()` (or
+`approves(..., enforce=True)`) after a real proposal - dry runs and what-ifs never
+mutate anything.
 
 Thresholds live in `risk_limits` (portfolio-specific wins over global, newest
 wins ties) as `{"pct": X}` / `{"hours": X}` JSON; defaults are in `DEFAULTS`.
@@ -24,7 +32,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -33,19 +41,19 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from sova.execution import portfolio as pf
+from sova.execution.fx import FxCache, FxRateMissing
 from sova.knowledge import calendar as mcal
-from sova.models import Bar, Entity, Instrument, Lot, Portfolio, RiskLimit, Strategy
+from sova.models import AuditLog, Bar, Entity, Instrument, Lot, Portfolio, RiskLimit, Strategy
 from sova.providers.base import LiveTradingLockedError
 from sova.risk.allocation import (
     DEPLOYABLE_STATUSES,
     Allocator,
-    FxCache,
     Valuation,
     latest_bar,
     mark_positions,
     portfolio_cash,
     recent_bars,
-    strategy_pnl,
 )
 from sova.services import audit
 
@@ -82,6 +90,7 @@ CHECKS = (
     "stale_data",
 )
 ACTOR_ID = "risk.engine"
+BREAKER_ACTION = "risk.daily_loss_breaker.tripped"  # audit row = per-portfolio latch
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 _MARKET_TZ = {
@@ -97,6 +106,9 @@ class RiskCheckResult:
     check: str
     passed: bool
     detail: str
+    # A state change this verdict calls for (see RiskEngine.apply_side_effects); never
+    # applied by evaluate() itself. Excluded from equality so tests compare verdicts.
+    side_effect: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
     def as_json(self) -> dict[str, Any]:
         return {"check": self.check, "passed": self.passed, "detail": self.detail}
@@ -105,8 +117,10 @@ class RiskCheckResult:
 @dataclass
 class ProposedTrade:
     """`notional` is in the instrument's quote currency (quantity × price when both are
-    given); the engine converts to the portfolio base currency for every capital-relative
-    check. Fields after `mode` are optional so Phase-0 callers keep working."""
+    given) unless `notional_currency` names another currency (e.g. the portfolio base
+    when the caller sized in base money via `portfolio.sizing_price_base`); the engine
+    converts to the portfolio base currency for every capital-relative check. Fields
+    after `mode` are optional so Phase-0 callers keep working."""
 
     portfolio_id: Any
     symbol: str
@@ -117,6 +131,7 @@ class ProposedTrade:
     instrument_id: Any | None = None
     quantity: Decimal | None = None
     price: Decimal | None = None
+    notional_currency: str | None = None
 
 
 @dataclass
@@ -241,10 +256,98 @@ class RiskEngine:
         return results
 
     def approves(
-        self, proposal: ProposedTrade, now: datetime | None = None
+        self, proposal: ProposedTrade, now: datetime | None = None, enforce: bool = False
     ) -> tuple[bool, list[RiskCheckResult]]:
+        """Verdict + results. `enforce=True` also applies the side effects the verdict
+        calls for (pause a breached strategy, latch the daily breaker) - the execution
+        engine sets it for real proposals; what-ifs and dry runs leave it False."""
         results = self.evaluate(proposal, now)
+        if enforce:
+            self.apply_side_effects(results, proposal, now)
         return all(r.passed for r in results), results
+
+    def apply_side_effects(
+        self,
+        results: list[RiskCheckResult],
+        proposal: ProposedTrade | None = None,
+        now: datetime | None = None,
+    ) -> list[str]:
+        """Apply the state changes that failed checks call for. Idempotent: a strategy
+        already paused or a breaker already latched today is left alone. Each change
+        writes an audit row (actor_kind 'risk_engine'). Returns the actions taken."""
+        now = now or self._now_fn()
+        actions: list[str] = []
+        for r in results:
+            eff = r.side_effect  # checks attach one only when the state change is due
+            if not eff:
+                continue
+            kind = eff.get("kind")
+            if kind == "pause_strategy":
+                strategy = self._session.get(Strategy, eff["strategy_id"])
+                if strategy is None or strategy.status == "paused":
+                    continue
+                before = strategy.status
+                strategy.status = "paused"
+                self._session.flush()
+                audit.record(
+                    self._session,
+                    actor_kind="risk_engine",
+                    actor_id=ACTOR_ID,
+                    action="strategy.paused",
+                    object_type="strategy",
+                    object_id=str(strategy.id),
+                    before={"status": before},
+                    after={
+                        "status": "paused",
+                        "loss_pct": eff.get("loss_pct"),
+                        "loss_limit_pct": eff.get("loss_limit_pct"),
+                    },
+                    context={
+                        "portfolio_id": eff.get("portfolio_id"),
+                        "proposal_symbol": proposal.symbol if proposal else None,
+                    },
+                )
+                actions.append(f"strategy.paused:{strategy.key}")
+            elif kind == "latch_daily_loss_breaker":
+                if self.breaker_latch(eff["portfolio_id"], now) is not None:
+                    continue
+                audit.record(
+                    self._session,
+                    actor_kind="risk_engine",
+                    actor_id=ACTOR_ID,
+                    action=BREAKER_ACTION,
+                    object_type="portfolio",
+                    object_id=str(eff["portfolio_id"]),
+                    after={
+                        "pnl": eff.get("pnl"),
+                        "loss_pct": eff.get("loss_pct"),
+                        "limit_pct": eff.get("limit_pct"),
+                    },
+                    context={
+                        "session_date": eff["session_date"],
+                        "proposal_symbol": proposal.symbol if proposal else None,
+                    },
+                )
+                self._session.flush()
+                actions.append(f"daily_loss_breaker.latched:{eff['session_date']}")
+        return actions
+
+    def breaker_latch(self, portfolio_id: Any, now: datetime) -> AuditLog | None:
+        """The audit row that latched the daily-loss breaker for `now`'s UTC session
+        date, if any. The latch lives in the DB (not in memory) so every process and
+        every evaluation sees the same tripped state until the next session."""
+        day = now.astimezone(UTC).date().isoformat()
+        return self._session.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.action == BREAKER_ACTION,
+                AuditLog.object_type == "portfolio",
+                AuditLog.object_id == str(portfolio_id),
+                AuditLog.context["session_date"].astext == day,
+            )
+            .order_by(AuditLog.ts.desc(), AuditLog.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
 
     @staticmethod
     def explain(results: list[RiskCheckResult]) -> str:
@@ -317,14 +420,21 @@ class RiskEngine:
             else None
         )
         capital = Decimal(portfolio.initial_capital) if portfolio is not None else ZERO
-        fx = FxCache(self._session, portfolio.base_currency) if portfolio is not None else None
+        fx = FxCache(self._session, portfolio.base_currency, now) if portfolio is not None else None
         rate, rate_note = (None, "portfolio not found")
-        if fx is not None and instrument is not None:
-            rate, rate_note = fx.rate(instrument.currency)
+        if fx is not None and (instrument is not None or proposal.notional_currency):
+            # the caller may have sized in another currency (e.g. the base, via
+            # portfolio.sizing_price_base); default is the instrument's quote currency
+            ccy = proposal.notional_currency or instrument.currency
+            rate, rate_note = fx.rate(ccy)
+            if proposal.notional_currency and instrument is not None:
+                rate_note = f"notional in {ccy}; {rate_note}"
         elif fx is not None:
             rate_note = "instrument not found"
         notional_base = Decimal(proposal.notional) * rate if rate is not None else None
-        valuations = mark_positions(self._session, portfolio, fx) if portfolio is not None else []
+        valuations = (
+            mark_positions(self._session, portfolio, fx, now) if portfolio is not None else []
+        )
 
         position_qty = ZERO
         delta_base = notional_base
@@ -413,7 +523,7 @@ class RiskEngine:
             pass
         if ctx.notional_base is None:
             return RiskCheckResult(check, False, f"cannot value proposal: {ctx.rate_note}")
-        cash, note = portfolio_cash(self._session, ctx.portfolio, ctx.fx)
+        cash, note = portfolio_cash(self._session, ctx.portfolio, ctx.fx, ctx.now)
         if cash is None:
             return RiskCheckResult(check, False, f"cash unknown: {note}")
         after = cash - ctx.notional_base
@@ -611,7 +721,7 @@ class RiskEngine:
             return RiskCheckResult(
                 check, False, f"instrument not found for symbol {ctx.proposal.symbol!r}"
             )
-        bars = recent_bars(self._session, ctx.instrument.id, LIQUIDITY_ADV_WINDOW)
+        bars = recent_bars(self._session, ctx.instrument.id, LIQUIDITY_ADV_WINDOW, now=ctx.now)
         volumes = [b.volume for b in bars if b.volume is not None and b.volume > 0]
         if not volumes:
             return RiskCheckResult(
@@ -637,60 +747,58 @@ class RiskEngine:
         )
 
     def _check_daily_loss_breaker(self, ctx: _Context) -> RiskCheckResult:
+        """Portfolio circuit breaker (§9). Today's P&L is the ledger's mark-to-market
+        move since the previous session close (`portfolio.daily_pnl`: fills + positions
+        + bars, so a lot partially or fully closed today counts only today's move, never
+        its cumulative gain). Once the loss exceeds the limit the breaker LATCHES for the
+        rest of the UTC session date (audit row written by `apply_side_effects`): buys
+        stay blocked even if prices recover; sells always pass so risk can be reduced."""
         check = "daily_loss_breaker"
         if ctx.portfolio is None:
             return RiskCheckResult(check, False, "portfolio not found")
         if ctx.capital <= 0:
             return RiskCheckResult(check, False, "portfolio has no capital configured")
-        today = ctx.now.astimezone(UTC).date()
-        lots = (
-            self._session.execute(select(Lot).where(Lot.portfolio_id == ctx.portfolio.id))
-            .scalars()
-            .all()
-        )
-        realized = ZERO
-        unrealized = ZERO
-        for lot in lots:
-            inst = self._session.get(Instrument, lot.instrument_id)
-            rate, note = ctx.fx.rate(inst.currency)
-            if rate is None:
-                return RiskCheckResult(check, False, f"cannot value {inst.symbol}: {note}")
-            if lot.closed_at is not None and lot.closed_at.astimezone(UTC).date() == today:
-                realized += (lot.realized_pnl or ZERO) * rate
-            if lot.quantity_remaining <= 0:
-                continue
-            bars = recent_bars(self._session, inst.id, 2)
-            if not bars:
-                continue  # no mark newer than the fill: no information since the lot opened
-            latest = bars[0]
-            opened_day = lot.opened_at.astimezone(UTC).date()
-            bar_day = latest.ts.astimezone(UTC).date()
-            if bar_day < opened_day or bar_day < today:
-                continue  # nothing priced today
-            if opened_day == today:
-                ref = lot.cost_basis_per_unit
-            else:
-                if len(bars) < 2:
-                    return RiskCheckResult(
-                        check, False, f"no previous close for {inst.symbol} to compute today's P&L"
-                    )
-                ref = bars[1].close
-            unrealized += lot.quantity_remaining * (latest.close - ref) * rate
-        pnl = realized + unrealized
+        try:
+            day = pf.daily_pnl(self._session, ctx.portfolio, ctx.now, ctx.fx)
+        except (FxRateMissing, pf.LedgerError) as exc:
+            return RiskCheckResult(check, False, f"today's P&L unknown: {exc}")
+        pnl, realized, unrealized = day.total, day.realized, day.unrealized
         loss_pct = -pnl / ctx.capital * HUNDRED if pnl < 0 else ZERO
         limit_pct = self._limit(ctx.portfolio.id, "daily_loss_breaker_pct")
-        tripped = loss_pct > limit_pct
+        breached = loss_pct > limit_pct
+        latch = self.breaker_latch(ctx.portfolio.id, ctx.now)
+        tripped = breached or latch is not None
         detail = (
-            f"today's P&L {pnl:+.2f} (realized {realized:+.2f}, unrealized {unrealized:+.2f}) "
-            f"= {-loss_pct:.2f}% of capital; breaker at -{limit_pct}%"
+            f"today's P&L {pnl:+.2f} (realized {realized:+.2f}, unrealized {unrealized:+.2f}; "
+            f"mark-to-market vs previous close) = {-loss_pct:.2f}% of capital; "
+            f"breaker at -{limit_pct}%"
         )
+        if latch is not None:
+            detail += f" -> LATCHED since {latch.ts.astimezone(UTC).isoformat(timespec='minutes')}"
+        side_effect = None
+        if breached and latch is None:
+            side_effect = {
+                "kind": "latch_daily_loss_breaker",
+                "portfolio_id": str(ctx.portfolio.id),
+                "session_date": day.session_date.isoformat(),
+                "pnl": str(pnl),
+                "loss_pct": str(loss_pct),
+                "limit_pct": str(limit_pct),
+            }
         if tripped and ctx.proposal.side == "buy":
-            return RiskCheckResult(check, False, detail + " -> TRIPPED: no new buys this session")
+            return RiskCheckResult(
+                check, False, detail + " -> TRIPPED: no new buys this session", side_effect
+            )
         if tripped:
-            return RiskCheckResult(check, True, detail + " -> tripped, but sells may reduce risk")
+            return RiskCheckResult(
+                check, True, detail + " -> tripped, but sells may reduce risk", side_effect
+            )
         return RiskCheckResult(check, True, detail)
 
     def _check_strategy_loss_limit(self, ctx: _Context) -> RiskCheckResult:
+        """Kill rule (§5 layer 6). Pure: a breach FAILS the check and attaches a
+        `pause_strategy` side effect; the strategy is actually paused (and audited) only
+        by `apply_side_effects` after a real proposal."""
         check = "strategy_loss_limit"
         if ctx.proposal.strategy_id is None:
             return RiskCheckResult(
@@ -703,42 +811,44 @@ class RiskEngine:
         alloc = self._allocator.current_rows(ctx.portfolio, ctx.now).get(ctx.strategy.id)
         if alloc is None or alloc.loss_limit_pct is None:
             return RiskCheckResult(check, True, "no loss_limit_pct configured for strategy")
-        realized, unrealized, note = strategy_pnl(
-            self._session, ctx.portfolio, ctx.strategy.id, ctx.valuations, ctx.fx
-        )
-        if realized is None or unrealized is None:
-            return RiskCheckResult(check, False, f"strategy P&L unknown: {note}")
-        pnl = realized + unrealized
+        try:
+            p = pf.strategy_pnl(
+                self._session,
+                ctx.portfolio,
+                ctx.strategy.id,
+                ctx.now,
+                fx=ctx.fx,
+                marks=ctx.valuations,
+            )
+        except (FxRateMissing, pf.LedgerError) as exc:
+            return RiskCheckResult(check, False, f"strategy P&L unknown: {exc}")
+        pnl = p.total
         denominator = Decimal(alloc.target_pct) / HUNDRED * ctx.capital
         if denominator <= 0:
             denominator = ctx.capital
         loss_pct = -pnl / denominator * HUNDRED if pnl < 0 else ZERO
         limit = Decimal(alloc.loss_limit_pct)
         detail = (
-            f"strategy P&L {pnl:+.2f} = {-loss_pct:.2f}% of its {denominator:.2f} bucket; "
-            f"loss limit {limit}%"
+            f"strategy P&L {pnl:+.2f} (realized {p.realized:+.2f}, unrealized "
+            f"{p.unrealized:+.2f}, buy fees {p.buy_fees:.2f}) = {-loss_pct:.2f}% of its "
+            f"{denominator:.2f} bucket; loss limit {limit}%"
         )
         if loss_pct <= limit:
             return RiskCheckResult(check, True, detail)
-        if ctx.strategy.status != "paused":
-            before = ctx.strategy.status
-            ctx.strategy.status = "paused"
-            self._session.flush()
-            audit.record(
-                self._session,
-                actor_kind="risk_engine",
-                actor_id=ACTOR_ID,
-                action="strategy.paused",
-                object_type="strategy",
-                object_id=str(ctx.strategy.id),
-                before={"status": before},
-                after={"status": "paused", "loss_pct": str(loss_pct), "loss_limit_pct": str(limit)},
-                context={"portfolio_id": str(ctx.portfolio.id)},
-            )
-            detail += f" -> BREACHED: strategy {ctx.strategy.key} paused"
-        else:
-            detail += " -> breached; strategy already paused"
-        return RiskCheckResult(check, False, detail)
+        if ctx.strategy.status == "paused":
+            return RiskCheckResult(check, False, detail + " -> breached; strategy already paused")
+        return RiskCheckResult(
+            check,
+            False,
+            detail + f" -> BREACHED: strategy {ctx.strategy.key} would be paused",
+            {
+                "kind": "pause_strategy",
+                "strategy_id": str(ctx.strategy.id),
+                "portfolio_id": str(ctx.portfolio.id),
+                "loss_pct": str(loss_pct),
+                "loss_limit_pct": str(limit),
+            },
+        )
 
     def _check_strategy_status(self, ctx: _Context) -> RiskCheckResult:
         check = "strategy_status"
@@ -771,7 +881,7 @@ class RiskEngine:
                 tolerance = Decimal(str(cfg))
         if tolerance is None:
             tolerance = self._limit(ctx.portfolio.id, "stale_data_hours", field="hours")
-        bar = latest_bar(self._session, ctx.instrument.id, timeframe=None)
+        bar = latest_bar(self._session, ctx.instrument.id, timeframe=None, now=ctx.now)
         if bar is None:
             return RiskCheckResult(check, False, f"no bars at all for {ctx.instrument.symbol}")
         known_at = _known_at(ctx.market, bar)

@@ -12,10 +12,14 @@ touching the reserve, or summing above the budget is rejected and audited.
 Incubating strategies (status not in {paper, live}) keep a *virtual* target:
 they appear in the report, but contribute 0 to real deployment (§5 layer 7).
 
-Portfolio accounting lives here too because the risk engine and the allocator
-must agree on cash, equity, marks and FX. Accounting assumes long-only lots
-(inverse ETFs express bearish views in P3); every helper that cannot value
-something in the base currency returns None so callers fail closed.
+Money comes from ONE ledger, `sova.execution.portfolio` (cash from fills, marks from
+the latest bars, FX from `sova.execution.fx` as of `now`). The thin wrappers below
+(`portfolio_cash`, `portfolio_equity`, `mark_positions`, `strategy_pnl`) only adapt
+its fail-closed exceptions into `(None, reason)` tuples for the risk engine; they
+carry no formulas of their own, so the allocator, the risk engine and the execution
+engine can never disagree about cash, equity or exposure. Buckets and the budget
+both scale with *current equity*, so the sum of deployable buckets never exceeds
+`equity − reserved_capital`.
 """
 
 from __future__ import annotations
@@ -25,15 +29,37 @@ import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from sova.execution import portfolio as pf
+from sova.execution.fx import FxCache, FxRateMissing, fx_rate, usd_per_unit
 from sova.intelligence.scorer import calibration_table
-from sova.models import Allocation, Bar, Instrument, Lot, Portfolio, Position, Strategy
+from sova.models import Allocation, Bar, Instrument, Lot, Portfolio, Strategy
 from sova.services import audit
+
+__all__ = [
+    "ACTOR_ID",
+    "DEPLOYABLE_STATUSES",
+    "Allocator",
+    "Bucket",
+    "FxCache",
+    "FxRateMissing",
+    "RebalanceReport",
+    "TargetRow",
+    "Valuation",
+    "fx_rate",
+    "latest_bar",
+    "mark_positions",
+    "portfolio_cash",
+    "portfolio_equity",
+    "recent_bars",
+    "strategy_pnl",
+    "usd_per_unit",
+]
 
 log = logging.getLogger(__name__)
 
@@ -54,167 +80,77 @@ def _q(x: Decimal) -> Decimal:
     return x.quantize(PCT_Q, rounding=ROUND_HALF_UP)
 
 
+def _q_down(x: Decimal) -> Decimal:
+    """Quantize towards zero: used wherever rounding up could push a deployed sum past
+    the budget or a bucket past `equity − reserve`."""
+    return x.quantize(PCT_Q, rounding=ROUND_DOWN)
+
+
 def _clamp(x: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, x))
 
 
 # ------------------------------------------------------------------ market data
-def latest_bar(session: Session, instrument_id: Any, timeframe: str | None = "1d") -> Bar | None:
+def latest_bar(
+    session: Session,
+    instrument_id: Any,
+    timeframe: str | None = "1d",
+    now: datetime | None = None,
+) -> Bar | None:
+    """Latest bar (of `timeframe`, or any when None) stamped at or before `now`."""
     stmt = select(Bar).where(Bar.instrument_id == instrument_id)
     if timeframe:
         stmt = stmt.where(Bar.timeframe == timeframe)
+    if now is not None:
+        stmt = stmt.where(Bar.ts <= now)
     return session.execute(stmt.order_by(Bar.ts.desc()).limit(1)).scalar_one_or_none()
 
 
-def recent_bars(session: Session, instrument_id: Any, n: int, timeframe: str = "1d") -> list[Bar]:
-    """Newest first."""
-    return list(
-        session.execute(
-            select(Bar)
-            .where(Bar.instrument_id == instrument_id, Bar.timeframe == timeframe)
-            .order_by(Bar.ts.desc())
-            .limit(n)
-        )
-        .scalars()
-        .all()
-    )
-
-
-def _fx_instrument(session: Session, symbol: str) -> Instrument | None:
-    return session.execute(
-        select(Instrument)
-        .where(Instrument.symbol == symbol, Instrument.is_active.is_(True))
-        .order_by(Instrument.exchange.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-
-
-def usd_per_unit(session: Session, ccy: str) -> tuple[Decimal, str] | None:
-    """USD value of one unit of `ccy` from the latest FX bar. Accepts either quoting
-    convention (`EURUSD=X` = USD per EUR; `USDINR=X` = INR per USD). None if no bar."""
-    if ccy == "USD":
-        return Decimal("1"), "USD"
-    for symbol, invert in ((f"{ccy}USD=X", False), (f"USD{ccy}=X", True)):
-        inst = _fx_instrument(session, symbol)
-        if inst is None:
-            continue
-        bar = latest_bar(session, inst.id)
-        if bar is None or bar.close <= 0:
-            continue
-        rate = (Decimal("1") / bar.close) if invert else bar.close
-        return rate, f"{symbol}@{bar.ts.date().isoformat()}"
-    return None
-
-
-def fx_rate(session: Session, ccy: str, base: str) -> tuple[Decimal | None, str]:
-    """Multiplier turning an amount in `ccy` into `base`. (None, reason) when a required
-    FX bar is missing - callers must fail closed, never assume parity."""
-    if ccy == base:
-        return Decimal("1"), "same currency"
-    num = usd_per_unit(session, ccy)
-    if num is None:
-        return None, f"no FX bar for {ccy} (need {ccy}USD=X or USD{ccy}=X)"
-    den = usd_per_unit(session, base)
-    if den is None:
-        return None, f"no FX bar for base currency {base} (need {base}USD=X or USD{base}=X)"
-    note = num[1] if base == "USD" else f"{num[1]} via {den[1]}"
-    return num[0] / den[0], note
-
-
-class FxCache:
-    """Per-evaluation memo so one proposal does not re-query the same FX pair."""
-
-    def __init__(self, session: Session, base: str):
-        self._session, self._base = session, base
-        self._memo: dict[str, tuple[Decimal | None, str]] = {}
-
-    def rate(self, ccy: str) -> tuple[Decimal | None, str]:
-        if ccy not in self._memo:
-            self._memo[ccy] = fx_rate(self._session, ccy, self._base)
-        return self._memo[ccy]
+def recent_bars(
+    session: Session,
+    instrument_id: Any,
+    n: int,
+    timeframe: str = "1d",
+    now: datetime | None = None,
+) -> list[Bar]:
+    """Newest first, stamped at or before `now`."""
+    stmt = select(Bar).where(Bar.instrument_id == instrument_id, Bar.timeframe == timeframe)
+    if now is not None:
+        stmt = stmt.where(Bar.ts <= now)
+    return list(session.execute(stmt.order_by(Bar.ts.desc()).limit(n)).scalars().all())
 
 
 # ------------------------------------------------------------------- valuation
-@dataclass
-class Valuation:
-    """One position marked to the latest daily close (or at cost when no bar exists;
-    `mark_ts` is None in that case so callers can decide how strict to be)."""
-
-    position: Position
-    instrument: Instrument
-    quantity: Decimal
-    mark: Decimal
-    mark_ts: datetime | None
-    fx: Decimal | None
-    fx_note: str
-
-    @property
-    def exposure_ccy(self) -> Decimal:
-        return abs(self.quantity) * self.mark
-
-    @property
-    def exposure_base(self) -> Decimal | None:
-        return None if self.fx is None else self.exposure_ccy * self.fx
-
-    @property
-    def value_base(self) -> Decimal | None:
-        return None if self.fx is None else self.quantity * self.mark * self.fx
-
-    @property
-    def unrealized_base(self) -> Decimal | None:
-        if self.fx is None:
-            return None
-        return self.quantity * (self.mark - self.position.avg_cost) * self.fx
+# One position marked and converted by the ledger. Kept under its historical name for
+# the risk engine: `.position`, `.instrument`, `.quantity`, `.mark`, `.mark_ts`, `.fx`,
+# `.fx_note`, `.exposure_base`, `.value_base`, `.unrealized_base` (None when `fx` is).
+Valuation = pf.PositionMark
 
 
 def mark_positions(
-    session: Session, portfolio: Portfolio, fx: FxCache | None = None
+    session: Session,
+    portfolio: Portfolio,
+    fx: FxCache | None = None,
+    now: datetime | None = None,
 ) -> list[Valuation]:
-    fx = fx or FxCache(session, portfolio.base_currency)
-    rows = (
-        session.execute(
-            select(Position).where(Position.portfolio_id == portfolio.id, Position.quantity != 0)
-        )
-        .scalars()
-        .all()
-    )
-    out: list[Valuation] = []
-    for pos in rows:
-        inst = session.get(Instrument, pos.instrument_id)
-        if inst is None:  # FK guarantees this cannot happen; be defensive anyway
-            continue
-        bar = latest_bar(session, inst.id)
-        rate, note = fx.rate(inst.currency)
-        out.append(
-            Valuation(
-                position=pos,
-                instrument=inst,
-                quantity=pos.quantity,
-                mark=bar.close if bar is not None else pos.avg_cost,
-                mark_ts=bar.ts if bar is not None else None,
-                fx=rate,
-                fx_note=note,
-            )
-        )
-    return out
+    """Every open position marked as of `now` (or the FxCache's `now`). Non-strict:
+    a position whose currency has no FX bar comes back with `fx=None` so each risk
+    check can fail closed with a per-position reason."""
+    return pf.mark_positions(session, portfolio, now=now, fx=fx, strict=False)
 
 
 def portfolio_cash(
-    session: Session, portfolio: Portfolio, fx: FxCache | None = None
+    session: Session,
+    portfolio: Portfolio,
+    fx: FxCache | None = None,
+    now: datetime | None = None,
 ) -> tuple[Decimal | None, str]:
-    """initial_capital − open lot cost + realized P&L, in base currency. None when a lot's
-    currency cannot be converted."""
-    fx = fx or FxCache(session, portfolio.base_currency)
-    lots = session.execute(select(Lot).where(Lot.portfolio_id == portfolio.id)).scalars().all()
-    cash = Decimal(portfolio.initial_capital)
-    for lot in lots:
-        inst = session.get(Instrument, lot.instrument_id)
-        rate, note = fx.rate(inst.currency if inst else portfolio.base_currency)
-        if rate is None:
-            return None, f"cannot value lot {lot.id} ({inst.symbol if inst else '?'}): {note}"
-        cash -= lot.quantity_remaining * lot.cost_basis_per_unit * rate
-        cash += (lot.realized_pnl or ZERO) * rate
-    return cash, f"{len(lots)} lots"
+    """Ledger cash in the base currency (`sova.execution.portfolio.cash`: fills incl.
+    fees, FX as of `now`); (None, why) when a flow cannot be converted."""
+    try:
+        return pf.cash(session, portfolio, now=now, fx=fx), "ledger: fills incl. fees"
+    except FxRateMissing as exc:
+        return None, str(exc)
 
 
 def portfolio_equity(
@@ -222,56 +158,34 @@ def portfolio_equity(
     portfolio: Portfolio,
     valuations: list[Valuation] | None = None,
     fx: FxCache | None = None,
+    now: datetime | None = None,
 ) -> tuple[Decimal | None, str]:
-    fx = fx or FxCache(session, portfolio.base_currency)
-    cash, note = portfolio_cash(session, portfolio, fx)
-    if cash is None:
-        return None, note
-    valuations = valuations if valuations is not None else mark_positions(session, portfolio, fx)
-    equity = cash
-    for v in valuations:
-        if v.value_base is None:
-            return None, f"cannot value {v.instrument.symbol}: {v.fx_note}"
-        equity += v.value_base
-    return equity, f"cash {cash:.2f} + {len(valuations)} positions"
+    """Ledger equity = cash + sum(qty x mark x fx) (`sova.execution.portfolio.valuation`);
+    (None, why) when any leg cannot be converted."""
+    try:
+        val = pf.valuation(session, portfolio, now=now, fx=fx, marks=valuations)
+    except (FxRateMissing, pf.LedgerError) as exc:
+        return None, str(exc)
+    return val.equity, f"cash {val.cash:.2f} + {len(val.positions)} positions"
 
 
 def strategy_pnl(
     session: Session,
     portfolio: Portfolio,
     strategy_id: Any,
-    valuations: list[Valuation],
+    valuations: list[Valuation] | None = None,
     fx: FxCache | None = None,
+    now: datetime | None = None,
 ) -> tuple[Decimal | None, Decimal | None, str]:
-    """(realized, unrealized) in base currency for one strategy; (None, None, why) if any
-    leg cannot be converted."""
-    fx = fx or FxCache(session, portfolio.base_currency)
-    realized = ZERO
-    lots = (
-        session.execute(
-            select(Lot).where(
-                Lot.portfolio_id == portfolio.id,
-                Lot.strategy_id == strategy_id,
-                Lot.realized_pnl.is_not(None),
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for lot in lots:
-        inst = session.get(Instrument, lot.instrument_id)
-        rate, note = fx.rate(inst.currency if inst else portfolio.base_currency)
-        if rate is None:
-            return None, None, f"cannot convert realized P&L of lot {lot.id}: {note}"
-        realized += (lot.realized_pnl or ZERO) * rate
-    unrealized = ZERO
-    for v in valuations:
-        if v.position.strategy_id != strategy_id:
-            continue
-        if v.unrealized_base is None:
-            return None, None, f"cannot value {v.instrument.symbol}: {v.fx_note}"
-        unrealized += v.unrealized_base
-    return realized, unrealized, f"{len(lots)} closed/partial lots"
+    """(realized net of all fees paid, unrealized vs FIFO lot cost) in the base currency
+    for one strategy (`sova.execution.portfolio.strategy_pnl`); (None, None, why) if
+    any leg cannot be converted. realized + unrealized is the strategy's exact
+    contribution to equity."""
+    try:
+        p = pf.strategy_pnl(session, portfolio, strategy_id, now=now, fx=fx, marks=valuations)
+    except (FxRateMissing, pf.LedgerError) as exc:
+        return None, None, str(exc)
+    return p.realized_net, p.unrealized, p.note
 
 
 # ------------------------------------------------------------------- allocator
@@ -319,13 +233,27 @@ class Allocator:
         self._max_tilt = Decimal(max_tilt_pts)
 
     # ------------------------------------------------------------ allocations
-    def reserve_pct(self, portfolio: Portfolio) -> Decimal:
-        """Layer 1: `reserved_capital` as a percentage of initial capital (100 when the
-        portfolio has no capital, so nothing is deployable)."""
-        capital = Decimal(portfolio.initial_capital)
-        if capital <= 0:
+    def equity(
+        self, portfolio: Portfolio, now: datetime | None = None
+    ) -> tuple[Decimal | None, str]:
+        """Current equity from the ledger (cash + marks, base currency) as of `now`."""
+        return portfolio_equity(self._session, portfolio, now=now)
+
+    def reserve_pct(
+        self,
+        portfolio: Portfolio,
+        equity: Decimal | None = None,
+        now: datetime | None = None,
+    ) -> Decimal:
+        """Layer 1: `reserved_capital` as a percentage of CURRENT equity (the same base
+        the buckets scale with, so sum(buckets) <= equity − reserve holds after losses
+        as well as gains). 100 - nothing deployable - when equity is unknown (FX
+        missing) or does not exceed the reserve."""
+        if equity is None:
+            equity, _ = self.equity(portfolio, now)
+        if equity is None or equity <= 0:
             return HUNDRED
-        return min(HUNDRED, Decimal(portfolio.reserved_capital) / capital * HUNDRED)
+        return min(HUNDRED, Decimal(portfolio.reserved_capital) / equity * HUNDRED)
 
     def _rows(self, portfolio_id: Any, now: datetime) -> list[Allocation]:
         return list(
@@ -358,10 +286,13 @@ class Allocator:
             if r.strategy_id is None and r.is_user_reserved and self._in_force(r, now)
         ]
 
-    def budget_pct(self, portfolio: Portfolio, now: datetime) -> Decimal:
-        """Deployable percentage: 100 − reserve − owner-reserved no-strategy buckets."""
+    def budget_pct(
+        self, portfolio: Portfolio, now: datetime, equity: Decimal | None = None
+    ) -> Decimal:
+        """Deployable percentage of current equity: 100 − reserve − owner-reserved
+        no-strategy buckets (rounded down so the deployed sum never exceeds it)."""
         reserved = sum((Decimal(r.target_pct) for r in self.reserved_rows(portfolio, now)), ZERO)
-        return max(ZERO, HUNDRED - self.reserve_pct(portfolio) - reserved)
+        return max(ZERO, _q_down(HUNDRED - self.reserve_pct(portfolio, equity, now) - reserved))
 
     @staticmethod
     def _base_row(strategy_id: uuid.UUID, rows: list[Allocation]) -> Allocation | None:
@@ -512,15 +443,21 @@ class Allocator:
         return tilt, parts
 
     # ---------------------------------------------------------------- targets
-    def target_report(self, portfolio: Portfolio, now: datetime) -> list[TargetRow]:
+    def target_report(
+        self, portfolio: Portfolio, now: datetime, equity: Decimal | None = None
+    ) -> list[TargetRow]:
         rows_all = self._rows(portfolio.id, now)
         current = self.current_rows(portfolio, now)
         if not current:
             return []
-        budget = self.budget_pct(portfolio, now)
-        capital = Decimal(portfolio.initial_capital)
-        fx = FxCache(self._session, portfolio.base_currency)
-        valuations = mark_positions(self._session, portfolio, fx)
+        fx = FxCache(self._session, portfolio.base_currency, now)
+        valuations = mark_positions(self._session, portfolio, fx, now)
+        if equity is None:
+            equity, _ = portfolio_equity(self._session, portfolio, valuations, fx, now)
+        budget = self.budget_pct(portfolio, now, equity)
+        # metric denominators (drawdown %, daily returns) use the same equity base as
+        # the buckets; an unvaluable portfolio gets no metrics and no deployment
+        capital = equity if equity is not None else ZERO
         calibration = self._calibration_by_key()
 
         report: list[TargetRow] = []
@@ -584,7 +521,8 @@ class Allocator:
     @staticmethod
     def _renormalise(report: list[TargetRow], budget: Decimal) -> None:
         """Scale deployed targets down (never up) so Σ ≤ budget, respecting min_pct while
-        possible; the reserve is the harder constraint, so bounds yield if they must."""
+        possible; the reserve is the harder constraint, so bounds yield if they must.
+        Scaled values round DOWN so the sum can never creep past the budget."""
         live = [r for r in report if not r.virtual and not r.locked]
         locked_sum = sum((r.deployable_pct for r in report if not r.virtual and r.locked), ZERO)
         room = max(ZERO, budget - locked_sum)
@@ -596,29 +534,30 @@ class Allocator:
             for r in live:
                 scaled = r.deployable_pct * factor
                 floor = r.min_pct if r.min_pct is not None else ZERO
-                r.deployable_pct = _q(max(floor, scaled))
+                r.deployable_pct = _q_down(max(floor, scaled))
                 r.effective_pct = r.deployable_pct
                 r.rationale += f"; renormalised x{factor:.4f} to fit budget {budget}%"
         total = sum((r.deployable_pct for r in live), ZERO)
         if total > room and total > 0:
             factor = room / total
             for r in live:
-                r.deployable_pct = _q(r.deployable_pct * factor)
+                r.deployable_pct = _q_down(r.deployable_pct * factor)
                 r.effective_pct = r.deployable_pct
                 r.rationale += "; owner base targets exceed budget - min_pct floors relaxed"
 
-    def effective_targets(self, portfolio: Portfolio, now: datetime) -> dict[uuid.UUID, Decimal]:
-        """strategy_id -> deployable pct (0 for incubating strategies)."""
-        return {r.strategy_id: r.deployable_pct for r in self.target_report(portfolio, now)}
-
-    def equity(self, portfolio: Portfolio) -> tuple[Decimal | None, str]:
-        return portfolio_equity(self._session, portfolio)
+    def effective_targets(
+        self, portfolio: Portfolio, now: datetime, equity: Decimal | None = None
+    ) -> dict[uuid.UUID, Decimal]:
+        """strategy_id -> deployable pct of current equity (0 for incubating strategies)."""
+        return {r.strategy_id: r.deployable_pct for r in self.target_report(portfolio, now, equity)}
 
     def bucket(self, portfolio: Portfolio, strategy_id: Any, now: datetime) -> Bucket:
-        pct = self.effective_targets(portfolio, now).get(strategy_id, ZERO)
-        equity, note = self.equity(portfolio)
+        """Deployable bucket = effective pct x current equity, both from the same ledger
+        read, so sum(buckets) <= equity − reserved_capital."""
+        equity, note = self.equity(portfolio, now)
         if equity is None:
-            return Bucket(pct, ZERO, None, f"equity unknown: {note}")
+            return Bucket(ZERO, ZERO, None, f"equity unknown: {note}")
+        pct = self.effective_targets(portfolio, now, equity).get(strategy_id, ZERO)
         if pct <= 0:
             return Bucket(pct, ZERO, equity, "no deployable allocation for strategy")
         return Bucket(pct, pct / HUNDRED * equity, equity, f"{pct}% of equity {equity:.2f}")
@@ -627,21 +566,21 @@ class Allocator:
         return self.bucket(portfolio, strategy_id, now).notional
 
     def strategy_exposure(
-        self, portfolio: Portfolio, strategy_id: Any, valuations: list[Valuation] | None = None
+        self,
+        portfolio: Portfolio,
+        strategy_id: Any,
+        valuations: list[Valuation] | None = None,
+        now: datetime | None = None,
     ) -> Decimal | None:
-        """Gross exposure (Σ |qty| × mark) of one strategy in base currency; None when any
-        of its positions cannot be converted."""
-        valuations = (
-            valuations if valuations is not None else mark_positions(self._session, portfolio)
-        )
-        total = ZERO
-        for v in valuations:
-            if v.position.strategy_id != strategy_id:
-                continue
-            if v.exposure_base is None:
-                return None
-            total += v.exposure_base
-        return total
+        """Gross exposure (Σ |qty| × mark) of one strategy in base currency
+        (`sova.execution.portfolio.strategy_exposure`); None when any of its positions
+        cannot be converted."""
+        try:
+            return pf.strategy_exposure(
+                self._session, portfolio, strategy_id, now=now, marks=valuations
+            )
+        except (FxRateMissing, pf.LedgerError):
+            return None
 
     # -------------------------------------------------------------- rebalance
     def propose_rebalance(

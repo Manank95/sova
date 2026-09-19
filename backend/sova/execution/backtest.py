@@ -4,7 +4,10 @@ For each session date t: mark to market at t's close, build a StrategyContext
 whose `bars()` cannot see anything closing after t, call `on_schedule`, and
 execute the resulting signals at the NEXT session's open through
 `SimulatedPaperBroker` (slippage in bps). Sizing uses t's close (the latest
-known price), never t+1's. Metrics include Sharpe against the null baselines
+known price), never t+1's: marks are strict, so a symbol with no close known at t
+(first bar is t+1) cannot be priced and its signal is recorded as rejected instead
+of being sized off a close that had not happened yet. For 24/7 markets the "next
+session open" is the next bar's own timestamp. Metrics include Sharpe against the null baselines
 (buy-and-hold benchmark, seeded random direction). Writes a `backtests` row;
 the portfolio and its chain live in a SAVEPOINT that is rolled back unless
 `persist=True`.
@@ -264,7 +267,7 @@ def run_backtest(
             executable = [s for s in pending if s.symbol in opens]
             skipped_no_bar += len(pending) - len(executable)
             if executable:
-                open_ts = mcal.next_open(market, datetime.combine(day, time(0), tzinfo=UTC))
+                open_ts = _session_open_ts(market, day, day_bars)
                 broker = SimulatedPaperBroker(
                     price_fn=lambda sym, at=None, _o=opens: _o.get(sym),
                     slippage_bps=Decimal(str(slippage_bps)),
@@ -280,6 +283,7 @@ def run_backtest(
                     now_fn=lambda _t=open_ts: _t,
                     portfolio=bt_portfolio,
                     mark_fn=lambda sym, _m=dict(marks): _m.get(sym),
+                    strict_marks=True,  # no close known at t -> no price -> rejected
                     write_snapshot=False,
                 )
                 rep = engine.process(view, executable)
@@ -424,6 +428,19 @@ def run_backtest(
         notes=notes,
         persisted=persist,
     )
+
+
+def _session_open_ts(market: str, day: date, day_bars: dict[str, Bar | None]) -> datetime:
+    """When `day`'s session opens, i.e. when yesterday's signals get filled. Exchange
+    markets: the calendar's next open after midnight UTC (US: 13:30/14:30 UTC).
+    24/7 markets (crypto, FX) are already open at the bar's timestamp (vendors stamp
+    those bars at 00:00 UTC), so the fill is stamped with the bar's own ts — asking
+    the calendar for the "next open" there would answer the following day."""
+    day_start = datetime.combine(day, time(0), tzinfo=UTC)
+    any_bar = next((b for b in day_bars.values() if b is not None), None)
+    if any_bar is not None and mcal.is_open(market, any_bar.ts):
+        return any_bar.ts
+    return mcal.next_open(market, day_start)
 
 
 def _probe_portfolio(session) -> Portfolio:
