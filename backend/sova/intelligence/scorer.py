@@ -9,9 +9,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from sova.knowledge import calendar as mcal
 from sova.models import Agent, Bar, Instrument, Prediction, Strategy
 from sova.services import audit
 
@@ -34,28 +35,39 @@ class ScoreReport:
     details: list[dict] = field(default_factory=list)
 
 
-def _close_on_or_before(
-    session: Session, instrument_id, ts: datetime, timeframe: str = "1d"
-) -> Decimal | None:
-    row = session.execute(
-        select(Bar.close)
-        .where(Bar.instrument_id == instrument_id, Bar.timeframe == timeframe, Bar.ts <= ts)
-        .order_by(Bar.ts.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-    return row
-
-
-def _range_between(session: Session, instrument_id, start: datetime, end: datetime, timeframe="1d"):
-    row = session.execute(
-        select(func.max(Bar.high), func.min(Bar.low)).where(
-            Bar.instrument_id == instrument_id,
-            Bar.timeframe == timeframe,
-            Bar.ts > start,
-            Bar.ts <= end,
+def _bars_with_close(
+    session: Session, instrument_id, market: str, start: datetime, end: datetime, timeframe="1d"
+) -> list[tuple[datetime, Bar]]:
+    """Bars whose *session close* could fall in [start, end], as (close_time, bar).
+    Daily bars are stamped at session start (B11), so fetch a few days early."""
+    rows = (
+        session.execute(
+            select(Bar)
+            .where(
+                Bar.instrument_id == instrument_id,
+                Bar.timeframe == timeframe,
+                Bar.ts >= start - timedelta(days=6),
+                Bar.ts <= end,
+            )
+            .order_by(Bar.ts)
         )
-    ).one()
-    return row[0], row[1]
+        .scalars()
+        .all()
+    )
+    return [(mcal.bar_close_time(market, b.ts), b) for b in rows]
+
+
+def _close_on_or_before(bars: list[tuple[datetime, Bar]], ts: datetime) -> Decimal | None:
+    """Last close that was KNOWN at `ts` (session close <= ts), not last bar stamped <= ts."""
+    known = [b for close, b in bars if close <= ts]
+    return known[-1].close if known else None
+
+
+def _range_between(bars: list[tuple[datetime, Bar]], start: datetime, end: datetime):
+    inside = [b for close, b in bars if start < close <= end]
+    if not inside:
+        return None, None
+    return max(b.high for b in inside), min(b.low for b in inside)
 
 
 def realized_direction(ret_pct: float, neutral_band: float) -> str:
@@ -72,28 +84,31 @@ def score_prediction(session: Session, pred: Prediction, chain=None) -> dict | N
         return None  # entity-level predictions are scored via linked instruments in P3
     start_ts = pred.horizon_start or pred.as_of or pred.registered_at
     end_ts = pred.horizon_end
-    p0 = _close_on_or_before(session, pred.instrument_id, start_ts)
-    p1 = _close_on_or_before(session, pred.instrument_id, end_ts)
+    inst = session.get(Instrument, pred.instrument_id)
+    market = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange or "")
+    bars = _bars_with_close(session, pred.instrument_id, market, start_ts, end_ts)
+    p0 = _close_on_or_before(bars, start_ts)
+    p1 = _close_on_or_before(bars, end_ts)
     if (p0 is None or p1 is None) and chain is not None:
-        inst = session.get(Instrument, pred.instrument_id)
         try:
             from sova.ingestion.marketdata.service import upsert_bars
 
-            bars = chain.get_bars(
+            fetched = chain.get_bars(
                 inst.symbol,
                 "1d",
                 start_ts - timedelta(days=7),
                 end_ts + timedelta(days=1),
                 asset_class=inst.asset_class,
             )
-            upsert_bars(session, inst, "1d", bars, chain.last_source or "?")
-            p0 = _close_on_or_before(session, pred.instrument_id, start_ts)
-            p1 = _close_on_or_before(session, pred.instrument_id, end_ts)
+            upsert_bars(session, inst, "1d", fetched, chain.last_source or "?")
+            bars = _bars_with_close(session, pred.instrument_id, market, start_ts, end_ts)
+            p0 = _close_on_or_before(bars, start_ts)
+            p1 = _close_on_or_before(bars, end_ts)
         except Exception as exc:
             log.info("could not backfill bars for %s: %s", inst.symbol, exc)
     if p0 is None or p1 is None or p0 == 0:
         return None
-    hi, lo = _range_between(session, pred.instrument_id, start_ts, end_ts)
+    hi, lo = _range_between(bars, start_ts, end_ts)
     if hi is None or lo is None:
         return None  # no bar inside the horizon: stale closes would fake a 'neutral' outcome
     ret_pct = float((p1 - p0) / p0 * 100)
@@ -121,7 +136,7 @@ def score_prediction(session: Session, pred: Prediction, chain=None) -> dict | N
         "hit": hit,
         "magnitude_in_band": in_band,
         "brier": round(brier, 5),
-        "scored_with": "1d bars",
+        "scored_with": "1d bars (session-close aware)",
     }
 
 

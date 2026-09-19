@@ -82,3 +82,26 @@ def test_calendar_coverage_is_clamped_not_crashed():
     assert all(d.year == cov.year for d in days)
     with pytest.raises(ValueError, match="not covered"):
         calendar.holidays("NSE", cov.year + 2)
+
+
+def test_call_structured_flags_shared_system_blocks_for_caching():
+    """A list `system` = stable prefix blocks (cache: True) + a final block that carries
+    the untrusted-data frame and the schema. Cache usage is aggregated on the result."""
+    from sova.providers.base import LLMResponse
+
+    class CachingLLM(ScriptedLLM):
+        def chat(self, messages, model=None, temperature=None):
+            resp = super().chat(messages, model=model, temperature=temperature)
+            return LLMResponse(
+                text=resp.text, model=resp.model, tokens_in=500, tokens_out=20,
+                cache_read_tokens=12000, cache_write_tokens=0,
+            )  # fmt: skip
+
+    llm = CachingLLM([{"score": 0.5, "label": "ok"}])
+    res = call_structured(llm, Reply, ["BASELINE SKILLS", "ROLE SKILL"], "user text")
+    sent = llm.calls[0]
+    assert sent[0] == {"role": "system", "content": "BASELINE SKILLS", "cache": True}
+    assert sent[1]["role"] == "system" and "cache" not in sent[1]
+    assert sent[1]["content"].startswith("ROLE SKILL") and "UNTRUSTED DATA" in sent[1]["content"]
+    assert sent[2] == {"role": "user", "content": "user text"}
+    assert res.cache_read_tokens == 12000 and res.usage["input"] == 500

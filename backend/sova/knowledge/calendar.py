@@ -174,3 +174,37 @@ def status_now(now: datetime | None = None) -> list[dict]:
         except Exception as exc:  # a broken calendar must not break the ribbon
             rows.append({"market": key, "label": spec.label, "open": None, "error": str(exc)})
     return rows
+
+
+def market_for(symbol: str, asset_class: str, exchange: str = "") -> str:
+    """MARKETS key an instrument trades on (used by the swarm clock and the scorer)."""
+    sym, exch = (symbol or "").upper(), (exchange or "").upper()
+    if asset_class == "crypto":
+        return "CRYPTO"
+    if asset_class == "forex" or sym.startswith("DX-Y"):
+        return "FX"
+    if asset_class == "future":
+        return "CME_ENERGY"
+    if exch in ("NSE", "BSE", "MCX"):
+        return exch
+    if sym == "^NSEI":
+        return "NSE"
+    if sym == "^BSESN":
+        return "BSE"
+    return "US"
+
+
+def bar_close_time(market: str, ts: datetime) -> datetime:
+    """When a 1d bar stamped `ts` actually became known. Vendors stamp daily bars at
+    the session START (yfinance: 04:00 UTC for US, i.e. midnight ET), so a bar with
+    ts inside the horizon may describe a close that happened after it (B11). 24/7
+    markets: end of the UTC day. Falls back to ts + 24h when the calendar cannot say."""
+    if market == "CRYPTO":
+        return ts + timedelta(hours=24)
+    try:
+        close = next_close(market, ts)
+    except Exception:
+        return ts + timedelta(hours=24)
+    if close - ts > timedelta(hours=30):  # stamp sat in a gap (holiday/weekend); be safe
+        return ts + timedelta(hours=24)
+    return close

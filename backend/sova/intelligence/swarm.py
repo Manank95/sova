@@ -63,6 +63,10 @@ log = logging.getLogger(__name__)
 
 ANALOGUE_MIN_AGE_DAYS = 30
 CUTOFF_LINE = "Current date/time: {as_of}. You have NO knowledge of anything after this moment."
+BASE_HEADER = (
+    "You are a research analyst inside Sova's swarm. The skills below are the shared "
+    "baseline every role applies; your role-specific skill and task follow."
+)
 HEADER = (
     "You are Sova's {name} (agent key `{key}`) inside a research swarm on one trigger event. "
     "Apply the skills below literally: analyst standards govern every claim and edge; "
@@ -102,9 +106,11 @@ class SwarmResult:
     candidate_predictions: int
     registered_prediction_ids: list[uuid.UUID]
     rejected: list[dict]
-    tokens_in: int
+    tokens_in: int  # total context seen (uncached + cache reads + cache writes)
     tokens_out: int
     notes: list[str]
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
 
 def _dump(obj: Any) -> str:
@@ -127,20 +133,7 @@ def market_for_instrument(inst: Instrument | None) -> str | None:
     """Calendar key (knowledge.calendar.MARKETS) an instrument trades on."""
     if inst is None:
         return None
-    if inst.asset_class == "crypto":
-        return "CRYPTO"
-    if inst.asset_class == "forex" or inst.symbol.upper().startswith("DX-Y"):
-        return "FX"
-    if inst.asset_class == "future":
-        return "CME_ENERGY"
-    exch = (inst.exchange or "").upper()
-    if exch in ("NSE", "BSE", "MCX"):
-        return exch
-    if inst.symbol.upper() in ("^NSEI",):
-        return "NSE"
-    if inst.symbol.upper() in ("^BSESN",):
-        return "BSE"
-    return "US"
+    return mcal.market_for(inst.symbol, inst.asset_class, inst.exchange or "")
 
 
 def scoreable_horizon(market: str | None, start: datetime, end: datetime) -> datetime:
@@ -309,6 +302,7 @@ class _Swarm:
     def __init__(self, session: Session, llm: LLMProvider, parent: AgentRun, result: SwarmResult):
         self.session, self.llm, self.parent, self.result = session, llm, parent, result
         self.seen_edges: set[tuple] = set()
+        self.base_skills = None
         self.ctx, self.pack, self.mode, self.max_predictions = (
             None,
             "",
@@ -320,15 +314,21 @@ class _Swarm:
     def call(self, role: Role, schema: type[BaseModel], task: str, extra: dict | None = None):
         key, name, skill_key = role
         agent = ensure_agent(self.session, key, name, "research")
-        skills = load_skills(self.session, BASELINE_SKILLS + [skill_key])
-        system = skills.as_system_prompt(HEADER.format(name=name, key=key))
+        # Two system blocks: the baseline skill pack is byte-identical for every role
+        # (and every swarm) so it is a cacheable prefix; the role block varies.
+        if self.base_skills is None:
+            self.base_skills = load_skills(self.session, BASELINE_SKILLS)
+        role_skills = load_skills(self.session, [skill_key])
+        role_block = role_skills.as_system_prompt(HEADER.format(name=name, key=key))
         if self.ctx.as_of:
-            system += "\n\n" + CUTOFF_LINE.format(as_of=self.ctx.as_of.isoformat())
+            role_block += "\n\n" + CUTOFF_LINE.format(as_of=self.ctx.as_of.isoformat())
+        system = [self.base_skills.as_system_prompt(BASE_HEADER), role_block]
+        version_ids = {**self.base_skills.version_ids, **role_skills.version_ids}
         run_input = {
             "event_id": str(self.ctx.event.id),
             "role": key,
-            "skill_versions": skills.version_ids,
-            "missing_skills": skills.missing,
+            "skill_versions": version_ids,
+            "missing_skills": self.base_skills.missing + role_skills.missing,
             **(extra or {}),
         }
         run = start_run(self.session, agent, "event", run_input, parent_run_id=self.parent.id)
@@ -338,10 +338,14 @@ class _Swarm:
             finish_run(run, error=f"{type(exc).__name__}: {exc}"[:2000])
             raise
         out = res.data.model_dump(mode="json")
-        finish_run(run, output=out, tokens_in=res.tokens_in, tokens_out=res.tokens_out)
-        self.result.tokens_in += res.tokens_in or 0
+        out["_usage"] = res.usage  # input (uncached) / output / cache_read / cache_write
+        context = res.usage["input"] + res.usage["cache_read"] + res.usage["cache_write"]
+        finish_run(run, output=out, tokens_in=context, tokens_out=res.tokens_out)
+        self.result.tokens_in += context
         self.result.tokens_out += res.tokens_out or 0
-        return res.data, skills.version_ids
+        self.result.cache_read_tokens += res.cache_read_tokens
+        self.result.cache_write_tokens += res.cache_write_tokens
+        return res.data, version_ids
 
     # ---------------------------------------------------------- resolution
     def resolve(self, ref: str) -> tuple[str, uuid.UUID] | None:

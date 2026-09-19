@@ -94,3 +94,21 @@ asks for. `sova score` will mature these from Tuesday.
 - 7 `event.triaged` messages still queued (BoJ, sanctions bill, ECB, China
   fiscal…); `make swarm-smoke` drains one at a time.
 - Parallelise Titan embedding (sequential 1,700 calls ≈ 5 min).
+
+## Addendum (same day): B11 and prompt caching
+
+- **B11 fixed.** `knowledge.calendar.bar_close_time(market, ts)` turns a daily
+  bar's session-start stamp into the moment its close became known; the scorer
+  now picks baseline/end closes and in-horizon ranges by that time. Regression
+  test: a horizon ending Monday 15:00 UTC must not score against Monday's close.
+  The synthetic retrodiction fixture moved from +6.69% to +6.22% for the same
+  reason (the 06-10 close was not known at 12:00 UTC).
+- **Prompt caching live.** System prompt split into a byte-identical baseline
+  skill block (cached) and a role block. Measured on one swarm: baseline
+  14,635 tokens written once, then `cacheReadInputTokens=14,635` on each of the
+  next four roles; uncached input per role 4.2k–10.5k (chain-of-events retried
+  once → 18.9k). Per swarm ≈ 50k uncached + 88k cached-read + 15k output ≈
+  **$0.14** (was $0.18); output tokens now dominate. Triage batches share the
+  same mechanism (constant system prompt).
+- The sanctions-bill swarm abstained (grade-D single source, no bill text),
+  and triage suggested `XOP` outside the universe — a candidate for the seed.

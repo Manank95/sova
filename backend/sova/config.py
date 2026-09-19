@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     # Must be a model enabled under Bedrock "Model access" in that account.
     bedrock_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     bedrock_embed_model_id: str = "amazon.titan-embed-text-v2:0"
+    # Prompt caching (Converse cachePoint): the ~13k-token skill pack is a stable prefix
+    # shared by every swarm role and triage batch; cache reads bill ~10% of full price.
+    bedrock_prompt_cache: bool = True
 
     ollama_host: str = "http://localhost:11434"
     ollama_chat_model: str = "qwen3:8b"

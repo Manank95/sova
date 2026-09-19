@@ -13,6 +13,7 @@ def get_llm_provider(settings: Settings) -> LLMProvider:
                 chat_model=settings.bedrock_model_id,
                 embed_model=settings.bedrock_embed_model_id,
                 embedding_dim=settings.embedding_dim,
+                prompt_cache=settings.bedrock_prompt_cache,
             )
         case "ollama":
             return OllamaLLM(

@@ -216,7 +216,9 @@ def test_run_scores_up_prediction_as_hit_and_records_run(db_session):
     assert row["status"] == "scored" and row["hit"] is True
     assert row["instrument"] == "ZZCL" and row["realized_direction"] == "up"
     assert row["event_id"] == str(fx["events"]["hormuz"])
-    assert row["return_pct"] == pytest.approx(6.69, abs=0.01)
+    # B11 session-close semantics: at 12:00 UTC the 06-10 close (70.30) is not yet known,
+    # so the baseline is 06-09 (69.95) and the end is the 06-16 close (74.30): +6.22%
+    assert row["return_pct"] == pytest.approx(6.22, abs=0.01)
 
     pred = db_session.get(Prediction, uuid.UUID(row["prediction_id"]))
     assert pred.status == "scored" and pred.mode == "retrodiction" and pred.as_of == AS_OF

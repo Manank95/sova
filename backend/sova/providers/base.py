@@ -16,13 +16,29 @@ from typing import Any
 class LLMResponse:
     text: str
     model: str
-    tokens_in: int | None = None
+    tokens_in: int | None = None  # uncached input tokens billed at full price
     tokens_out: int | None = None
+    # Prompt-cache accounting (Bedrock/Anthropic): reads bill ~10%, writes ~125%.
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def context_tokens(self) -> int:
+        """Everything the model saw: uncached + cache reads + cache writes."""
+        return (
+            (self.tokens_in or 0) + (self.cache_read_tokens or 0) + (self.cache_write_tokens or 0)
+        )
 
 
 class LLMProvider(ABC):
-    """Chat + embeddings. Implementations: Bedrock (default), Ollama, echo."""
+    """Chat + embeddings. Implementations: Bedrock (default), Ollama, echo.
+
+    `messages` are {"role", "content"} dicts. A message may carry `"cache": True`,
+    meaning "everything up to and including this block is a stable prefix worth
+    caching" — providers with prompt caching place a breakpoint there; others
+    ignore the flag. Consecutive same-role messages form one turn with several
+    content blocks (system blocks share the `system` field)."""
 
     name: str
 

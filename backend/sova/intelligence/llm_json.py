@@ -36,6 +36,17 @@ class StructuredResult:
     tokens_out: int | None
     model: str
     attempts: int
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+
+    @property
+    def usage(self) -> dict[str, int]:
+        return {
+            "input": self.tokens_in or 0,
+            "output": self.tokens_out or 0,
+            "cache_read": self.cache_read_tokens,
+            "cache_write": self.cache_write_tokens,
+        }
 
 
 class StructuredOutputError(RuntimeError):
@@ -68,26 +79,37 @@ def extract_json(text: str) -> Any:
 def call_structured[T: BaseModel](
     llm: LLMProvider,
     schema: type[T],
-    system: str,
+    system: str | list[str],
     user: str,
     *,
     model: str | None = None,
     max_attempts: int = 2,
 ) -> StructuredResult:
-    """Ask for JSON matching `schema`; retry once with the validation error appended."""
+    """Ask for JSON matching `schema`; retry once with the validation error appended.
+
+    `system` may be a list of blocks: every block but the last is a stable prefix
+    (e.g. the shared skill pack) and is flagged for prompt caching; the last block
+    gets the untrusted-data frame and the JSON schema appended."""
     schema_hint = json.dumps(schema.model_json_schema(), separators=(",", ":"))
-    sys_prompt = (
-        f"{system}\n\n{UNTRUSTED_FRAME}\n\nRespond with ONLY a JSON object matching this "
-        f"JSON Schema (no prose, no markdown fences):\n{schema_hint}"
+    blocks = [system] if isinstance(system, str) else [b for b in system if b]
+    tail = (
+        f"{blocks[-1] if blocks else ''}\n\n{UNTRUSTED_FRAME}\n\nRespond with ONLY a JSON object"
+        f" matching this JSON Schema (no prose, no markdown fences):\n{schema_hint}"
     )
-    messages = [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user}]
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": b, "cache": True} for b in blocks[:-1]
+    ]
+    messages.append({"role": "system", "content": tail})
+    messages.append({"role": "user", "content": user})
     last_err: Exception | None = None
-    tokens_in = tokens_out = 0
+    tokens_in = tokens_out = cache_read = cache_write = 0
     resp: LLMResponse | None = None
     for attempt in range(1, max_attempts + 1):
         resp = llm.chat(messages, model=model)
         tokens_in += resp.tokens_in or 0
         tokens_out += resp.tokens_out or 0
+        cache_read += resp.cache_read_tokens or 0
+        cache_write += resp.cache_write_tokens or 0
         try:
             payload = extract_json(resp.text)
             data = schema.model_validate(payload)
@@ -98,6 +120,8 @@ def call_structured[T: BaseModel](
                 tokens_out=tokens_out or None,
                 model=resp.model,
                 attempts=attempt,
+                cache_read_tokens=cache_read,
+                cache_write_tokens=cache_write,
             )
         except (StructuredOutputError, ValidationError) as exc:
             last_err = exc

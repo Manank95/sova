@@ -116,9 +116,12 @@ def triage_pending(
         if "agent.triage" in skills.missing
         else "You are Sova's triage analyst. Follow the triage skill exactly."
     )
-    system += (
-        f"\nValid event_type values: {sorted(KNOWN_TYPES)}. Valid horizon values: {list(HORIZONS)}."
-    )
+    # Same system prompt for every batch -> a cacheable prefix (call_structured flags
+    # every block but the last; the values line is tiny, the skills block is the prefix).
+    system = [
+        system,
+        f"Valid event_type values: {sorted(KNOWN_TYPES)}. Valid horizon values: {list(HORIZONS)}.",
+    ]
     run = start_run(
         session, agent, "schedule", {"events": len(events), "skills": skills.version_ids}
     )

@@ -39,6 +39,15 @@ def _error_code(exc: BaseException) -> str:
 
 _sleep = time.sleep  # patched in tests
 
+# Converse `cachePoint` blocks are accepted only by models with prompt caching
+# (Anthropic Claude, Amazon Nova). Titan/others reject them with a validation error.
+CACHE_MODEL_MARKERS = ("anthropic.", "amazon.nova")
+
+
+def supports_prompt_cache(model_id: str) -> bool:
+    mid = (model_id or "").lower()
+    return any(marker in mid for marker in CACHE_MODEL_MARKERS)
+
 
 def with_retry(fn, *, attempts: int = 4, base_delay: float = 1.0, sleep=None):
     """Call fn(); on a transient Bedrock error wait base_delay * 2**n and retry."""
@@ -67,6 +76,7 @@ class BedrockLLM(LLMProvider):
         embed_model: str = "amazon.titan-embed-text-v2:0",
         embedding_dim: int = 1024,
         client: Any = None,
+        prompt_cache: bool = True,
     ):
         if client is None:
             import boto3
@@ -82,6 +92,7 @@ class BedrockLLM(LLMProvider):
                 ),
             )
         self._client = client
+        self._prompt_cache = prompt_cache
         self._chat_model = chat_model
         self._embed_model = embed_model
         self._dim = embedding_dim
@@ -93,12 +104,21 @@ class BedrockLLM(LLMProvider):
         temperature: float | None = None,
     ) -> LLMResponse:
         model = model or self._chat_model
-        system = [{"text": m["content"]} for m in messages if m.get("role") == "system"]
-        converse_messages = [
-            {"role": m["role"], "content": [{"text": m["content"]}]}
-            for m in messages
-            if m.get("role") in ("user", "assistant")
-        ]
+        cache_ok = self._prompt_cache and supports_prompt_cache(model)
+        system: list[dict[str, Any]] = []
+        converse_messages: list[dict[str, Any]] = []
+        for m in messages:
+            role = m.get("role")
+            blocks: list[dict[str, Any]] = [{"text": m["content"]}]
+            if cache_ok and m.get("cache"):
+                blocks.append({"cachePoint": {"type": "default"}})
+            if role == "system":
+                system.extend(blocks)
+            elif role in ("user", "assistant"):
+                if converse_messages and converse_messages[-1]["role"] == role:
+                    converse_messages[-1]["content"].extend(blocks)  # same turn, more blocks
+                else:
+                    converse_messages.append({"role": role, "content": blocks})
         kwargs: dict[str, Any] = {"modelId": model, "messages": converse_messages}
         if system:
             kwargs["system"] = system
@@ -114,6 +134,8 @@ class BedrockLLM(LLMProvider):
             model=model,
             tokens_in=usage.get("inputTokens"),
             tokens_out=usage.get("outputTokens"),
+            cache_read_tokens=usage.get("cacheReadInputTokens"),
+            cache_write_tokens=usage.get("cacheWriteInputTokens"),
             raw={"stopReason": resp.get("stopReason")},
         )
 

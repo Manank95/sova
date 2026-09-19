@@ -225,7 +225,8 @@ def cmd_research(args: argparse.Namespace) -> int:
     print(
         f"swarm run={res.parent_run_id} claims+={res.claims_added} edges+={res.edges_added} "
         f"candidates={res.candidate_predictions} registered={len(res.registered_prediction_ids)} "
-        f"rejected={len(res.rejected)} tokens={res.tokens_in}/{res.tokens_out}"
+        f"rejected={len(res.rejected)} tokens={res.tokens_in}/{res.tokens_out} "
+        f"cache_read={res.cache_read_tokens} cache_write={res.cache_write_tokens}"
     )
     for pid in res.registered_prediction_ids:
         print(f"  prediction {pid}")

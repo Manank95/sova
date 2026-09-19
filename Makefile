@@ -52,5 +52,14 @@ ingest:        ## pull news from all configured sources into the graph
 triage-smoke:  ## LLM-triage 10 untriaged events with the configured provider (costs cents)
 	cd backend && uv run sova triage --limit 10
 
-swarm-smoke:   ## run ONE queued research swarm (event.triaged) on the configured LLM (~$0.15)
+swarm-smoke:   ## run ONE queued research swarm (event.triaged) on the configured LLM (~$0.14 w/ caching)
 	cd backend && uv run sova swarm --max 1
+
+embed:         ## embed pending events (Titan), collapse near-duplicates, surface history
+	cd backend && uv run sova embed --limit 2000
+
+score:         ## mature + score predictions past their horizon; print calibration
+	cd backend && uv run sova score
+
+research:      ## force a swarm on one event: make research EVENT=<uuid>
+	cd backend && uv run sova research $(EVENT)

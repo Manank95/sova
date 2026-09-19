@@ -414,7 +414,9 @@ def test_as_of_defaults_cutoff_and_states_knowledge_limit(db_session):
         "You have NO knowledge of anything after this moment."
     )
     for call in llm.calls:
-        assert line in call[0]["content"]  # system
+        # the cutoff sits in the role block (2nd system message); the baseline skill
+        # block stays byte-identical across roles so it can be prompt-cached
+        assert any(line in m["content"] for m in call if m["role"] == "system")
         assert line in [m for m in call if m["role"] == "user"][0]["content"]
     assert all(LEAK_TITLE not in p for p in _user_prompts(llm))
 

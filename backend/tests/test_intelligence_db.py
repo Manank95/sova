@@ -52,9 +52,11 @@ def _event(session, title, occurred_at=NOW, summary=None, event_type="energy.sup
     return ev
 
 
-def _instrument(session):
+def _instrument(session, asset_class="crypto", exchange="TEST"):
+    # crypto by default: 24/7 market => a bar's close is ts+24h regardless of weekday,
+    # which keeps NOW-relative scorer tests deterministic (B11 session-close semantics)
     inst = Instrument(
-        symbol=f"ZZ{uuid.uuid4().hex[:6].upper()}", exchange="TEST", asset_class="etf"
+        symbol=f"ZZ{uuid.uuid4().hex[:6].upper()}", exchange=exchange, asset_class=asset_class
     )
     session.add(inst)
     session.flush()
@@ -465,3 +467,51 @@ def test_scorer_waits_for_the_final_bar_before_calling_a_prediction_unscorable(d
     assert pred.status == "open" and rep.pending >= 1
     rep = score_matured(db_session, chain=None, now=NOW + SCORING_GRACE)
     assert pred.status == "matured" and "error" in pred.outcome and rep.unscorable >= 1
+
+
+def test_scorer_uses_session_close_not_bar_stamp_for_us_daily_bars(db_session):
+    """B11: yfinance stamps a US daily bar at 04:00 UTC (session start). A horizon that
+    ends Monday 15:00 UTC must be scored with FRIDAY's close, not Monday's bar."""
+    inst = _instrument(db_session, asset_class="etf", exchange="ARCA")
+    fri = datetime(2026, 9, 11, 4, 0, tzinfo=UTC)  # Fri session start stamp
+    mon = datetime(2026, 9, 14, 4, 0, tzinfo=UTC)  # Mon session start stamp
+    _bars(db_session, inst, [(fri - timedelta(days=1), "100"), (fri, "102"), (mon, "110")])
+    as_of = fri + timedelta(hours=17)  # Fri 21:00 UTC, after the close -> p0 = 102
+    ev = _event(db_session, "B11 event", occurred_at=as_of)
+    pred = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="up before Monday afternoon",
+            direction="up",
+            confidence=0.7,
+            horizon_start=as_of,
+            horizon_end=datetime(2026, 9, 14, 15, 0, tzinfo=UTC),  # Mon 15:00, pre-close
+            instrument_symbol=inst.symbol,
+            evidence_event_ids=[ev.id],
+            mode="retrodiction",
+            as_of=as_of,
+        ),
+    )
+    score_matured(db_session, chain=None, now=datetime(2026, 9, 20, tzinfo=UTC))
+    # Monday's close (110) was not known at 15:00 UTC Monday; only Friday's bar counts,
+    # and it is not INSIDE the horizon either -> unscorable rather than a fake +8% hit.
+    assert pred.status == "matured" and "error" in pred.outcome
+
+    # A horizon ending after Monday's close scores against 110 and is a hit.
+    pred2 = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="up by Monday close",
+            direction="up",
+            confidence=0.7,
+            horizon_start=as_of,
+            horizon_end=datetime(2026, 9, 14, 21, 0, tzinfo=UTC),
+            instrument_symbol=inst.symbol,
+            evidence_event_ids=[ev.id],
+            mode="retrodiction",
+            as_of=as_of,
+        ),
+    )
+    score_matured(db_session, chain=None, now=datetime(2026, 9, 20, tzinfo=UTC))
+    assert pred2.status == "scored" and pred2.outcome["hit"] is True
+    assert pred2.outcome["p_start"] == 102.0 and pred2.outcome["p_end"] == 110.0
