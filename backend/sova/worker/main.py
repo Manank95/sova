@@ -76,6 +76,9 @@ def main() -> None:
 
     register_ingestion_jobs(scheduler)
     register_intelligence_jobs(scheduler)
+    from sova.worker.execution_jobs import register_execution_jobs
+
+    register_execution_jobs(scheduler)
     scheduler.start()
     log.info("worker started; heartbeat every 5 minutes; ingestion jobs registered")
 

@@ -1,0 +1,564 @@
+"""Risk engine (design §9): one test per check incl. fail-closed cases, plus the
+all-pass happy path. Runs against live Postgres inside the rolled-back db_session;
+every row carries a nonce and every query is scoped to this test's portfolio."""
+
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from sova.models import (
+    Allocation,
+    AuditLog,
+    Bar,
+    Decision,
+    Entity,
+    Fill,
+    Instrument,
+    Lot,
+    Order,
+    Portfolio,
+    Position,
+    RiskLimit,
+    Strategy,
+    User,
+)
+from sova.providers.base import LiveTradingLockedError
+from sova.risk.engine import CHECKS, ProposedTrade, RiskEngine
+from tests.conftest import requires_db
+
+pytestmark = requires_db
+
+NOW = datetime.now(UTC).replace(microsecond=0)
+TODAY0 = NOW.replace(hour=0, minute=0, second=0)
+
+
+def _nonce() -> str:
+    return uuid.uuid4().hex[:8].upper()
+
+
+@dataclass
+class World:
+    nonce: str
+    user: User
+    portfolio: Portfolio
+    strategy: Strategy
+    allocation: Allocation
+    instrument: Instrument
+
+
+def _instrument(session, nonce, *, symbol=None, asset_class="crypto", currency="USD", **kw):
+    # crypto = 24/7 market: last session close is always today 00:00 UTC, so NOW-relative
+    # bars are deterministic regardless of weekday/holiday (same trick as the scorer tests)
+    inst = Instrument(
+        symbol=symbol or f"ZZ{nonce}",
+        exchange=f"T{nonce}",
+        asset_class=asset_class,
+        currency=currency,
+        **kw,
+    )
+    session.add(inst)
+    session.flush()
+    return inst
+
+
+def _bars(session, inst, *, days=25, close="100", volume="1000000", end_days_ago=0):
+    for k in range(days):
+        ts = TODAY0 - timedelta(days=end_days_ago + k)
+        c = Decimal(close)
+        session.add(
+            Bar(
+                instrument_id=inst.id,
+                ts=ts,
+                timeframe="1d",
+                open=c,
+                high=c,
+                low=c,
+                close=c,
+                volume=Decimal(volume) if volume is not None else None,
+                source="test",
+            )
+        )
+    session.flush()
+
+
+def _world(
+    session,
+    *,
+    capital="100000",
+    reserve="0",
+    status="paper",
+    target="20",
+    lo="10",
+    hi="30",
+    loss_limit=None,
+    bars=True,
+    constraints=None,
+) -> World:
+    nonce = _nonce()
+    user = User(email=f"risk-{nonce}@example.com", display_name=f"Risk {nonce}", role="owner")
+    session.add(user)
+    session.flush()
+    portfolio = Portfolio(
+        owner_id=user.id,
+        name=f"risk-{nonce}",
+        mode="paper",
+        initial_capital=Decimal(capital),
+        reserved_capital=Decimal(reserve),
+    )
+    strategy = Strategy(
+        key=f"test.risk.{nonce}",
+        name=f"Risk {nonce}",
+        family="quant",
+        markets=["crypto"],
+        status=status,
+    )
+    session.add_all([portfolio, strategy])
+    session.flush()
+    allocation = Allocation(
+        portfolio_id=portfolio.id,
+        strategy_id=strategy.id,
+        target_pct=Decimal(target),
+        min_pct=Decimal(lo) if lo is not None else None,
+        max_pct=Decimal(hi) if hi is not None else None,
+        loss_limit_pct=Decimal(loss_limit) if loss_limit is not None else None,
+        set_by_kind="user",
+        set_by_id="owner",
+        effective_from=NOW - timedelta(days=30),
+    )
+    session.add(allocation)
+    inst = _instrument(session, nonce, constraints=constraints or {})
+    if bars:
+        _bars(session, inst)
+    session.flush()
+    return World(nonce, user, portfolio, strategy, allocation, inst)
+
+
+def _hold(
+    session,
+    w: World,
+    inst: Instrument,
+    qty,
+    cost,
+    *,
+    strategy_id="default",
+    opened_at=None,
+    closed=False,
+    realized=None,
+):
+    """Create decision -> order -> fill -> lot (+ position unless closed)."""
+    sid = w.strategy.id if strategy_id == "default" else strategy_id
+    qty, cost = Decimal(qty), Decimal(cost)
+    decision = Decision(
+        portfolio_id=w.portfolio.id,
+        instrument_id=inst.id,
+        decided_by_kind="system",
+        decided_by_id="test",
+        action="buy",
+        quantity=qty,
+        notional=qty * cost,
+        reason="test fixture",
+        status="executed",
+    )
+    session.add(decision)
+    session.flush()
+    order = Order(
+        decision_id=decision.id,
+        portfolio_id=w.portfolio.id,
+        strategy_id=sid,
+        instrument_id=inst.id,
+        side="buy",
+        quantity=qty,
+        mode="paper",
+        broker="sim",
+        status="filled",
+    )
+    session.add(order)
+    session.flush()
+    fill = Fill(order_id=order.id, quantity=qty, price=cost, fee=Decimal("0"))
+    session.add(fill)
+    session.flush()
+    opened_at = opened_at or NOW - timedelta(hours=1)
+    lot = Lot(
+        portfolio_id=w.portfolio.id,
+        strategy_id=sid,
+        instrument_id=inst.id,
+        open_fill_id=fill.id,
+        quantity=qty,
+        quantity_remaining=Decimal("0") if closed else qty,
+        cost_basis_per_unit=cost,
+        opened_at=opened_at,
+        closed_at=(NOW - timedelta(minutes=30)) if closed else None,
+        realized_pnl=Decimal(realized) if realized is not None else None,
+    )
+    session.add(lot)
+    if not closed:
+        pos = session.execute(
+            select(Position).where(
+                Position.portfolio_id == w.portfolio.id,
+                Position.instrument_id == inst.id,
+                Position.strategy_id == sid,
+            )
+        ).scalar_one_or_none()
+        if pos is None:
+            session.add(
+                Position(
+                    portfolio_id=w.portfolio.id,
+                    strategy_id=sid,
+                    instrument_id=inst.id,
+                    quantity=qty,
+                    avg_cost=cost,
+                )
+            )
+        else:
+            pos.quantity += qty
+    session.flush()
+    return lot
+
+
+def _proposal(w: World, notional, side="buy", inst=None, **kw) -> ProposedTrade:
+    inst = inst or w.instrument
+    return ProposedTrade(
+        portfolio_id=w.portfolio.id,
+        symbol=inst.symbol,
+        side=side,
+        notional=Decimal(notional),
+        strategy_id=kw.pop("strategy_id", w.strategy.id),
+        instrument_id=inst.id,
+        **kw,
+    )
+
+
+def _result(results, check):
+    return next(r for r in results if r.check == check)
+
+
+# ------------------------------------------------------------------ happy path
+def test_all_checks_pass_happy_path(db_session):
+    w = _world(db_session)
+    engine = RiskEngine(db_session)
+    ok, results = engine.approves(_proposal(w, "5000", quantity=Decimal("50")), now=NOW)
+    assert [r.check for r in results] == list(CHECKS)
+    assert ok, RiskEngine.explain(results)
+    text = RiskEngine.explain(results)
+    assert text.startswith("verdict: APPROVED (13/13")
+    assert all(r.as_json()["passed"] for r in results)
+
+
+def test_paper_mode_raises_for_live(db_session):
+    w = _world(db_session)
+    with pytest.raises(LiveTradingLockedError):
+        RiskEngine(db_session).evaluate(_proposal(w, "1", mode="live"))
+    with pytest.raises(ValueError):
+        RiskEngine(db_session).evaluate(_proposal(w, "1", side="hold"))
+
+
+def test_phase0_proposal_shape_still_works(db_session):
+    """Phase-0 callers construct ProposedTrade with only the five original fields."""
+    w = _world(db_session)
+    p = ProposedTrade(
+        portfolio_id=w.portfolio.id,
+        symbol=w.instrument.symbol,
+        side="buy",
+        notional=Decimal("5000"),
+    )
+    ok, results = RiskEngine(db_session).approves(p, now=NOW)
+    assert ok, RiskEngine.explain(results)
+    assert "not applicable" in _result(results, "strategy_status").detail
+
+
+# ---------------------------------------------------------------- per check
+def test_max_position_pct_default_and_override(db_session):
+    w = _world(db_session)
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "20000"), now=NOW), "max_position_pct")
+    assert not r.passed and "20.00%" in r.detail
+    db_session.add(
+        RiskLimit(portfolio_id=w.portfolio.id, key="max_position_pct", value={"pct": 25})
+    )
+    db_session.flush()
+    r = _result(engine.evaluate(_proposal(w, "20000"), now=NOW), "max_position_pct")
+    assert r.passed and "limit 25%" in r.detail
+
+
+def test_reserved_capital(db_session):
+    w = _world(db_session, reserve="50000")
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "60000"), now=NOW), "reserved_capital")
+    assert not r.passed and "owner reserve 50000.00" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "40000"), now=NOW), "reserved_capital")
+    assert r.passed
+    # a lot already spent cash: 100k - 45k = 55k cash; buying 10k dips into the reserve
+    _hold(db_session, w, w.instrument, "450", "100")
+    r = _result(engine.evaluate(_proposal(w, "10000"), now=NOW), "reserved_capital")
+    assert not r.passed and "cash 55000.00" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "10000", side="sell"), now=NOW), "reserved_capital")
+    assert r.passed
+
+
+def test_strategy_bucket(db_session):
+    w = _world(db_session, target="20")  # bucket = 20% of 100k equity
+    engine = RiskEngine(db_session)
+    _hold(db_session, w, w.instrument, "150", "100")  # 15k exposure
+    r = _result(engine.evaluate(_proposal(w, "10000"), now=NOW), "strategy_bucket")
+    assert not r.passed and "25000.00 vs bucket 20000.00" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "4000"), now=NOW), "strategy_bucket")
+    assert r.passed
+    # closing trades always pass (they reduce exposure)
+    r = _result(engine.evaluate(_proposal(w, "10000", side="sell"), now=NOW), "strategy_bucket")
+    assert r.passed and "closing" in r.detail
+    # incubating / unallocated strategy has no bucket -> fail closed
+    other = Strategy(key=f"test.other.{w.nonce}", name="x", family="quant", status="paper")
+    db_session.add(other)
+    db_session.flush()
+    r = _result(
+        engine.evaluate(_proposal(w, "1000", strategy_id=other.id), now=NOW), "strategy_bucket"
+    )
+    assert not r.passed and "no deployable bucket" in r.detail
+
+
+def test_instrument_exposure_aggregates_across_strategies(db_session):
+    w = _world(db_session)
+    other = Strategy(key=f"test.other.{w.nonce}", name="x", family="quant", status="paper")
+    db_session.add(other)
+    db_session.flush()
+    _hold(db_session, w, w.instrument, "150", "100", strategy_id=other.id)  # 15% elsewhere
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "10000"), now=NOW), "instrument_exposure")
+    assert not r.passed and "25.00% of capital" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "4000"), now=NOW), "instrument_exposure")
+    assert r.passed
+
+
+def test_currency_exposure_converts_with_fx_bar_and_fails_closed_without(db_session):
+    w = _world(db_session)
+    engine = RiskEngine(db_session)
+    ccy = f"Z{w.nonce[:5]}"
+    fx = _instrument(
+        db_session, w.nonce + "F", symbol=f"USD{ccy}=X", asset_class="forex", currency=ccy
+    )
+    _bars(db_session, fx, close="80")  # 80 units per USD
+    foreign = _instrument(db_session, w.nonce + "I", asset_class="equity", currency=ccy)
+    _bars(db_session, foreign, close="8000")  # = 100 USD
+    _hold(db_session, w, foreign, "300", "8000")  # 2.4M ccy = 30k USD = 30%
+    r = _result(
+        engine.evaluate(_proposal(w, "1200000", inst=foreign), now=NOW), "currency_exposure"
+    )  # +15k USD -> 45% > 40%
+    assert not r.passed and "45.00% of capital" in r.detail and f"USD{ccy}=X" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "400000", inst=foreign), now=NOW), "currency_exposure")
+    assert r.passed
+    # max_position_pct compares the CONVERTED notional: 1.2M ccy = 15k USD = 15% > 10%
+    r = _result(engine.evaluate(_proposal(w, "1200000", inst=foreign), now=NOW), "max_position_pct")
+    assert not r.passed and "15.00%" in r.detail
+
+    nofx = _instrument(db_session, w.nonce + "N", asset_class="equity", currency=f"Q{w.nonce[:5]}")
+    _bars(db_session, nofx)
+    results = engine.evaluate(_proposal(w, "1000", inst=nofx), now=NOW)
+    r = _result(results, "currency_exposure")
+    assert not r.passed and "no FX bar" in r.detail
+    assert not _result(results, "max_position_pct").passed  # cannot value -> fail closed
+
+
+def test_instrument_constraints_max_holding_and_session_window(db_session):
+    w = _world(db_session, constraints={"leveraged": 3, "max_holding_days": 1})
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "instrument_constraints")
+    assert r.passed and "max_holding_days 1 ok" in r.detail
+    _hold(db_session, w, w.instrument, "10", "100", opened_at=NOW - timedelta(days=5))
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "instrument_constraints")
+    assert not r.passed and "held 5 sessions" in r.detail
+    r = _result(
+        engine.evaluate(_proposal(w, "1000", side="sell"), now=NOW), "instrument_constraints"
+    )
+    assert r.passed and "closing" in r.detail
+
+    windowed = _instrument(
+        db_session,
+        w.nonce + "W",
+        constraints={
+            "leveraged": 3,
+            "session_window": {"open": "09:35", "close": "15:45", "tz": "America/New_York"},
+        },
+    )
+    inside = datetime(2026, 9, 16, 18, 0, tzinfo=UTC)  # 14:00 ET
+    outside = datetime(2026, 9, 16, 21, 0, tzinfo=UTC)  # 17:00 ET
+    r = _result(
+        engine.evaluate(_proposal(w, "1000", inst=windowed), now=inside), "instrument_constraints"
+    )
+    assert r.passed
+    r = _result(
+        engine.evaluate(_proposal(w, "1000", inst=windowed), now=outside), "instrument_constraints"
+    )
+    assert not r.passed and "outside the allowed session window" in r.detail
+
+    plain = _instrument(db_session, w.nonce + "P")
+    r = _result(
+        engine.evaluate(_proposal(w, "1000", inst=plain), now=NOW), "instrument_constraints"
+    )
+    assert r.passed and "no structural constraints" in r.detail
+
+
+def test_liquidity_vs_adv_and_fails_closed_without_volume(db_session):
+    w = _world(db_session, bars=False)
+    _bars(db_session, w.instrument, volume="1000")
+    engine = RiskEngine(db_session)
+    r = _result(
+        engine.evaluate(_proposal(w, "1000", quantity=Decimal("100")), now=NOW), "liquidity"
+    )
+    assert not r.passed and "10.00% of 20-day ADV 1000" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "1000", quantity=Decimal("10")), now=NOW), "liquidity")
+    assert r.passed
+    # no quantity: derived from notional / latest close (100) -> 60 units = 6%
+    r = _result(engine.evaluate(_proposal(w, "6000"), now=NOW), "liquidity")
+    assert not r.passed and "6.00%" in r.detail
+    db_session.add(RiskLimit(portfolio_id=None, key="liquidity_pct_adv", value={"pct": 10}))
+    db_session.flush()
+    r = _result(engine.evaluate(_proposal(w, "6000"), now=NOW), "liquidity")
+    assert r.passed and "limit 10%" in r.detail
+
+    novol = _instrument(db_session, w.nonce + "V")
+    _bars(db_session, novol, volume=None)
+    r = _result(engine.evaluate(_proposal(w, "10", inst=novol), now=NOW), "liquidity")
+    assert not r.passed and "no volume data" in r.detail
+
+
+def test_daily_loss_breaker_blocks_buys_not_sells(db_session):
+    w = _world(db_session, bars=False)
+    _bars(db_session, w.instrument, close="90")  # marked 90 today
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "daily_loss_breaker")
+    assert r.passed and "+0.00" in r.detail
+    _hold(db_session, w, w.instrument, "400", "100")  # opened today at 100 -> -4000 = -4%
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "daily_loss_breaker")
+    assert not r.passed and "TRIPPED" in r.detail and "-4.00% of capital" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "1000", side="sell"), now=NOW), "daily_loss_breaker")
+    assert r.passed and "sells may reduce risk" in r.detail
+    # realized losses closed today count too
+    w2 = _world(db_session)
+    _hold(db_session, w2, w2.instrument, "10", "100", closed=True, realized="-3500")
+    r = _result(engine.evaluate(_proposal(w2, "1000"), now=NOW), "daily_loss_breaker")
+    assert not r.passed and "realized -3500.00" in r.detail
+    # a lot opened before today is measured against the previous close, not its cost
+    w3 = _world(db_session, bars=False)
+    for k, close in enumerate(("96", "100", "100")):  # today, yesterday, ...
+        c = Decimal(close)
+        db_session.add(
+            Bar(
+                instrument_id=w3.instrument.id,
+                ts=TODAY0 - timedelta(days=k),
+                timeframe="1d",
+                open=c,
+                high=c,
+                low=c,
+                close=c,
+                volume=Decimal(1e6),
+            )
+        )
+    _hold(db_session, w3, w3.instrument, "1000", "50", opened_at=NOW - timedelta(days=3))
+    r = _result(engine.evaluate(_proposal(w3, "1000"), now=NOW), "daily_loss_breaker")
+    assert not r.passed and "unrealized -4000.00" in r.detail
+
+
+def test_strategy_loss_limit_pauses_strategy(db_session):
+    w = _world(db_session, target="20", loss_limit="5")  # 5% of a 20k bucket = 1k
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "strategy_loss_limit")
+    assert r.passed
+    _hold(db_session, w, w.instrument, "10", "100", closed=True, realized="-2000")
+    results = engine.evaluate(_proposal(w, "1000"), now=NOW)
+    r = _result(results, "strategy_loss_limit")
+    assert not r.passed and "paused" in r.detail and "-10.00%" in r.detail
+    db_session.refresh(w.strategy)
+    assert w.strategy.status == "paused"
+    assert not _result(results, "strategy_status").passed
+    entry = db_session.execute(
+        select(AuditLog).where(
+            AuditLog.action == "strategy.paused", AuditLog.object_id == str(w.strategy.id)
+        )
+    ).scalar_one()
+    assert entry.actor_kind == "risk_engine" and entry.after["status"] == "paused"
+    # no limit configured is an owner choice, not missing data
+    w2 = _world(db_session)
+    r = _result(engine.evaluate(_proposal(w2, "1000"), now=NOW), "strategy_loss_limit")
+    assert r.passed and "no loss_limit_pct" in r.detail
+
+
+def test_strategy_status(db_session):
+    w = _world(db_session, status="backtest")
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "strategy_status")
+    assert not r.passed and "'backtest'" in r.detail
+    for status in ("paper", "live"):
+        w.strategy.status = status
+        db_session.flush()
+        assert _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "strategy_status").passed
+    r = _result(
+        engine.evaluate(_proposal(w, "1000", strategy_id=uuid.uuid4()), now=NOW), "strategy_status"
+    )
+    assert not r.passed and "not found" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "1000", strategy_id=None), now=NOW), "strategy_status")
+    assert r.passed and "not applicable" in r.detail
+
+
+def test_stale_data_session_aware_tolerance(db_session):
+    w = _world(db_session, bars=False)
+    _bars(db_session, w.instrument, end_days_ago=3)  # newest bar closed 48h before today 00:00
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "stale_data")
+    assert not r.passed and "48.0h behind" in r.detail and "tolerance 30h" in r.detail
+    w.strategy.config = {"stale_data_hours": 100}
+    db_session.flush()
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "stale_data")
+    assert r.passed and "tolerance 100h" in r.detail
+    w.strategy.config = {}
+    db_session.add(
+        RiskLimit(portfolio_id=w.portfolio.id, key="stale_data_hours", value={"hours": 72})
+    )
+    db_session.flush()
+    r = _result(engine.evaluate(_proposal(w, "1000"), now=NOW), "stale_data")
+    assert r.passed and "tolerance 72h" in r.detail
+    nobars = _instrument(db_session, w.nonce + "Q")
+    r = _result(engine.evaluate(_proposal(w, "1000", inst=nobars), now=NOW), "stale_data")
+    assert not r.passed and "no bars at all" in r.detail
+
+
+def test_fail_closed_when_portfolio_or_instrument_missing(db_session):
+    w = _world(db_session)
+    engine = RiskEngine(db_session)
+    ghost = ProposedTrade(
+        portfolio_id=uuid.uuid4(),
+        symbol=w.instrument.symbol,
+        side="buy",
+        notional=Decimal("1"),
+        instrument_id=w.instrument.id,
+        strategy_id=w.strategy.id,
+    )
+    ok, results = engine.approves(ghost, now=NOW)
+    assert not ok
+    for r in results:
+        if r.check not in ("paper_mode", "strategy_status"):
+            assert "portfolio not found" in r.detail, r
+    unknown = ProposedTrade(
+        portfolio_id=w.portfolio.id,
+        symbol=f"NOPE{w.nonce}",
+        side="buy",
+        notional=Decimal("1"),
+        strategy_id=w.strategy.id,
+    )
+    ok, results = engine.approves(unknown, now=NOW)
+    assert not ok
+    for check in (
+        "instrument_exposure",
+        "theme_exposure",
+        "currency_exposure",
+        "instrument_constraints",
+        "liquidity",
+        "stale_data",
+        "strategy_bucket",
+    ):
+        assert "instrument not found" in _result(results, check).detail, check
+    text = RiskEngine.explain(results)
+    assert text.startswith("verdict: REJECTED") and "FAIL stale_data" in text

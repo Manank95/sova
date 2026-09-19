@@ -4,6 +4,8 @@ check-sources   probe every configured data/news source and report status
 seed            load the domain seed pack (sources, instruments, entities, skills)
 ingest          pull news from all (or one) configured source(s) into the graph
 bars            fetch bars for a symbol through the fallback chain and store them
+paper           paper portfolio: init | run <strategy> | status | promote <strategy>
+backtest        deterministic 1d backtest with next-open execution and null baselines
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import argparse
 import logging
 import sys
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from sova.config import get_settings
 from sova.db import session_scope
@@ -380,6 +383,397 @@ def cmd_bars(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_broker(args: argparse.Namespace) -> int:
+    """`sova broker check|account|positions [--broker sim|alpaca_paper]`: read-only
+    probes of the paper broker; never places an order. Defaults to Alpaca paper when
+    keys are configured, else the in-process simulator."""
+    from sova.providers.base import LiveTradingLockedError
+    from sova.providers.broker import build_broker, default_broker_name
+    from sova.providers.broker.alpaca_paper import PAPER_HOST, AlpacaError
+
+    settings = get_settings()
+    name = args.broker or default_broker_name(settings)
+    try:
+        broker = build_broker(settings, name)
+    except LiveTradingLockedError as exc:
+        print(f"FAIL  {name}: {exc}")
+        return 1
+    where = PAPER_HOST if name == "alpaca_paper" else "in-process simulator"
+    print(f"broker: {name} ({where}; mode={broker.mode})")
+    try:
+        if args.action == "check":
+            chk = broker.check()
+            status = "SKIP " if not chk.configured else ("OK   " if chk.ok else "FAIL ")
+            print(f"{status} {chk.name}  {chk.detail}")
+            return 0 if chk.ok or not chk.configured else 1
+        if args.action == "account":
+            for key, value in broker.get_account().items():
+                print(f"{key:<13} {value}")
+            return 0
+        positions = broker.get_positions()
+        if not positions:
+            print("(no open positions)")
+            return 0
+        width = max(len(symbol) for symbol in positions)
+        for symbol, qty in sorted(positions.items()):
+            print(f"{symbol:<{width}}  {qty}")
+        return 0
+    except AlpacaError as exc:
+        print(f"FAIL  {name}: {exc}")
+        return 1
+
+
+def _paper_broker(session, name: str, now, allow_closed: bool):
+    """sim: strict market-hours broker priced from stored closes (allow_closed is an
+    explicit owner choice for smoke runs); others via the brokers stream's build_broker."""
+    from sova.execution.engine import sim_broker_from_bars
+
+    if name == "sim":
+        return sim_broker_from_bars(session, now, allow_closed=allow_closed)
+    from sova.providers.broker import build_broker
+
+    return build_broker(get_settings(), name)
+
+
+def _ensure_base_allocation(session, portfolio, strategy, target_pct):
+    """Owner base target (design §5 layer 3) for a strategy that has none in force.
+    Bootstrapped by `sova paper init` because the risk engine's `strategy_bucket`
+    check fails closed without one; edit later via the allocation view / CLI."""
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from sova.models import Allocation
+    from sova.services import audit
+
+    now = datetime.now(UTC)
+    rows = (
+        session.execute(
+            select(Allocation).where(
+                Allocation.portfolio_id == portfolio.id,
+                Allocation.strategy_id == strategy.id,
+                Allocation.effective_from <= now,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    current = [r for r in rows if r.effective_to is None or r.effective_to > now]
+    if current:
+        return sorted(current, key=lambda r: r.effective_from)[-1]
+    target = Decimal(str(target_pct))
+    alloc = Allocation(
+        portfolio_id=portfolio.id,
+        strategy_id=strategy.id,
+        target_pct=target,
+        min_pct=Decimal("0"),
+        max_pct=min(Decimal("100"), target * 2),
+        set_by_kind="user",
+        set_by_id="owner",
+        rationale="default base target from `sova paper init`",
+    )
+    session.add(alloc)
+    session.flush()
+    audit.record(
+        session,
+        actor_kind="user",
+        actor_id="owner",
+        action="allocation.created",
+        object_type="allocation",
+        object_id=str(alloc.id),
+        after={"strategy": strategy.key, "target_pct": str(target), "via": "paper init"},
+    )
+    return alloc
+
+
+def cmd_paper(args: argparse.Namespace) -> int:
+    """Paper portfolio lifecycle: init | run <strategy> | status | promote <strategy>."""
+    from sqlalchemy import select
+
+    from sova.execution import portfolio as pf
+    from sova.execution.engine import ExecutionEngine
+    from sova.execution.registry import available, ensure_strategy_row
+    from sova.models import Backtest, Decision, Instrument, Order, Signal, Strategy
+    from sova.risk.engine import RiskEngine
+    from sova.services import audit
+
+    now = datetime.now(UTC)
+    with session_scope() as session:
+        if args.action == "init":
+            portfolio = pf.ensure_default_portfolio(
+                session, initial_capital=args.capital, reserved_capital=args.reserve
+            )
+            print(
+                f"portfolio {portfolio.name} id={portfolio.id} capital={portfolio.initial_capital} "
+                f"reserve={portfolio.reserved_capital} mode={portfolio.mode}"
+            )
+            for key, cls in sorted(available().items()):
+                row = ensure_strategy_row(session, cls)
+                alloc = _ensure_base_allocation(session, portfolio, row, args.target_pct)
+                print(
+                    f"strategy {key:<22} status={row.status:<9} family={row.family} "
+                    f"target={alloc.target_pct}% [{alloc.min_pct}-{alloc.max_pct}] id={row.id}"
+                )
+            return 0
+
+        portfolio = pf.ensure_default_portfolio(session)
+        if args.action == "run":
+            broker = _paper_broker(session, args.broker, now, args.allow_closed)
+            engine = ExecutionEngine(
+                session,
+                broker,
+                risk_engine=RiskEngine(session),
+                portfolio=portfolio,
+                defer_when_closed=(args.broker == "sim" and not args.allow_closed),
+            )
+            pend = engine.fill_pending(args.strategy_key)
+            if pend.order_ids:
+                print(
+                    f"pending orders: submitted={len(pend.order_ids)} filled={pend.filled} "
+                    f"unfilled={pend.unfilled}"
+                )
+            rep = engine.run_schedule(args.strategy_key)
+            print(
+                f"{rep.strategy_key}: signals={rep.signals} approved={rep.approved} "
+                f"rejected={rep.rejected} filled={rep.filled} pending={rep.pending} "
+                f"unfilled={rep.unfilled} holds={rep.holds} noops={rep.noops}"
+            )
+            print(
+                f"bucket={rep.bucket} ({rep.bucket_source}) equity={rep.equity} cash={rep.cash} "
+                f"broker={broker.name}"
+            )
+            for did in rep.decision_ids:
+                d = session.get(Decision, did)
+                sym = session.get(Instrument, d.instrument_id).symbol
+                failed = [c["check"] for c in d.risk_checks if not c["passed"]]
+                print(
+                    f"  {d.status:<9} {d.action:<9} {sym:<8} qty={d.quantity} notional={d.notional}"
+                    + (f" failed={failed}" if failed else "")
+                )
+            for n in rep.notes:
+                print(f"  note: {n}")
+            return 0
+
+        if args.action == "promote":
+            row = session.execute(
+                select(Strategy).where(Strategy.key == args.strategy_key)
+            ).scalar_one_or_none()
+            if row is None:
+                print(f"unknown strategy {args.strategy_key!r}; run `sova paper init` first")
+                return 1
+            passed = session.execute(
+                select(Backtest)
+                .where(Backtest.strategy_id == row.id, Backtest.status == "succeeded")
+                .order_by(Backtest.finished_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if passed is None and args.to == "paper":
+                print(
+                    f"{row.key}: no succeeded backtests row; "
+                    f"run `sova backtest {row.key} ...` first"
+                )
+                return 1
+            before = row.status
+            row.status = args.to
+            audit.record(
+                session,
+                actor_kind="user",
+                actor_id="owner",
+                action="strategy.status_changed",
+                object_type="strategy",
+                object_id=str(row.id),
+                before={"status": before},
+                after={"status": args.to, "backtest_id": str(passed.id) if passed else None},
+                context={"via": "cli"},
+            )
+            print(f"{row.key}: {before} -> {args.to}")
+            return 0
+
+        # status
+        val = pf.valuation(session, portfolio, now)
+        print(
+            f"portfolio {portfolio.name} equity={val.equity} cash={val.cash} "
+            f"reserve={portfolio.reserved_capital} gross_exposure={val.exposure['gross']} "
+            f"({val.exposure['gross_pct_of_equity']}% of equity)"
+        )
+        if val.unpriced:
+            print(f"  unpriced (carried at cost): {', '.join(val.unpriced)}")
+        print("positions:")
+        for m in val.marks:
+            print(
+                f"  {m['strategy_key'] or 'manual':<20} {m['symbol']:<8} qty={m['quantity']} "
+                f"avg={m['avg_cost']} mark={m['mark']} notional={m['notional']} "
+                f"upl={m['unrealized_pnl']}"
+            )
+        if not val.marks:
+            print("  (none)")
+        pending = session.execute(
+            select(Order, Instrument)
+            .join(Instrument, Instrument.id == Order.instrument_id)
+            .where(Order.portfolio_id == portfolio.id, Order.status == "new")
+            .order_by(Order.placed_at)
+        ).all()
+        if pending:
+            print("pending orders (submit at next open):")
+            for o, inst in pending:
+                print(
+                    f"  {o.side:<4} {inst.symbol:<8} qty={o.quantity} "
+                    f"placed={o.placed_at:%Y-%m-%d %H:%M}"
+                )
+        rows = session.execute(
+            select(Decision, Instrument, Strategy)
+            .join(Instrument, Instrument.id == Decision.instrument_id)
+            .outerjoin(Signal, Signal.id == Decision.signal_id)
+            .outerjoin(Strategy, Strategy.id == Signal.strategy_id)
+            .where(Decision.portfolio_id == portfolio.id)
+            .order_by(Decision.created_at.desc())
+            .limit(args.last)
+        ).all()
+        print(f"last {len(rows)} decisions:")
+        for d, inst, strat in rows:
+            failed = [c["check"] for c in d.risk_checks if not c["passed"]]
+            print(
+                f"  {d.created_at:%Y-%m-%d %H:%M} {d.status:<9} {d.action:<9} {inst.symbol:<8} "
+                f"qty={d.quantity} notional={d.notional} strategy={strat.key if strat else '-'}"
+                + (f" failed={failed}" if failed else "")
+            )
+    return 0
+
+
+def cmd_backtest(args: argparse.Namespace) -> int:
+    from datetime import date
+
+    from sova.execution.backtest import run_backtest
+    from sova.ingestion.registry import build_market_data
+
+    universe = [s.strip() for s in args.universe.split(",") if s.strip()] if args.universe else None
+    chain = None if args.no_backfill else build_market_data(get_settings())
+    with session_scope() as session:
+        res = run_backtest(
+            session,
+            args.strategy_key,
+            date.fromisoformat(args.start),
+            date.fromisoformat(args.end),
+            universe=universe,
+            chain=chain,
+            persist=args.persist,
+            initial_capital=args.capital,
+            slippage_bps=args.slippage_bps,
+        )
+    m = res.metrics
+    print(
+        f"backtest {res.backtest_id} {res.strategy_key} {res.start}..{res.end} "
+        f"universe={','.join(res.universe)} sessions={m['sessions']} "
+        f"{'(portfolio persisted)' if res.persisted else '(throwaway portfolio)'}"
+    )
+    base = m.get("baselines", {})
+    bh, rnd = base.get("buy_hold", {}), base.get("random", {})
+    print(f"{'metric':<22}{'strategy':>14}{'buy&hold':>14}{'random':>14}")
+    for label, key in (
+        ("total_return_pct", "total_return_pct"),
+        ("cagr_pct", "cagr_pct"),
+        ("sharpe", "sharpe"),
+        ("volatility_pct", "volatility_pct"),
+        ("max_drawdown_pct", "max_drawdown_pct"),
+    ):
+        print(
+            f"{label:<22}{m.get(key, 0):>14.3f}{bh.get(key, float('nan')):>14.3f}"
+            f"{rnd.get(key, float('nan')):>14.3f}"
+        )
+    print(
+        f"trades={m['trades']} fees={m['fees']} hit_rate={m['hit_rate']} "
+        f"closed_lots={m['closed_lots']} "
+        f"signals={m['signals']} approved={m['approved']} rejected={m['rejected']} "
+        f"final_equity={m['final_equity']}"
+    )
+    print(
+        f"sharpe_vs_buy_hold={m.get('sharpe_vs_buy_hold')} "
+        f"sharpe_vs_random={m.get('sharpe_vs_random')} "
+        f"excess_return_vs_buy_hold_pct={m.get('excess_return_vs_buy_hold_pct')}"
+    )
+    for n in res.notes:
+        print(f"  note: {n}")
+    return 0
+
+
+def cmd_allocate(args: argparse.Namespace) -> int:
+    """`sova allocate show|review [--portfolio NAME] [--apply]`: deterministic allocator
+    (design §5/§9). `show` prints base/tilt/effective targets per strategy; `review`
+    proposes system-set allocation rows (dry run unless --apply)."""
+    from sqlalchemy import select
+
+    from sova.models import Portfolio
+    from sova.risk.allocation import Allocator
+
+    now = datetime.now(UTC)
+    with session_scope() as session:
+        stmt = select(Portfolio).where(Portfolio.is_active.is_(True))
+        if args.portfolio:
+            stmt = stmt.where(Portfolio.name == args.portfolio)
+        portfolio = session.execute(
+            stmt.order_by(Portfolio.created_at.asc()).limit(1)
+        ).scalar_one_or_none()
+        if portfolio is None:
+            print(
+                f"no active portfolio named {args.portfolio!r}"
+                if args.portfolio
+                else "no active portfolio; run `sova paper init` first"
+            )
+            return 1
+        alloc = Allocator(session)
+        equity, equity_note = alloc.equity(portfolio)
+        budget = alloc.budget_pct(portfolio, now)
+        print(
+            f"portfolio {portfolio.name} ({portfolio.base_currency}) capital="
+            f"{portfolio.initial_capital} reserve={portfolio.reserved_capital} "
+            f"({alloc.reserve_pct(portfolio):.2f}%) equity="
+            f"{f'{equity:.2f}' if equity is not None else 'unknown: ' + equity_note} "
+            f"budget={budget:.3f}%"
+        )
+        rows = alloc.target_report(portfolio, now)
+        if not rows:
+            print("no allocation rows in force; set owner base targets first")
+            return 0
+        width = max(len(r.strategy_key) for r in rows)
+        print(
+            f"{'strategy':<{width}}  {'status':<9} {'base':>7} {'bounds':>13} {'tilt':>6} "
+            f"{'effective':>9} {'deployed':>9} {'bucket':>12} {'exposure':>12}"
+        )
+        for r in rows:
+            lo = "-" if r.min_pct is None else r.min_pct
+            hi = "-" if r.max_pct is None else r.max_pct
+            bounds = f"{lo}..{hi}"
+            bucket = alloc.bucket(portfolio, r.strategy_id, now).notional
+            exposure = alloc.strategy_exposure(portfolio, r.strategy_id)
+            exp_s = f"{exposure:.2f}" if exposure is not None else "unknown"
+            print(
+                f"{r.strategy_key:<{width}}  {r.status:<9} {r.base_pct:>7} {bounds:>13} "
+                f"{r.tilt_pts:>+6} {r.effective_pct:>9} {r.deployable_pct:>9} "
+                f"{bucket:>12.2f} {exp_s:>12}"
+            )
+            print(f"{'':<{width}}  {'virtual: ' if r.virtual else ''}{r.rationale}")
+        if args.action == "show":
+            return 0
+        rep = alloc.propose_rebalance(portfolio, now, dry_run=not args.apply)
+        mode = "APPLIED" if args.apply else "dry run"
+        print(
+            f"\nreview ({mode}): {len(rep.proposals)} change(s), {len(rep.unchanged)} unchanged, "
+            f"{len(rep.rejected)} rejected"
+        )
+        keys = {r.strategy_id: r.strategy_key for r in rows}
+        for row in rep.proposals:
+            key = keys.get(row.strategy_id, row.strategy_id)
+            print(f"  {key}: -> {row.target_pct}%  {row.rationale}")
+        for rej in rep.rejected:
+            print(f"  REJECTED {keys.get(rej['strategy_id'], rej['strategy_id'])}: {rej['reason']}")
+        for note in rep.notes:
+            print(f"  note: {note}")
+        if not args.apply and rep.proposals:
+            print("re-run with --apply to write these allocation rows (set_by_kind=system)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(
@@ -478,6 +872,62 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=30)
     p.add_argument("--asset-class", default="equity")
     p.set_defaults(fn=cmd_bars)
+
+    p = sub.add_parser(
+        "broker", help="paper-broker probes (read-only): check | account | positions"
+    )
+    p.add_argument("action", choices=["check", "account", "positions"])
+    p.add_argument(
+        "--broker",
+        choices=["sim", "alpaca_paper"],
+        default=None,
+        help="default: alpaca_paper when Alpaca keys are configured, else sim",
+    )
+    p.set_defaults(fn=cmd_broker)
+
+    p = sub.add_parser("paper", help="paper portfolio: init | run <strategy> | status | promote")
+    p.add_argument("action", choices=["init", "run", "status", "promote"])
+    p.add_argument("strategy_key", nargs="?")
+    p.add_argument("--broker", default="sim", help="sim (default) | alpaca_paper")
+    p.add_argument(
+        "--allow-closed",
+        action="store_true",
+        help="sim only: fill market orders even while the market is closed (smoke runs)",
+    )
+    p.add_argument(
+        "--capital", type=Decimal, default=Decimal("100000"), help="init: initial capital"
+    )
+    p.add_argument("--reserve", type=Decimal, default=Decimal("20000"), help="init: owner reserve")
+    p.add_argument(
+        "--target-pct",
+        type=Decimal,
+        default=Decimal("10"),
+        help="init: default owner base target per strategy when none exists",
+    )
+    p.add_argument("--to", default="paper", choices=["backtest", "paper", "paused", "retired"])
+    p.add_argument("--last", type=int, default=10, help="status: decisions to show")
+    p.set_defaults(fn=cmd_paper)
+
+    p = sub.add_parser(
+        "backtest", help="deterministic 1d backtest, next-open execution, null baselines"
+    )
+    p.add_argument("strategy_key")
+    p.add_argument("--start", required=True, help="YYYY-MM-DD")
+    p.add_argument("--end", required=True, help="YYYY-MM-DD")
+    p.add_argument(
+        "--universe", default="", help="comma-separated symbols (default: strategy config)"
+    )
+    p.add_argument("--persist", action="store_true", help="keep the bt: portfolio and its chain")
+    p.add_argument("--capital", type=Decimal, default=Decimal("100000"))
+    p.add_argument("--slippage-bps", type=Decimal, default=Decimal("5"))
+    p.add_argument("--no-backfill", action="store_true", help="use stored bars only (no network)")
+    p.set_defaults(fn=cmd_backtest)
+
+    p = sub.add_parser("allocate", help="allocator targets: show, or review [--apply] a rebalance")
+    p.add_argument("action", choices=["show", "review"])
+    p.add_argument("--portfolio", default="", help="portfolio name (default: oldest active)")
+    p.add_argument("--apply", action="store_true", help="review: write system allocation rows")
+    p.set_defaults(fn=cmd_allocate)
 
     args = parser.parse_args(argv)
     return args.fn(args)

@@ -63,3 +63,28 @@ score:         ## mature + score predictions past their horizon; print calibrati
 
 research:      ## force a swarm on one event: make research EVENT=<uuid>
 	cd backend && uv run sova research $(EVENT)
+
+broker-check:  ## probe the paper broker (Alpaca paper when keys set, else sim); read-only
+	cd backend && uv run sova broker check
+
+# --- P3 execution layer (paper only) ---
+.PHONY: paper-init paper-status paper-run backtest
+
+paper-init:    ## create the default paper portfolio (100k, 20k reserve) + strategy rows
+	cd backend && uv run sova paper init
+
+paper-status:  ## equity, cash, positions, last decisions of the paper portfolio
+	cd backend && uv run sova paper status
+
+paper-run:     ## one on_schedule tick through the engine: make paper-run STRATEGY=baseline_momentum
+	cd backend && uv run sova paper run $(STRATEGY) --broker $(or $(BROKER),sim)
+
+backtest:      ## make backtest STRATEGY=baseline_momentum START=2025-01-01 END=2026-09-01 [UNIVERSE=SPY,QQQ]
+	cd backend && uv run sova backtest $(STRATEGY) --start $(START) --end $(END) $(if $(UNIVERSE),--universe $(UNIVERSE),) $(if $(PERSIST),--persist,)
+
+.PHONY: allocate-show allocate-review
+allocate-show:   ## allocator: base/tilt/effective targets, buckets and exposure per strategy
+	cd backend && uv run sova allocate show
+
+allocate-review: ## allocator: dry-run rebalance proposal (APPLY=1 writes system allocation rows)
+	cd backend && uv run sova allocate review $(if $(APPLY),--apply,)
