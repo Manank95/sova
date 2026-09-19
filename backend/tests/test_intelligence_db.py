@@ -380,6 +380,11 @@ def test_swarm_consumer_survives_python_and_db_errors(db_session):
     from sova.worker.jobs import consume_swarms
 
     agent = ensure_agent(db_session, "triage", "Triage analyst", "research")
+    # The dev DB may hold real queued swarms (lessons/0008); park them inside this
+    # rolled-back transaction so the consumer only sees the three test messages.
+    db_session.execute(
+        text("UPDATE agent_messages SET processed_at = now() WHERE processed_at IS NULL")
+    )
     ids = [str(uuid.uuid4()) for _ in range(3)]
     for eid in ids:
         publish(db_session, agent, "event.triaged", {"event_id": eid, "importance": 0.9})
@@ -412,3 +417,51 @@ def test_swarm_consumer_survives_python_and_db_errors(db_session):
         .all()
     )
     assert left == []
+
+
+def test_embed_pending_skips_failing_item_and_keeps_the_rest(db_session):
+    """One provider failure must not discard the batch: the good events get vectors,
+    the bad one is reported and stays pending (lesson from the first live Titan run)."""
+    good = _event(db_session, "Copper hits record on supply squeeze")
+    bad = _event(db_session, "POISON: this text fails to embed")
+
+    class Flaky(ScriptedLLM):
+        def embed(self, texts):
+            if any("POISON" in t for t in texts):
+                raise RuntimeError("ModelErrorException: unexpected error during processing")
+            return super().embed(texts)
+
+    errors: list[str] = []
+    n = embed_pending_events(db_session, Flaky([]), limit=50, errors=errors)
+    db_session.flush()
+    assert n >= 1
+    assert db_session.get(Event, good.id).embedding is not None
+    assert db_session.get(Event, bad.id).embedding is None
+    assert any(str(bad.id) in e for e in errors)
+
+
+def test_scorer_waits_for_the_final_bar_before_calling_a_prediction_unscorable(db_session):
+    """Live smoke 2026-09-19: a Saturday swarm with a 48h horizon matures Monday 09:00 UTC,
+    before Monday's daily bar exists. Inside SCORING_GRACE it must stay open, not die."""
+    from sova.intelligence.scorer import SCORING_GRACE
+
+    inst = _instrument(db_session)
+    ev = _event(db_session, "grace period event", occurred_at=NOW - timedelta(days=3))
+    pred = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="needs Monday's bar",
+            direction="up",
+            confidence=0.6,
+            horizon_start=NOW - timedelta(days=3),
+            horizon_end=NOW - timedelta(hours=1),
+            instrument_symbol=inst.symbol,
+            evidence_event_ids=[ev.id],
+            mode="retrodiction",
+            as_of=NOW - timedelta(days=3),
+        ),
+    )
+    rep = score_matured(db_session, chain=None, now=NOW)
+    assert pred.status == "open" and rep.pending >= 1
+    rep = score_matured(db_session, chain=None, now=NOW + SCORING_GRACE)
+    assert pred.status == "matured" and "error" in pred.outcome and rep.unscorable >= 1

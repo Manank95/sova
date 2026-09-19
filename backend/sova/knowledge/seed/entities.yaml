@@ -28,6 +28,28 @@ entities:
   - {kind: org, name: OPEC, canonical: {aliases: [OPEC+]}, tags: [energy, cartel]}
   - {kind: org, name: Federal Reserve, canonical: {aliases: [the Fed, FOMC]}, tags: [central_bank, US]}
   - {kind: org, name: Reserve Bank of India, canonical: {aliases: [RBI]}, tags: [central_bank, IN]}
+  - {kind: org, name: Bank of Japan, canonical: {aliases: [BOJ, BoJ]}, tags: [central_bank, JP]}
+  - {kind: org, name: Bank of England, canonical: {aliases: [BoE]}, tags: [central_bank, GB]}
+  - {kind: org, name: People's Bank of China, canonical: {aliases: [PBOC, PBoC]}, tags: [central_bank, CN]}
+  - {kind: org, name: US Treasury, canonical: {aliases: [Treasury Department]}, tags: [fiscal, US]}
+  - {kind: org, name: NATO, canonical: {aliases: []}, tags: [alliance, defense]}
+  - {kind: org, name: Houthis, canonical: {aliases: [Ansar Allah]}, tags: [conflict, red_sea, shipping]}
+  - {kind: org, name: IMF, canonical: {aliases: [International Monetary Fund]}, tags: [multilateral]}
+  # Currencies and market segments (kinds limited by ck_entities_kind): frequent edge
+  # endpoints in macro swarms (live smoke 2026-09-19)
+  - {kind: currency, name: US Dollar, canonical: {aliases: [USD, DXY, dollar, greenback]}, tags: [reserve_currency]}
+  - {kind: currency, name: Japanese Yen, canonical: {aliases: [JPY, yen]}, tags: [funding_currency, carry]}
+  - {kind: currency, name: Euro, canonical: {aliases: [EUR]}, tags: []}
+  - {kind: currency, name: Indian Rupee, canonical: {aliases: [INR, rupee]}, tags: [emerging]}
+  - {kind: currency, name: Chinese Yuan, canonical: {aliases: [CNY, CNH, yuan, renminbi, RMB]}, tags: [managed]}
+  - {kind: currency, name: British Pound, canonical: {aliases: [GBP, sterling, pound]}, tags: []}
+  - {kind: region, name: Emerging Markets, canonical: {aliases: [EM, emerging-market equities]}, tags: [risk]}
+  - {kind: other, name: Small Caps, canonical: {aliases: [small-cap equities, Russell 2000]}, tags: [risk, rates_sensitive]}
+  - {kind: other, name: US Treasuries, canonical: {aliases: [Treasuries, UST, long bonds, duration]}, tags: [rates]}
+  - {kind: other, name: High Yield Credit, canonical: {aliases: [junk bonds, HY credit]}, tags: [credit]}
+  - {kind: sector, name: Semiconductors, canonical: {aliases: [chips, semis]}, tags: [tech, taiwan]}
+  - {kind: sector, name: Shipping, canonical: {aliases: [Red Sea shipping, container shipping, tankers]}, tags: [logistics, chokepoints]}
+  - {kind: sector, name: Defense, canonical: {aliases: [defense contractors, aerospace & defense]}, tags: [geopolitics]}
   - {kind: org, name: European Central Bank, canonical: {aliases: [ECB]}, tags: [central_bank, EU]}
   - {kind: org, name: SEC, canonical: {aliases: [Securities and Exchange Commission]}, tags: [regulator, US]}
   - {kind: org, name: SEBI, canonical: {aliases: [Securities and Exchange Board of India]}, tags: [regulator, IN]}

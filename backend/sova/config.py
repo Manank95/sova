@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -40,6 +41,8 @@ class Settings(BaseSettings):
     fred_api_key: str = ""
     eia_api_key: str = ""
     tiingo_api_key: str = ""
+    # Tiingo News is a separate entitlement (not in the free plan); EOD bars are.
+    tiingo_news_enabled: bool = False
     marketaux_api_key: str = ""
     alphavantage_api_key: str = ""
     twelvedata_api_key: str = ""
@@ -86,6 +89,20 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:5173"]
 
 
+def _export_aws_env() -> None:
+    """pydantic-settings only reads SOVA_* keys, so AWS_PROFILE / AWS_* set in the
+    .env files never reach os.environ — and boto3's default chain silently falls
+    back to ~/.aws/credentials [default]. Export them (shell env still wins)."""
+    from dotenv import dotenv_values
+
+    for path in (REPO_ROOT / ".env", Path(".env")):
+        if path.is_file():
+            for key, value in dotenv_values(path).items():
+                if key.startswith("AWS_") and value:
+                    os.environ.setdefault(key, value)
+
+
 @lru_cache
 def get_settings() -> Settings:
+    _export_aws_env()
     return Settings()

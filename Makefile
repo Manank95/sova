@@ -51,3 +51,6 @@ ingest:        ## pull news from all configured sources into the graph
 
 triage-smoke:  ## LLM-triage 10 untriaged events with the configured provider (costs cents)
 	cd backend && uv run sova triage --limit 10
+
+swarm-smoke:   ## run ONE queued research swarm (event.triaged) on the configured LLM (~$0.15)
+	cd backend && uv run sova swarm --max 1

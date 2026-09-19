@@ -14,6 +14,21 @@ instruments:
   - {symbol: SOXS, exchange: ARCA,   asset_class: etf, currency: USD, name: Direxion Semiconductor Bear 3X,
      constraints: {leveraged: 3, direction: bear, underlying: SOXX, max_holding_days: 1}}
   - {symbol: SOXX, exchange: NASDAQ, asset_class: etf, currency: USD, name: iShares Semiconductor}
+  # Macro proxies (rates, credit, dollar, yen, regions, sectors, vol) — always in swarm
+  # scope so macro/geopolitical triggers have scoreable targets (live smoke 2026-09-19)
+  - {symbol: TLT,  exchange: NASDAQ, asset_class: etf, currency: USD, name: iShares 20+ Year Treasury Bond}
+  - {symbol: IEF,  exchange: NASDAQ, asset_class: etf, currency: USD, name: iShares 7-10 Year Treasury Bond}
+  - {symbol: HYG,  exchange: ARCA,   asset_class: etf, currency: USD, name: iShares iBoxx High Yield Corporate Bond}
+  - {symbol: UUP,  exchange: ARCA,   asset_class: etf, currency: USD, name: Invesco DB US Dollar Index Bullish}
+  - {symbol: FXY,  exchange: ARCA,   asset_class: etf, currency: USD, name: Invesco CurrencyShares Japanese Yen}
+  - {symbol: EEM,  exchange: ARCA,   asset_class: etf, currency: USD, name: iShares MSCI Emerging Markets}
+  - {symbol: FXI,  exchange: ARCA,   asset_class: etf, currency: USD, name: iShares China Large-Cap}
+  - {symbol: INDA, exchange: BATS,   asset_class: etf, currency: USD, name: iShares MSCI India}
+  - {symbol: EWJ,  exchange: ARCA,   asset_class: etf, currency: USD, name: iShares MSCI Japan}
+  - {symbol: XLF,  exchange: ARCA,   asset_class: etf, currency: USD, name: Financial Select Sector SPDR}
+  - {symbol: XLU,  exchange: ARCA,   asset_class: etf, currency: USD, name: Utilities Select Sector SPDR}
+  - {symbol: ITA,  exchange: BATS,   asset_class: etf, currency: USD, name: iShares US Aerospace & Defense}
+  - {symbol: ^VIX, exchange: CBOE,   asset_class: index, currency: USD, name: CBOE Volatility Index}
   # Energy / commodities
   - {symbol: CL=F, exchange: NYMEX, asset_class: future, currency: USD, name: WTI Crude Oil Futures}
   - {symbol: BZ=F, exchange: ICE,   asset_class: future, currency: USD, name: Brent Crude Futures}

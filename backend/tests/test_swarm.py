@@ -300,9 +300,12 @@ def test_happy_path_registers_prediction_with_runs(db_session):
     )
     assert len(stored) == 4
     assert res.edges_added == 2
-    edges = (
+    edges = (  # scope to this swarm: the dev DB holds real swarm edges too (lessons/0008)
         db_session.execute(
-            select(Edge).where(Edge.created_by_id.in_([ROLE_GEO[0], ROLE_SECTOR[0]]))
+            select(Edge).where(
+                Edge.created_by_id.in_([ROLE_GEO[0], ROLE_SECTOR[0]]),
+                Edge.evidence["swarm_run_id"].astext == str(parent.id),
+            )
         )
         .scalars()
         .all()
@@ -533,3 +536,99 @@ def test_no_candidates_skips_debate(db_session):
     assert len(llm.calls) == 3 and res.candidate_predictions == 0
     assert res.registered_prediction_ids == [] and any("no candidates" in n for n in res.notes)
     assert db_session.get(AgentRun, res.parent_run_id).status == "succeeded"
+
+
+@requires_db
+def test_macro_event_without_linked_entities_gets_proxy_scope_and_vocabulary(db_session):
+    """First live swarms abstained with 'no instruments in scope' on a Fed hike: macro
+    triggers have no entity-linked instruments. Proxies (ETF/index/future/FX/crypto) must
+    always be in scope, triage symbols honoured, unknown ones noted, vocabulary rendered."""
+    from sova.intelligence.swarm import _build_context
+
+    run_seed(db_session)
+    event = Event(
+        title="Fed approves interest rate hike, signals one more to come this year",
+        summary="FOMC raised the target range by 25bp.",
+        event_type="macro.rates",
+        occurred_at=T0,
+        importance=Decimal("0.75"),
+        tags=["macro.rates"],
+        created_by_kind="system",
+        created_by_id="test",
+        attrs={"triage": {"affected_symbols": ["SPY", "ZZNOTREAL"]}},
+    )
+    db_session.add(event)
+    db_session.flush()
+    notes: list = []
+    ctx = _build_context(db_session, event, None, None, notes)
+    symbols = {i.symbol for i in ctx.instruments}
+    assert {"SPY", "CL=F", "USDJPY=X", "^NSEI"} <= symbols  # proxies from the seed
+    assert not any(i.asset_class == "equity" for i in ctx.instruments)  # no entity links
+    assert ctx.scope_reason["SPY"] == "triage" and ctx.scope_reason["CL=F"] == "proxy"
+    assert any("ZZNOTREAL" in n for n in notes)
+    pack = ctx.render()
+    assert "Graph vocabulary" in pack and "Federal Reserve" in pack
+    assert "[proxy]" in pack and "[triage]" in pack
+
+
+@requires_db
+def test_signed_magnitudes_normalised_and_weekend_horizon_extended(db_session):
+    """Live smoke 2026-09-19: three of four Fed-hike predictions were rejected because the
+    model wrote '-1.2 to -3.0' for a down move (min > max), and the 48h horizon opened on
+    a Saturday would have ended before a single US session close."""
+    from sova.knowledge import calendar as mcal
+
+    sc = _scenario(db_session)
+    saturday = datetime(2026, 9, 19, 8, 55, tzinfo=UTC)
+    llm = script(
+        final(direction="down", magnitude_min_pct=-1.2, magnitude_max_pct=-3.0, horizon_hours=48)
+    )
+    res = run_swarm(db_session, llm, sc.event.id, as_of=saturday, mode="retrodiction")
+    assert len(res.registered_prediction_ids) == 1 and res.rejected == []
+    pred = db_session.get(Prediction, res.registered_prediction_ids[0])
+    assert (pred.magnitude_min_pct, pred.magnitude_max_pct) == (Decimal("1.2"), Decimal("3.0"))
+    first_close = mcal.next_close("US", saturday)  # Monday 2026-09-21 20:00 UTC
+    assert pred.horizon_end >= first_close and pred.horizon_end > saturday + timedelta(hours=48)
+    assert pred.attrs["horizon_extended_to"] == pred.horizon_end.isoformat()
+    # the pack tells every role what time it is and when markets reopen
+    assert "## Clock" in _user_prompts(llm)[0] and "US: closed" in _user_prompts(llm)[0]
+
+
+@requires_db
+def test_edges_resolve_seed_aliases(db_session):
+    """Analysts write 'JPY', 'DXY', 'EM'...; seed aliases must resolve instead of landing in
+    the unresolved-edge notes (first live swarms lost every FX/segment edge this way)."""
+    sc = _scenario(db_session)
+    alias_edges = [
+        {
+            "src": "event",
+            "dst": "JPY",
+            "relation": "affects",
+            "rationale": "carry unwind",
+            "provenance": "INFERRED",
+            "weight": 0.5,
+        },
+        {
+            "src": "DXY",
+            "dst": "EM",
+            "relation": "affects",
+            "rationale": "dollar strength drains EM",
+            "provenance": "INFERRED",
+            "weight": 0.5,
+        },
+    ]
+    llm = script(analysts=[analyst("geo", edges=alias_edges), analyst("sector", edges=[])])
+    res = run_swarm(db_session, llm, sc.event.id, as_of=NOW, mode="retrodiction")
+    assert not [n for n in res.notes if "unresolved edge" in n], res.notes
+    yen = db_session.execute(select(Entity).where(Entity.name == "Japanese Yen")).scalar_one()
+    dollar = db_session.execute(select(Entity).where(Entity.name == "US Dollar")).scalar_one()
+    em = db_session.execute(select(Entity).where(Entity.name == "Emerging Markets")).scalar_one()
+    edges = (
+        db_session.execute(
+            select(Edge).where(Edge.evidence["swarm_run_id"].astext == str(res.parent_run_id))
+        )
+        .scalars()
+        .all()
+    )
+    assert {e.dst_id for e in edges} >= {yen.id, em.id}
+    assert dollar.id in {e.src_id for e in edges}

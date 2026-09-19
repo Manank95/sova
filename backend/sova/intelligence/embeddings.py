@@ -38,8 +38,16 @@ class EmbedReport:
 
 
 def embed_pending_events(
-    session: Session, llm: LLMProvider, limit: int = 100, batch: int = 16
+    session: Session,
+    llm: LLMProvider,
+    limit: int = 100,
+    batch: int = 16,
+    errors: list[str] | None = None,
 ) -> int:
+    """Fill events.embedding for pending events. A provider error on one batch is
+    retried item-by-item; items that still fail are skipped and reported in `errors`
+    (they stay pending for the next run). Progress is flushed per batch so a later
+    failure never discards earlier work."""
     pending = (
         session.execute(
             select(Event)
@@ -53,11 +61,26 @@ def embed_pending_events(
     done = 0
     for i in range(0, len(pending), batch):
         chunk = pending[i : i + batch]
-        vectors = llm.embed([event_text(e) for e in chunk])
-        for ev, vec in zip(chunk, vectors, strict=True):
+        try:
+            vectors = llm.embed([event_text(e) for e in chunk])
+            pairs = list(zip(chunk, vectors, strict=True))
+        except Exception as exc:
+            log.warning("embed batch %d failed (%s); retrying item by item", i // batch, exc)
+            pairs = []
+            for ev in chunk:
+                try:
+                    pairs.append((ev, llm.embed([event_text(ev)])[0]))
+                except Exception as exc_item:
+                    msg = f"embed event {ev.id}: {type(exc_item).__name__}: {exc_item}"
+                    log.warning(msg)
+                    if errors is not None:
+                        errors.append(msg[:300])
+        for ev, vec in pairs:
             ev.embedding = vec
             done += 1
-    session.flush()
+        session.flush()
+        if (i // batch) % 10 == 9:
+            log.info("embedded %d/%d events", done, len(pending))
     return done
 
 
@@ -206,11 +229,7 @@ def process_new_events(
 ) -> EmbedReport:
     """Embed, collapse duplicates, and surface history for recently embedded events."""
     report = EmbedReport()
-    try:
-        report.embedded = embed_pending_events(session, llm, limit=limit)
-    except Exception as exc:
-        report.errors.append(f"embed: {type(exc).__name__}: {exc}")
-        return report
+    report.embedded = embed_pending_events(session, llm, limit=limit, errors=report.errors)
     since = since or (datetime.now(UTC) - timedelta(days=2))
     recent = (
         session.execute(

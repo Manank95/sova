@@ -236,6 +236,27 @@ def cmd_research(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_swarm(args: argparse.Namespace) -> int:
+    """Drain `event.triaged` bus messages: one research swarm per message (what the
+    worker's swarm consumer does), so the owner can run it by hand and see results."""
+    from sova.worker.jobs import consume_swarms
+
+    with session_scope() as session:
+        rep = consume_swarms(session, _llm_for(args), max_swarms=args.max)
+    print(f"swarms={len(rep['swarms'])} failed={rep['failed']}")
+    for r in rep["swarms"]:
+        if "error" in r:
+            print(f"  event {r['event_id']}: FAIL {r['error']}")
+        else:
+            print(
+                f"  event {r['event_id']}: registered={len(r['predictions'])} "
+                f"rejected={r['rejected']}"
+            )
+            for pid in r["predictions"]:
+                print(f"    prediction {pid}")
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     from sova.ingestion.registry import build_market_data
     from sova.intelligence.scorer import calibration_table, score_matured
@@ -244,7 +265,8 @@ def cmd_score(args: argparse.Namespace) -> int:
         rep = score_matured(session, build_market_data(get_settings()))
         table = calibration_table(session, group_by=args.by, mode=args.mode)
     print(
-        f"matured={rep.matured} scored={rep.scored} hits={rep.hits} unscorable={rep.unscorable} "
+        f"matured={rep.matured} scored={rep.scored} hits={rep.hits} "
+        f"unscorable={rep.unscorable} pending={rep.pending} "
         f"mean_brier={rep.mean_brier}"
     )
     for row in table:
@@ -401,6 +423,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-predictions", type=int, default=5)
     p.add_argument("--provider", default="")
     p.set_defaults(fn=cmd_research)
+
+    p = sub.add_parser("swarm", help="consume queued event.triaged messages -> research swarms")
+    p.add_argument("--max", type=int, default=1, help="swarms to run this invocation")
+    p.add_argument("--provider", default="")
+    p.set_defaults(fn=cmd_swarm)
 
     p = sub.add_parser("score", help="score matured predictions and print calibration")
     p.add_argument("--by", choices=["agent", "strategy"], default="agent")

@@ -18,6 +18,9 @@ from sova.services import audit
 log = logging.getLogger(__name__)
 
 NEUTRAL_BAND_PCT = 0.5  # |move| below this counts as 'neutral' unless a magnitude band is given
+# Wait this long after horizon_end before declaring a prediction unscorable (daily
+# bars land hours after the close; weekends/holidays add up to two days).
+SCORING_GRACE = timedelta(hours=60)
 
 
 @dataclass
@@ -26,6 +29,7 @@ class ScoreReport:
     scored: int = 0
     hits: int = 0
     unscorable: int = 0
+    pending: int = 0  # matured but inside SCORING_GRACE with no bar yet
     mean_brier: float | None = None
     details: list[dict] = field(default_factory=list)
 
@@ -138,8 +142,14 @@ def score_matured(
     )
     briers = []
     for pred in preds:
-        report.matured += 1
         outcome = score_prediction(session, pred, chain)
+        if outcome is None and now < pred.horizon_end + SCORING_GRACE:
+            # The session containing horizon_end may not have printed its daily bar yet
+            # (a Saturday-morning swarm with a 48h horizon matures Monday 09:00 UTC, before
+            # Monday's bar exists). Leave it open and retry on the next scoring pass.
+            report.pending += 1
+            continue
+        report.matured += 1
         if outcome is None:
             pred.status = "matured"
             pred.outcome = {

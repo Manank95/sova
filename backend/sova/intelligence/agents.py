@@ -33,6 +33,7 @@ def start_run(
         status="running",
         input=input,
         parent_run_id=parent_run_id,
+        started_at=datetime.now(UTC),  # wall clock, not the transaction timestamp
     )
     session.add(run)
     session.flush()

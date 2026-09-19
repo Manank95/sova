@@ -62,6 +62,8 @@ class CandidatePrediction(BaseModel):
     entity_name: str | None = None
     market: str | None = None
     direction: Direction
+    # Absolute percentages (direction carries the sign); a signed band is normalised
+    # by the swarm before registration.
     magnitude_min_pct: float | None = None
     magnitude_max_pct: float | None = None
     horizon_hours: int = Field(gt=0)
@@ -102,6 +104,8 @@ class FinalPrediction(BaseModel):
     entity_name: str | None = None
     market: str | None = None
     direction: Direction
+    # Absolute percentages (direction carries the sign); a signed band is normalised
+    # by the swarm before registration.
     magnitude_min_pct: float | None = None
     magnitude_max_pct: float | None = None
     horizon_hours: int

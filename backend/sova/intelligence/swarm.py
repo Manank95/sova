@@ -12,6 +12,7 @@ run still succeeds; any other exception fails the runs and re-raises."""
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -39,6 +40,7 @@ from sova.intelligence.schemas import (
     SynthOutput,
 )
 from sova.intelligence.skills import BASELINE_SKILLS, load_skills
+from sova.knowledge import calendar as mcal
 from sova.models import AgentRun, Claim, Document, Edge, Entity, Event, EventEntity, Instrument
 from sova.providers.base import LLMProvider
 
@@ -57,6 +59,8 @@ ROLE_DEVIL = _role("research.devils_advocate", "Devil's advocate", "devils-advoc
 ROLE_SYNTH = _role("research.synthesizer", "Synthesizer", "synthesizer")
 MAX_CLAIMS_PER_ROLE = 8
 MAX_CANDIDATES = 6
+log = logging.getLogger(__name__)
+
 ANALOGUE_MIN_AGE_DAYS = 30
 CUTOFF_LINE = "Current date/time: {as_of}. You have NO knowledge of anything after this moment."
 HEADER = (
@@ -73,6 +77,9 @@ TASK_CHAIN = (
     "## Analyst findings (this swarm)\n{findings}\n\n## Task\nBuild the link table 2-4 hops out"
     " and draft candidate predictions (max {cap}) per your role skill; horizon_hours is measured"
     " from the current time. Targets must be instrument symbols or entity names listed above."
+    " Macro, rates, FX and geopolitical triggers are expressed through the proxy instruments in"
+    " scope (index ETFs, futures, FX pairs); abstain only when no listed instrument is plausibly"
+    " affected, not because a company-level channel is missing."
 )
 TASK_DEVIL = (
     "## Candidate predictions\n{candidates}\n\n## Task\nAttack each candidate per your role"
@@ -108,6 +115,62 @@ def _section(title: str, lines: list[str]) -> list[str]:
     return [title, *(lines or ["- none"])]
 
 
+# Asset classes whose instruments are ALWAYS in scope: macro / geopolitical triggers act
+# through index, rates, FX and commodity proxies that are never entity-linked to a
+# headline (the first live swarms abstained with "no instruments in scope" on a Fed hike).
+PROXY_ASSET_CLASSES = ("etf", "index", "future", "forex", "crypto")
+MAX_SCOPE_INSTRUMENTS = 60
+CLOCK_MARKETS = ("US", "NSE", "CME_ENERGY", "FX", "CRYPTO")
+
+
+def market_for_instrument(inst: Instrument | None) -> str | None:
+    """Calendar key (knowledge.calendar.MARKETS) an instrument trades on."""
+    if inst is None:
+        return None
+    if inst.asset_class == "crypto":
+        return "CRYPTO"
+    if inst.asset_class == "forex" or inst.symbol.upper().startswith("DX-Y"):
+        return "FX"
+    if inst.asset_class == "future":
+        return "CME_ENERGY"
+    exch = (inst.exchange or "").upper()
+    if exch in ("NSE", "BSE", "MCX"):
+        return exch
+    if inst.symbol.upper() in ("^NSEI",):
+        return "NSE"
+    if inst.symbol.upper() in ("^BSESN",):
+        return "BSE"
+    return "US"
+
+
+def scoreable_horizon(market: str | None, start: datetime, end: datetime) -> datetime:
+    """Extend `end` so at least one full session close of `market` falls inside
+    (start, end]; otherwise the scorer has no bar to score against (a 48h horizon
+    opened on Saturday morning ends before Monday's close). 24/7 markets unchanged."""
+    if market is None or market == "CRYPTO" or end <= start:
+        return end  # non-positive horizons stay invalid and are rejected downstream
+    try:
+        first_close = mcal.next_close(market, start)
+    except Exception as exc:  # calendar coverage gaps must not block registration
+        log.info("scoreable_horizon: %s calendar unavailable (%s)", market, exc)
+        return end
+    floor = first_close + timedelta(hours=1)  # daily bar is stamped at/after the close
+    return end if end >= floor else floor
+
+
+def clock_lines(base: datetime) -> list[str]:
+    lines = []
+    for key in CLOCK_MARKETS:
+        try:
+            if mcal.is_open(key, base):
+                lines.append(f"- {key}: OPEN, closes {mcal.next_close(key, base).isoformat()}")
+            else:
+                lines.append(f"- {key}: closed, next open {mcal.next_open(key, base).isoformat()}")
+        except Exception as exc:
+            lines.append(f"- {key}: calendar unavailable ({type(exc).__name__})")
+    return lines
+
+
 @dataclass
 class _Context:
     event: Event
@@ -115,6 +178,9 @@ class _Context:
     claims: list[tuple[Claim, Document | None]] = field(default_factory=list)
     entities: list[tuple[Entity, str]] = field(default_factory=list)
     instruments: list[Instrument] = field(default_factory=list)
+    scope_reason: dict[str, str] = field(default_factory=dict)  # symbol -> linked|triage|proxy
+    vocabulary: dict[str, list[str]] = field(default_factory=dict)  # entity kind -> names
+    alias_index: dict[str, uuid.UUID] = field(default_factory=dict)  # lower(name|alias) -> id
     analogues: list[tuple[Event, float]] = field(default_factory=list)
 
     def render(self) -> str:
@@ -131,6 +197,12 @@ class _Context:
             for a, d in self.analogues
         ]
         lines = [CUTOFF_LINE.format(as_of=self.as_of.isoformat())] if self.as_of else []
+        base = self.as_of or datetime.now(UTC)
+        lines += _section(
+            f"## Clock (now = {base.isoformat()}; horizon_hours count from here and must span "
+            "at least one full session of the target's market)",
+            clock_lines(base),
+        )
         lines += [
             "## Trigger event",
             f"id: {ev.id}\ntitle: {ev.title}\ntype: {ev.event_type}\ntags: {', '.join(ev.tags)}",
@@ -141,8 +213,17 @@ class _Context:
             "## Linked entities", [f"- {e.name} ({e.kind}, role={r})" for e, r in self.entities]
         )
         lines += _section(
-            "## Instruments in scope (the only symbols you may target)",
-            [f"- {i.symbol}@{i.exchange} {i.asset_class} {i.name or ''}" for i in self.instruments],
+            "## Instruments in scope (the only symbols you may target; macro/geopolitical "
+            "triggers are expressed through the index, rates, FX and commodity proxies)",
+            [
+                f"- {i.symbol}@{i.exchange} {i.asset_class} {i.name or ''}"
+                f" [{self.scope_reason.get(i.symbol, 'linked')}]"
+                for i in self.instruments
+            ],
+        )
+        lines += _section(
+            "## Graph vocabulary (entity names you may use as edge endpoints or targets)",
+            [f"- {kind}: {', '.join(names)}" for kind, names in sorted(self.vocabulary.items())],
         )
         lines += _section(
             "## Historical analogues (older similar events; base-rate material, not evidence)",
@@ -177,9 +258,13 @@ def _build_context(
             .order_by(Entity.name)
         ).all()
     )
-    if ids := [e.id for e, _ in ctx.entities]:
-        stmt = select(Instrument).where(Instrument.entity_id.in_(ids), Instrument.is_active)
-        ctx.instruments = list(session.execute(stmt.order_by(Instrument.symbol)).scalars())
+    _scope_instruments(session, ctx, notes)
+    for ent in session.execute(select(Entity).order_by(Entity.kind, Entity.name)).scalars():
+        ctx.vocabulary.setdefault(ent.kind, []).append(ent.name)
+        ctx.alias_index.setdefault(ent.name.lower(), ent.id)
+        for alias in (ent.canonical or {}).get("aliases") or []:
+            if isinstance(alias, str) and alias.strip():
+                ctx.alias_index.setdefault(alias.strip().lower(), ent.id)
     if event.embedding is None:
         notes.append("event has no embedding; historical analogues skipped")
         return ctx
@@ -188,6 +273,36 @@ def _build_context(
     except Exception as exc:  # analogues are optional context, never fatal
         notes.append(f"analogues skipped: {type(exc).__name__}: {exc}"[:300])
     return ctx
+
+
+def _scope_instruments(session: Session, ctx: _Context, notes: list) -> None:
+    """Instruments the swarm may target, in priority order: entity-linked, then the
+    symbols triage suggested (attrs.triage.affected_symbols), then the macro proxy
+    universe (PROXY_ASSET_CLASSES). Unknown triage symbols are noted so the owner can
+    grow the seed universe deliberately."""
+    chosen: dict[str, Instrument] = {}
+
+    def add(rows, reason):
+        for inst in rows:
+            if inst.symbol not in chosen and len(chosen) < MAX_SCOPE_INSTRUMENTS:
+                chosen[inst.symbol] = inst
+                ctx.scope_reason[inst.symbol] = reason
+
+    active = select(Instrument).where(Instrument.is_active).order_by(Instrument.symbol)
+    if ids := [e.id for e, _ in ctx.entities]:
+        add(session.execute(active.where(Instrument.entity_id.in_(ids))).scalars(), "linked")
+    triage = (ctx.event.attrs or {}).get("triage") or {}
+    suggested = [str(x).upper() for x in triage.get("affected_symbols") or [] if x]
+    if suggested:
+        found = list(session.execute(active.where(Instrument.symbol.in_(suggested))).scalars())
+        add(found, "triage")
+        if unknown := sorted(set(suggested) - {i.symbol for i in found}):
+            notes.append(f"triage suggested symbols outside the universe: {', '.join(unknown)}")
+    add(
+        session.execute(active.where(Instrument.asset_class.in_(PROXY_ASSET_CLASSES))).scalars(),
+        "proxy",
+    )
+    ctx.instruments = list(chosen.values())
 
 
 class _Swarm:
@@ -239,6 +354,8 @@ class _Swarm:
         for ent, _ in self.ctx.entities:
             if ent.name.lower() == ref_l:
                 return ("entity", ent.id)
+        if (hit := self.ctx.alias_index.get(ref_l)) is not None:  # names + seed aliases
+            return ("entity", hit)
         for inst in self.ctx.instruments:
             if inst.symbol.lower() == ref_l and inst.entity_id is not None:
                 return ("entity", inst.entity_id)
@@ -300,7 +417,7 @@ class _Swarm:
 
     def spec(self, fp: FinalPrediction, verdict: DevilVerdict | None, skill_v: str | None):
         base = self.ctx.as_of or datetime.now(UTC)
-        symbol = entity_id = None
+        symbol = entity_id = inst = None
         if fp.instrument_symbol:
             stmt = select(Instrument).where(
                 Instrument.symbol == fp.instrument_symbol, Instrument.is_active
@@ -314,15 +431,23 @@ class _Swarm:
         if symbol is None and fp.entity_name:
             node = self.resolve(fp.entity_name)
             entity_id = node[1] if node and node[0] == "entity" else None
-        band = ""
-        if fp.magnitude_min_pct is not None and fp.magnitude_max_pct is not None:
-            band = f" by {fp.magnitude_min_pct}-{fp.magnitude_max_pct}%"
+        # Magnitudes are absolute percentages; direction carries the sign. Models write
+        # "-1.2 to -3.0" for down moves, which is min > max unless normalised here.
+        lo, hi = fp.magnitude_min_pct, fp.magnitude_max_pct
+        if lo is not None and hi is not None:
+            lo, hi = sorted((abs(lo), abs(hi)))
+        elif lo is not None or hi is not None:
+            lo = hi = abs(lo if lo is not None else hi)
+        band = f" by {lo}-{hi}%" if lo is not None else ""
         target = symbol or fp.entity_name or "unknown target"
         claim = fp.claim or f"{target} moves {fp.direction}{band} within {fp.horizon_hours}h"
         analogue_ids = {str(a.id) for a, _ in self.ctx.analogues}
         extra = [uuid.UUID(e) for e in fp.evidence_event_ids if e in analogue_ids]
+        end = base + timedelta(hours=fp.horizon_hours)
+        end_ok = scoreable_horizon(market_for_instrument(inst), base, end)
         attrs = {
             "swarm_run_id": str(self.result.parent_run_id),
+            "horizon_extended_to": end_ok.isoformat() if end_ok != end else None,
             "devils_advocate": verdict.model_dump() if verdict else None,
             "candidate_index": fp.candidate_index,
             "candidate_confidence": fp.confidence,
@@ -332,9 +457,9 @@ class _Swarm:
         }
         return PredictionSpec(
             claim=claim, direction=fp.direction, confidence=fp.final_confidence,
-            horizon_end=base + timedelta(hours=fp.horizon_hours), horizon_start=base,
+            horizon_end=end_ok, horizon_start=base,
             instrument_symbol=symbol, entity_id=entity_id, market=fp.market,
-            magnitude_min_pct=fp.magnitude_min_pct, magnitude_max_pct=fp.magnitude_max_pct,
+            magnitude_min_pct=lo, magnitude_max_pct=hi,
             rationale=fp.rationale, falsifier=fp.falsifier,
             evidence_event_ids=[self.ctx.event.id, *extra], agent_key=ROLE_SYNTH[0],
             skill_version_id=uuid.UUID(skill_v) if skill_v else None,

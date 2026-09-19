@@ -40,14 +40,18 @@ class TiingoNewsSource(NewsSource):
         client: httpx.Client | None = None,
         budget: RateBudget | None = None,
         tickers: list[str] | None = None,
+        enabled: bool = True,
     ):
         self._api_key = (api_key or "").strip()
+        self._enabled = bool(enabled)
         self._client = client or httpx.Client()
         self._budget = budget or RateBudget(self.name, per_day=1000)
         self._tickers = [t.strip().lower() for t in (tickers or []) if t.strip()]
 
     def is_configured(self) -> bool:
-        return bool(self._api_key)
+        # A key alone is not enough: News is a separate Tiingo entitlement that the
+        # free plan lacks (lessons/0006), so it stays off unless explicitly enabled.
+        return bool(self._api_key) and self._enabled
 
     def _query(self, since: datetime | None, limit: int) -> list[dict]:
         if not self.is_configured():
@@ -100,8 +104,16 @@ class TiingoNewsSource(NewsSource):
         return items[:limit]
 
     def check(self) -> SourceCheck:
-        if not self.is_configured():
+        if not self._api_key:
             return SourceCheck(self.name, False, "no API key configured", configured=False)
+        if not self._enabled:
+            return SourceCheck(
+                self.name,
+                False,
+                "disabled: Tiingo News is not in the free plan; set "
+                "SOVA_TIINGO_NEWS_ENABLED=1 only if your plan includes the News API",
+                configured=False,
+            )
         try:
             rows = self._query(None, 1)
             return SourceCheck(self.name, True, f"{len(rows)} item(s) returned")
@@ -120,4 +132,5 @@ class TiingoNewsSource(NewsSource):
 
 
 def build_all(settings, session=None) -> list[NewsSource]:
-    return [TiingoNewsSource(settings.tiingo_api_key)]
+    enabled = bool(getattr(settings, "tiingo_news_enabled", False))
+    return [TiingoNewsSource(settings.tiingo_api_key, enabled=enabled)]
