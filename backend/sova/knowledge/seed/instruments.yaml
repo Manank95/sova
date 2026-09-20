@@ -64,3 +64,96 @@ instruments:
   - {symbol: USDINR=X, exchange: FX, asset_class: forex, currency: INR, name: USD/INR}
   - {symbol: GBPUSD=X, exchange: FX, asset_class: forex, currency: USD, name: GBP/USD}
   - {symbol: DX-Y.NYB, exchange: ICE, asset_class: index, currency: USD, name: US Dollar Index}
+  # --- P4 momentum universes (append-only; see universes.yaml) ---------------------
+  # Remaining S&P Select Sector SPDRs (XLF, XLU, XLE are seeded above)
+  - {symbol: XLK,  exchange: ARCA, asset_class: etf, currency: USD, name: Technology Select Sector SPDR}
+  - {symbol: XLV,  exchange: ARCA, asset_class: etf, currency: USD, name: Health Care Select Sector SPDR}
+  - {symbol: XLY,  exchange: ARCA, asset_class: etf, currency: USD, name: Consumer Discretionary Select Sector SPDR}
+  - {symbol: XLP,  exchange: ARCA, asset_class: etf, currency: USD, name: Consumer Staples Select Sector SPDR}
+  - {symbol: XLI,  exchange: ARCA, asset_class: etf, currency: USD, name: Industrial Select Sector SPDR}
+  - {symbol: XLB,  exchange: ARCA, asset_class: etf, currency: USD, name: Materials Select Sector SPDR}
+  - {symbol: XLRE, exchange: ARCA, asset_class: etf, currency: USD, name: Real Estate Select Sector SPDR}
+  - {symbol: XLC,  exchange: ARCA, asset_class: etf, currency: USD, name: Communication Services Select Sector SPDR}
+  # US large caps (momentum_us universe; AAPL, MSFT, NVDA, XOM, TSLA are seeded above)
+  - {symbol: AMZN,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Amazon.com}
+  - {symbol: GOOGL, exchange: NASDAQ, asset_class: equity, currency: USD, name: Alphabet Class A}
+  - {symbol: META,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Meta Platforms}
+  - {symbol: BRK-B, exchange: NYSE,   asset_class: equity, currency: USD, name: Berkshire Hathaway Class B}
+  - {symbol: JPM,   exchange: NYSE,   asset_class: equity, currency: USD, name: JPMorgan Chase}
+  - {symbol: V,     exchange: NYSE,   asset_class: equity, currency: USD, name: Visa}
+  - {symbol: MA,    exchange: NYSE,   asset_class: equity, currency: USD, name: Mastercard}
+  - {symbol: UNH,   exchange: NYSE,   asset_class: equity, currency: USD, name: UnitedHealth Group}
+  - {symbol: JNJ,   exchange: NYSE,   asset_class: equity, currency: USD, name: Johnson & Johnson}
+  - {symbol: PG,    exchange: NYSE,   asset_class: equity, currency: USD, name: Procter & Gamble}
+  - {symbol: HD,    exchange: NYSE,   asset_class: equity, currency: USD, name: Home Depot}
+  - {symbol: COST,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Costco Wholesale}
+  - {symbol: AVGO,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Broadcom}
+  - {symbol: LLY,   exchange: NYSE,   asset_class: equity, currency: USD, name: Eli Lilly}
+  - {symbol: ABBV,  exchange: NYSE,   asset_class: equity, currency: USD, name: AbbVie}
+  - {symbol: MRK,   exchange: NYSE,   asset_class: equity, currency: USD, name: Merck & Co}
+  - {symbol: PEP,   exchange: NASDAQ, asset_class: equity, currency: USD, name: PepsiCo}
+  - {symbol: KO,    exchange: NYSE,   asset_class: equity, currency: USD, name: Coca-Cola}
+  - {symbol: WMT,   exchange: NYSE,   asset_class: equity, currency: USD, name: Walmart}
+  - {symbol: CVX,   exchange: NYSE,   asset_class: equity, currency: USD, name: Chevron}
+  - {symbol: BAC,   exchange: NYSE,   asset_class: equity, currency: USD, name: Bank of America}
+  - {symbol: CRM,   exchange: NYSE,   asset_class: equity, currency: USD, name: Salesforce}
+  - {symbol: ORCL,  exchange: NYSE,   asset_class: equity, currency: USD, name: Oracle}
+  - {symbol: AMD,   exchange: NASDAQ, asset_class: equity, currency: USD, name: Advanced Micro Devices}
+  - {symbol: NFLX,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Netflix}
+  - {symbol: ADBE,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Adobe}
+  - {symbol: CSCO,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Cisco Systems}
+  - {symbol: MCD,   exchange: NYSE,   asset_class: equity, currency: USD, name: "McDonald's"}
+  - {symbol: LIN,   exchange: NASDAQ, asset_class: equity, currency: USD, name: Linde}
+  - {symbol: TMO,   exchange: NYSE,   asset_class: equity, currency: USD, name: Thermo Fisher Scientific}
+  # NIFTY 50 constituents (momentum_india universe; RELIANCE, TCS, HDFCBANK, INFY, ONGC
+  # are seeded above). 2025-09 rebalance snapshot + HEROMOTOCO/INDUSINDBK it removed.
+  - {symbol: ADANIENT.NS,   exchange: NSE, asset_class: equity, currency: INR, name: Adani Enterprises}
+  - {symbol: ADANIPORTS.NS, exchange: NSE, asset_class: equity, currency: INR, name: Adani Ports & SEZ}
+  - {symbol: APOLLOHOSP.NS, exchange: NSE, asset_class: equity, currency: INR, name: Apollo Hospitals Enterprise}
+  - {symbol: ASIANPAINT.NS, exchange: NSE, asset_class: equity, currency: INR, name: Asian Paints}
+  - {symbol: AXISBANK.NS,   exchange: NSE, asset_class: equity, currency: INR, name: Axis Bank}
+  - {symbol: BAJAJ-AUTO.NS, exchange: NSE, asset_class: equity, currency: INR, name: Bajaj Auto}
+  - {symbol: BAJFINANCE.NS, exchange: NSE, asset_class: equity, currency: INR, name: Bajaj Finance}
+  - {symbol: BAJAJFINSV.NS, exchange: NSE, asset_class: equity, currency: INR, name: Bajaj Finserv}
+  - {symbol: BEL.NS,        exchange: NSE, asset_class: equity, currency: INR, name: Bharat Electronics}
+  - {symbol: BHARTIARTL.NS, exchange: NSE, asset_class: equity, currency: INR, name: Bharti Airtel}
+  - {symbol: CIPLA.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Cipla}
+  - {symbol: COALINDIA.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Coal India}
+  - {symbol: DRREDDY.NS,    exchange: NSE, asset_class: equity, currency: INR, name: "Dr. Reddy's Laboratories"}
+  - {symbol: EICHERMOT.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Eicher Motors}
+  - {symbol: ETERNAL.NS,    exchange: NSE, asset_class: equity, currency: INR, name: Eternal (formerly Zomato)}
+  - {symbol: GRASIM.NS,     exchange: NSE, asset_class: equity, currency: INR, name: Grasim Industries}
+  - {symbol: HCLTECH.NS,    exchange: NSE, asset_class: equity, currency: INR, name: HCL Technologies}
+  - {symbol: HDFCLIFE.NS,   exchange: NSE, asset_class: equity, currency: INR, name: HDFC Life Insurance}
+  - {symbol: HEROMOTOCO.NS, exchange: NSE, asset_class: equity, currency: INR, name: Hero MotoCorp}
+  - {symbol: HINDALCO.NS,   exchange: NSE, asset_class: equity, currency: INR, name: Hindalco Industries}
+  - {symbol: HINDUNILVR.NS, exchange: NSE, asset_class: equity, currency: INR, name: Hindustan Unilever}
+  - {symbol: ICICIBANK.NS,  exchange: NSE, asset_class: equity, currency: INR, name: ICICI Bank}
+  - {symbol: INDIGO.NS,     exchange: NSE, asset_class: equity, currency: INR, name: InterGlobe Aviation}
+  - {symbol: INDUSINDBK.NS, exchange: NSE, asset_class: equity, currency: INR, name: IndusInd Bank}
+  - {symbol: ITC.NS,        exchange: NSE, asset_class: equity, currency: INR, name: ITC}
+  - {symbol: JIOFIN.NS,     exchange: NSE, asset_class: equity, currency: INR, name: Jio Financial Services}
+  - {symbol: JSWSTEEL.NS,   exchange: NSE, asset_class: equity, currency: INR, name: JSW Steel}
+  - {symbol: KOTAKBANK.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Kotak Mahindra Bank}
+  - {symbol: LT.NS,         exchange: NSE, asset_class: equity, currency: INR, name: Larsen & Toubro}
+  - {symbol: "M&M.NS",      exchange: NSE, asset_class: equity, currency: INR, name: Mahindra & Mahindra}
+  - {symbol: MARUTI.NS,     exchange: NSE, asset_class: equity, currency: INR, name: Maruti Suzuki India}
+  - {symbol: MAXHEALTH.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Max Healthcare Institute}
+  - {symbol: NESTLEIND.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Nestle India}
+  - {symbol: NTPC.NS,       exchange: NSE, asset_class: equity, currency: INR, name: NTPC}
+  - {symbol: POWERGRID.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Power Grid Corporation of India}
+  - {symbol: SBILIFE.NS,    exchange: NSE, asset_class: equity, currency: INR, name: SBI Life Insurance}
+  - {symbol: SBIN.NS,       exchange: NSE, asset_class: equity, currency: INR, name: State Bank of India}
+  - {symbol: SHRIRAMFIN.NS, exchange: NSE, asset_class: equity, currency: INR, name: Shriram Finance}
+  - {symbol: SUNPHARMA.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Sun Pharmaceutical Industries}
+  - {symbol: TATACONSUM.NS, exchange: NSE, asset_class: equity, currency: INR, name: Tata Consumer Products}
+  - {symbol: TATAMOTORS.NS, exchange: NSE, asset_class: equity, currency: INR, name: Tata Motors}
+  - {symbol: TATASTEEL.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Tata Steel}
+  - {symbol: TECHM.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Tech Mahindra}
+  - {symbol: TITAN.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Titan Company}
+  - {symbol: TRENT.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Trent}
+  - {symbol: ULTRACEMCO.NS, exchange: NSE, asset_class: equity, currency: INR, name: UltraTech Cement}
+  - {symbol: WIPRO.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Wipro}
+  - {symbol: ES=F,  exchange: CME, asset_class: future, currency: USD, name: E-mini S&P 500 Futures}
+  - {symbol: NQ=F,  exchange: CME, asset_class: future, currency: USD, name: E-mini Nasdaq-100 Futures}
+  - {symbol: RTY=F, exchange: CME, asset_class: future, currency: USD, name: E-mini Russell 2000 Futures}

@@ -36,6 +36,7 @@ class SeedReport:
     skills_created: int = 0
     skill_versions_created: int = 0
     skill_versions_unchanged: int = 0
+    universes: int = 0
     notes: list[str] = field(default_factory=list)
 
 
@@ -111,6 +112,35 @@ def seed_instruments(
         report.instruments += 1
 
 
+def seed_universes(session: Session, report: SeedReport) -> None:
+    """Named universes (universes.yaml) are data for code-only strategies, not rows.
+    Seeding validates that every universe symbol has an instrument row: an unseeded
+    name would otherwise be created by the execution engine as a USD equity and
+    mis-sized (an NSE name is INR). Gaps are reported, never silently accepted."""
+    universes = _load_yaml("universes.yaml").get("universes", {}) or {}
+    for key, spec in universes.items():
+        symbols = list(dict.fromkeys(spec.get("symbols", []) or []))
+        if not symbols:
+            report.notes.append(f"universe {key}: no symbols")
+            continue
+        seeded = set(
+            session.execute(
+                select(Instrument.symbol).where(
+                    Instrument.symbol.in_(symbols), Instrument.is_active.is_(True)
+                )
+            ).scalars()
+        )
+        missing = [s for s in symbols if s not in seeded]
+        if missing:
+            report.notes.append(
+                f"universe {key}: {len(missing)} symbols without an instrument row: "
+                + ", ".join(missing)
+            )
+        report.universes += 1
+    if universes:
+        report.notes.append(f"universes validated: {report.universes}")
+
+
 def seed_skills(session: Session, report: SeedReport) -> None:
     """Seed domain skills (`seed.<stem>`) and agent role skills (`agent.<stem>`
     from skills/agents/). README.md files are documentation, not skills."""
@@ -180,5 +210,6 @@ def run_seed(session: Session) -> SeedReport:
     seed_sources(session, report)
     by_ticker = seed_entities(session, report)
     seed_instruments(session, report, by_ticker)
+    seed_universes(session, report)
     seed_skills(session, report)
     return report

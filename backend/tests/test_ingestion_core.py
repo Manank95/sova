@@ -169,3 +169,16 @@ def test_chain_treats_unsupported_timeframe_as_unavailable():
 )
 def test_classify_avoids_ambiguous_finance_words(text, expected):
     assert classify(text)[0] == expected
+
+
+def test_chain_falls_through_when_a_source_returns_no_bars():
+    """Alpaca answers 200 + [] for symbols it does not carry (NSE names, futures); an
+    empty result must not end the chain before the universal yfinance fallback."""
+    empty = FakeSource("alpaca", {"equity"}, bars=[])
+    fallback = FakeSource("yfinance", bars=[_bar("1145")])
+    chain = FallbackMarketData([empty], fallback)
+    bars = chain.get_bars("RELIANCE.NS", "1d", NOW - timedelta(days=1), NOW, asset_class="equity")
+    assert bars[0].close == Decimal("1145") and chain.last_source == "yfinance"
+    # an empty answer from the LAST resort is still a legitimate (empty) answer
+    chain2 = FallbackMarketData([], FakeSource("yfinance", bars=[]))
+    assert chain2.get_bars("ZZNOBARS", "1d", NOW - timedelta(days=1), NOW) == []

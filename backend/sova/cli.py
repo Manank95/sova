@@ -5,7 +5,9 @@ seed            load the domain seed pack (sources, instruments, entities, skill
 ingest          pull news from all (or one) configured source(s) into the graph
 bars            fetch bars for a symbol through the fallback chain and store them
 paper           paper portfolio: init | run <strategy> | fill | status | promote <strategy>
+intraday        intraday bars <symbols> | run <strategy> | flatten | backtest <strategy>
 backtest        deterministic 1d backtest with next-open execution and null baselines
+strategy        owner intake: elicit <path> -> docs/strategies/<key>-spec.md | list-intake
 """
 
 from __future__ import annotations
@@ -435,6 +437,52 @@ def _paper_broker(session, name: str, now, allow_closed: bool):
     return build_broker(get_settings(), name)
 
 
+def _llm_for_strategy(strategy_key: str | None):
+    """...
+..."""
+    if not strategy_key:
+        return None
+    from sova.execution.registry import available
+
+    cls = available().get(strategy_key)
+    if cls is None or not getattr(cls, "uses_llm", False):
+        return None
+    from sova.providers.llm import get_llm_provider
+
+    return get_llm_provider(get_settings())
+
+
+def _paper_engine(session, portfolio, broker_name, now, allow_closed, intraday=False, llm=None):
+    """ExecutionEngine for `paper run/fill`. In intraday mode the sim broker follows the
+    engine clock (pinned per bar by `run_intraday`) and prices from the latest KNOWN
+    5m/1d bar; otherwise the P3 daily-close broker."""
+    from sova.execution.engine import ExecutionEngine, sim_broker_from_bars
+    from sova.risk.engine import RiskEngine
+
+    if broker_name == "sim" and intraday:
+        holder: dict = {}
+        broker = sim_broker_from_bars(
+            session,
+            allow_closed=allow_closed,
+            now_fn=lambda: holder["engine"].now() if "engine" in holder else now,
+            timeframes=("1d", "5m"),
+        )
+    else:
+        broker = _paper_broker(session, broker_name, now, allow_closed)
+        holder = {}
+    engine = ExecutionEngine(
+        session,
+        broker,
+        risk_engine=RiskEngine(session),
+        portfolio=portfolio,
+        defer_when_closed=(broker_name == "sim" and not allow_closed and not intraday),
+        llm=llm,
+        mark_timeframes=("1d", "5m") if intraday else ("1d",),
+    )
+    holder["engine"] = engine
+    return engine
+
+
 def _ensure_base_allocation(session, portfolio, strategy, target_pct):
     """Owner base target (design §5 layer 3) for a strategy that has none in force.
     Bootstrapped by `sova paper init` because the risk engine's `strategy_bucket`
@@ -506,10 +554,8 @@ def cmd_paper(args: argparse.Namespace) -> int:
     from sqlalchemy import select
 
     from sova.execution import portfolio as pf
-    from sova.execution.engine import ExecutionEngine
     from sova.execution.registry import available, ensure_strategy_row
     from sova.models import Backtest, Decision, Instrument, Order, Signal, Strategy
-    from sova.risk.engine import RiskEngine
     from sova.services import audit
 
     now = datetime.now(UTC)
@@ -536,14 +582,17 @@ def cmd_paper(args: argparse.Namespace) -> int:
             if args.action == "run" and not args.strategy_key:
                 print("paper run needs a strategy key (see `sova paper init`)")
                 return 2
-            broker = _paper_broker(session, args.broker, now, args.allow_closed)
-            engine = ExecutionEngine(
+            intraday_mode = bool(getattr(args, "intraday", False))
+            engine = _paper_engine(
                 session,
-                broker,
-                risk_engine=RiskEngine(session),
-                portfolio=portfolio,
-                defer_when_closed=(args.broker == "sim" and not args.allow_closed),
+                portfolio,
+                args.broker,
+                now,
+                args.allow_closed,
+                intraday=intraday_mode,
+                llm=_llm_for_strategy(args.strategy_key) if args.action == "run" else None,
             )
+            broker = engine.broker
             _print_reconcile(engine.reconcile_submitted(now))
             pend = engine.fill_pending(args.strategy_key)
             if pend.order_ids or pend.pending:
@@ -555,7 +604,11 @@ def cmd_paper(args: argparse.Namespace) -> int:
             if args.action == "fill":
                 print(f"broker={broker.name} equity={pend.equity} cash={pend.cash}")
                 return 0
-            rep = engine.run_schedule(args.strategy_key)
+            rep = (
+                engine.run_intraday(args.strategy_key)
+                if intraday_mode
+                else engine.run_schedule(args.strategy_key)
+            )
             print(
                 f"{rep.strategy_key}: signals={rep.signals} approved={rep.approved} "
                 f"rejected={rep.rejected} filled={rep.filled} pending={rep.pending} "
@@ -813,6 +866,204 @@ def cmd_allocate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_strategy(args: argparse.Namespace) -> int:
+    """`sova strategy elicit <path> [--key K] [--out DIR] [--provider P]` turns owner prose
+    into docs/strategies/<key>-spec.md (+ .json) and prints the ambiguity list; `sova
+    strategy list-intake` shows every intake file and whether a spec exists for it."""
+    from sova.intelligence.elicit import list_intake, run_elicitation
+
+    if args.action == "list-intake":
+        entries = list_intake()
+        if not entries:
+            print("no intake files found in docs/strategies/intake/ (README/TEMPLATE excluded)")
+            return 0
+        print(f"{'file':<40}{'key':<32}spec")
+        for e in entries:
+            spec = str(e.spec_path.relative_to(e.spec_path.parents[2])) if e.has_spec else "no"
+            print(f"{e.path.name:<40}{e.key:<32}{spec}")
+        return 0
+
+    if not args.path:
+        print("usage: sova strategy elicit <path> [--key K] [--out DIR] [--provider P]")
+        return 2
+    llm = _llm_for(args)
+    with session_scope() as session:
+        rep = run_elicitation(
+            session, llm, args.path, key=args.key or None, out_dir=args.out or None
+        )
+        es, s = rep.elicited, rep.elicited.spec
+        row_state = (
+            f"created key={rep.strategy.key} status={rep.strategy.status}"
+            if rep.created_row
+            else f"exists key={rep.strategy.key} status={rep.strategy.status} (left unchanged)"
+        )
+    wd_entry = sum(r.well_defined for r in s.entry_rules)
+    wd_exit = sum(r.well_defined for r in s.exit_rules)
+    print(
+        f"elicited {es.key} from {es.source_name} (model={es.model} chunks={es.chunks} "
+        f"confidence={s.confidence_in_spec:.2f}{' OFFLINE STUB' if es.stub else ''})"
+    )
+    print(
+        f"family={s.family} markets={','.join(s.markets) or '-'} "
+        f"entry_rules={len(s.entry_rules)} (well-defined {wd_entry}) "
+        f"exit_rules={len(s.exit_rules)} (well-defined {wd_exit}) "
+        f"filters={len(s.filters)} llm_steps={len(s.llm_steps)} risks={len(s.risks)} "
+        f"tokens={es.usage.get('input', 0)}/{es.usage.get('output', 0)}"
+    )
+    if s.injection_suspected:
+        print("WARNING: injection suspected in the source text; instructions were ignored")
+    if es.missing_skills:
+        print(f"note: skills missing (run `sova seed`): {', '.join(es.missing_skills)}")
+    print(f"Ambiguities ({len(s.ambiguities)}) - answer these in the spec or in chat:")
+    for i, a in enumerate(s.ambiguities, 1):
+        print(f"  {i}. {a.question}")
+        print(f"     default: {a.assumed_default}")
+        print(f"     why: {a.why_it_matters}")
+    print(f"spec: {rep.md_path}")
+    print(f"json: {rep.json_path}")
+    print(f"strategies row: {row_state}")
+    return 0
+
+
+def cmd_intraday(args: argparse.Namespace) -> int:
+    """`sova intraday bars <symbols> [--timeframe 5m] [--sessions N]` fetches and stores
+    intraday bars through the market-data chain (Alpaca IEX first; read-only data).
+    `sova intraday run <key> [--now ISO] [--dry-run] [--no-risk]` replays the stored
+    bars of the current session through the engine (`run_intraday`) with the sim
+    broker; `--dry-run` rolls everything back. `sova intraday flatten [<key>]` applies
+    the flat_by / leveraged holding-limit rules. `sova intraday backtest <key>
+    --start --end` replays stored 5m bars day by day (proxy decision, no LLM)."""
+    from sova.execution import portfolio as pf
+    from sova.execution.engine import ExecutionEngine, sim_broker_from_bars
+    from sova.models import Decision, Instrument
+    from sova.risk.engine import RiskEngine
+
+    now = datetime.fromisoformat(args.now).astimezone(UTC) if args.now else datetime.now(UTC)
+    if args.action == "bars":
+        from sova.ingestion.marketdata.intraday_service import fetch_intraday_bars
+        from sova.ingestion.registry import build_market_data
+
+        symbols = [s.strip() for s in (args.target or "").split(",") if s.strip()]
+        if not symbols:
+            print("intraday bars needs a comma-separated symbol list")
+            return 2
+        chain = build_market_data(get_settings())
+        with session_scope() as session:
+            rep = fetch_intraday_bars(
+                session, chain, symbols, args.timeframe, now=now, sessions=args.sessions
+            )
+        print(
+            f"{args.timeframe} bars {rep.start.isoformat(timespec='minutes')} -> "
+            f"{rep.end.isoformat(timespec='minutes')}"
+        )
+        for sym in symbols:
+            sym = sym.upper()
+            if sym in rep.errors:
+                print(f"  {sym:<8} ERROR {rep.errors[sym]}")
+            elif sym in rep.skipped:
+                print(f"  {sym:<8} skipped: no instrument row (seed it first)")
+            else:
+                print(
+                    f"  {sym:<8} {rep.written.get(sym, 0):>4} bars via {rep.sources.get(sym)} "
+                    f"latest {rep.latest.get(sym, '-')}"
+                )
+        return 1 if rep.errors and not rep.written else 0
+
+    if args.action == "backtest":
+        from datetime import date
+
+        from sova.execution.backtest import run_intraday_backtest
+        from sova.ingestion.registry import build_market_data
+
+        chain = None if args.no_backfill else build_market_data(get_settings())
+        with session_scope() as session:
+            res = run_intraday_backtest(
+                session,
+                args.target,
+                date.fromisoformat(args.start),
+                date.fromisoformat(args.end),
+                timeframe=args.timeframe,
+                chain=chain,
+                persist=args.persist,
+                initial_capital=args.capital,
+                slippage_bps=args.slippage_bps,
+            )
+        m = res.metrics
+        print(
+            f"intraday backtest {res.backtest_id} {res.strategy_key} {res.start}..{res.end} "
+            f"{args.timeframe} sessions={m['sessions']} trades={m['trades']} "
+            f"total_return={m['total_return_pct']}% sharpe={m['sharpe']} "
+            f"max_dd={m['max_drawdown_pct']}% hit_rate={m['hit_rate']} "
+            f"signals={m['signals']} approved={m['approved']} rejected={m['rejected']}"
+        )
+        bh = m.get("baselines", {}).get("buy_hold")
+        if bh:
+            print(f"buy&hold {bh['symbol']}: {bh['total_return_pct']}% sharpe={bh['sharpe']}")
+        for n in res.notes:
+            print(f"  note: {n}")
+        return 0
+
+    # run | flatten
+    with session_scope() as session:
+        portfolio = pf.ensure_default_portfolio(session)
+        holder: dict = {}
+        broker = sim_broker_from_bars(
+            session,
+            allow_closed=args.allow_closed,
+            now_fn=lambda: holder["engine"].now() if "engine" in holder else now,
+            timeframes=("1d", args.timeframe),
+        )
+        engine = ExecutionEngine(
+            session,
+            broker,
+            risk_engine=None if args.no_risk else RiskEngine(session),
+            portfolio=portfolio,
+            now_fn=lambda: now,
+            mark_timeframes=("1d", args.timeframe),
+        )
+        holder["engine"] = engine
+        sp = session.begin_nested()
+        try:
+            if args.action == "run":
+                if not args.target:
+                    print("intraday run needs a strategy key")
+                    return 2
+                rep = engine.run_intraday(args.target, now=now, timeframe=args.timeframe)
+            else:
+                rep = engine.enforce_holding_limits(now=now)
+                if args.target:
+                    from sova.execution.registry import ensure_strategy_row, load_strategy
+
+                    row = ensure_strategy_row(session, type(load_strategy(args.target)))
+                    engine._merge(rep, engine.flatten(row, now=now, reason="cli flatten"))
+            print(
+                f"{rep.strategy_key}: signals={rep.signals} approved={rep.approved} "
+                f"rejected={rep.rejected} filled={rep.filled} unfilled={rep.unfilled} "
+                f"holds={rep.holds} noops={rep.noops} as_of={now.isoformat(timespec='minutes')}"
+                + (" [DRY RUN: rolled back]" if args.dry_run else "")
+            )
+            for did in rep.decision_ids:
+                d = session.get(Decision, did)
+                sym = session.get(Instrument, d.instrument_id).symbol
+                failed = [c["check"] for c in d.risk_checks if not c["passed"]]
+                print(
+                    f"  {d.status:<9} {d.action:<9} {sym:<8} qty={d.quantity} "
+                    f"notional={d.notional} at={d.resolved_at:%H:%M}"
+                    + (f" failed={failed}" if failed else "")
+                )
+            for n in rep.notes:
+                print(f"  note: {n}")
+            if args.action == "run":
+                val = pf.valuation(session, portfolio, now, price_fn=engine.mark)
+                print(f"equity={val.equity} cash={val.cash} positions={len(val.marks)}")
+        finally:
+            if args.dry_run:
+                sp.rollback()
+            else:
+                sp.commit()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(
@@ -954,6 +1205,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--to", default="paper", choices=["backtest", "paper", "paused", "retired"])
     p.add_argument("--last", type=int, default=10, help="status: decisions to show")
+    p.add_argument(
+        "--intraday",
+        action="store_true",
+        help="run: dispatch today's intraday bars (on_bar) + flatten rules instead of "
+        "on_schedule; the sim broker fills at the bar close +/- slippage",
+    )
     p.set_defaults(fn=cmd_paper)
 
     p = sub.add_parser(
@@ -976,6 +1233,44 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--portfolio", default="", help="portfolio name (default: oldest active)")
     p.add_argument("--apply", action="store_true", help="review: write system allocation rows")
     p.set_defaults(fn=cmd_allocate)
+
+    p = sub.add_parser(
+        "strategy",
+        help="owner strategy intake: elicit <path> -> docs/strategies/<key>-spec.md | list-intake",
+    )
+    p.add_argument("action", choices=["elicit", "list-intake"])
+    p.add_argument("path", nargs="?", help="elicit: intake file (text/Markdown)")
+    p.add_argument("--key", default="", help="elicit: strategy key (default: from the filename)")
+    p.add_argument("--out", default="", help="elicit: output directory (default docs/strategies)")
+    p.add_argument(
+        "--provider",
+        default="",
+        help="override SOVA_LLM_PROVIDER (bedrock|ollama|echo=offline stub)",
+    )
+    p.set_defaults(fn=cmd_strategy)
+
+    p = sub.add_parser(
+        "intraday",
+        help="intraday bars <symbols> | run <strategy> | flatten [<strategy>] | "
+        "backtest <strategy> --start --end (5m replay, proxy decision)",
+    )
+    p.add_argument("action", choices=["bars", "run", "flatten", "backtest"])
+    p.add_argument("target", nargs="?", help="bars: SYM,SYM,... ; run/flatten/backtest: key")
+    p.add_argument("--timeframe", default="5m", choices=["1m", "5m", "15m", "1h"])
+    p.add_argument("--sessions", type=int, default=1, help="bars: sessions back to fetch")
+    p.add_argument("--now", default="", help="run/flatten: as-of time (ISO, default now)")
+    p.add_argument("--dry-run", action="store_true", help="run/flatten: roll back afterwards")
+    p.add_argument("--no-risk", action="store_true", help="run: skip the risk engine (replay)")
+    p.add_argument(
+        "--allow-closed", action="store_true", help="run: sim fills while the market is closed"
+    )
+    p.add_argument("--start", default="", help="backtest: YYYY-MM-DD")
+    p.add_argument("--end", default="", help="backtest: YYYY-MM-DD")
+    p.add_argument("--persist", action="store_true", help="backtest: keep the bt: portfolio")
+    p.add_argument("--capital", type=Decimal, default=Decimal("100000"))
+    p.add_argument("--slippage-bps", type=Decimal, default=Decimal("5"))
+    p.add_argument("--no-backfill", action="store_true", help="backtest: stored bars only")
+    p.set_defaults(fn=cmd_intraday)
 
     args = parser.parse_args(argv)
     return args.fn(args)

@@ -39,6 +39,12 @@ class FallbackMarketData(MarketDataSource):
                 errors.append(f"{source.name}: {exc}")
                 log.info("market data source %s unavailable for %s: %s", source.name, symbol, exc)
                 continue
+            if not bars and source is not self._fallback:
+                # Alpaca answers 200 + [] for symbols it does not carry (NSE names, futures),
+                # which used to end the chain before yfinance was asked (P4 momentum-India).
+                errors.append(f"{source.name}: no bars")
+                log.info("market data source %s returned no bars for %s", source.name, symbol)
+                continue
             self.last_source = source.name
             return bars
         raise SourceUnavailable(f"all sources failed for {symbol}: {errors}")

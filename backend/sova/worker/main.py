@@ -79,6 +79,12 @@ def main() -> None:
     from sova.worker.execution_jobs import register_execution_jobs
 
     register_execution_jobs(scheduler)
+    from sova.worker.strategy_jobs import register_strategy_jobs
+
+    register_strategy_jobs(scheduler)
+    from sova.worker.intraday_jobs import register_intraday_jobs
+
+    register_intraday_jobs(scheduler)
     scheduler.start()
     log.info("worker started; heartbeat every 5 minutes; ingestion jobs registered")
 

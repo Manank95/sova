@@ -187,7 +187,9 @@ def run_backtest(
     row = ensure_strategy_row(session, type(strategy))
     # The backtest evaluates the strategy on the whole (throwaway) portfolio unless the
     # caller says otherwise; the DB row's config is never mutated.
-    cfg = {**row.config, "bucket_pct": 100, **(config_overrides or {})}
+    # `backtest: True` tells LLM-operated strategies to use their documented proxy
+    # decision (no model call in a replay); code-only strategies ignore it.
+    cfg = {**row.config, "bucket_pct": 100, "backtest": True, **(config_overrides or {})}
     if universe:
         cfg["universe"] = list(universe)
     view = SimpleNamespace(
@@ -200,6 +202,9 @@ def run_backtest(
         config=cfg,
     )
     benchmark = benchmark or cfg.get("benchmark") or "SPY"
+    # Hour-scale strategies (`flat_by` on the class or in config) never hold overnight:
+    # the daily proxy enters at the open and is flattened at that session's close.
+    flat_by = cfg.get("flat_by") or getattr(strategy, "flat_by", None)
 
     # Universe + instruments (resolve seeded rows first so exchanges are kept)
     probe_engine = ExecutionEngine(
@@ -258,6 +263,7 @@ def run_backtest(
     marks: dict[str, Decimal] = {}
     totals = {"signals": 0, "approved": 0, "rejected": 0, "filled": 0, "unfilled": 0, "noops": 0}
     skipped_no_bar = 0
+    flattened = 0
 
     for day in sessions:
         day_bars = {sym: history.by_date.get(sym, {}).get(day) for sym in load_symbols}
@@ -300,6 +306,52 @@ def run_backtest(
             if any_bar is not None
             else mcal.next_close(market, datetime.combine(day, time(0), tzinfo=UTC))
         )
+        # (b') daily proxy for intraday strategies: flat at today's close (and any
+        # leveraged instrument with max_holding_days, whatever the strategy declared)
+        if flat_by or any(
+            (inst.constraints or {}).get("max_holding_days") for inst in instruments.values()
+        ):
+            closes = {sym: Decimal(b.close) for sym, b in day_bars.items() if b is not None}
+            flat_engine = ExecutionEngine(
+                session,
+                SimulatedPaperBroker(
+                    price_fn=lambda sym, at=None, _c=closes: _c.get(sym),
+                    slippage_bps=Decimal(str(slippage_bps)),
+                    fee_per_order=Decimal(str(fee_per_order)),
+                    allow_closed=True,
+                    now_fn=lambda _t=close_ts: _t,
+                ),
+                risk_engine=None,
+                use_allocator=False,
+                now_fn=lambda _t=close_ts: _t,
+                portfolio=bt_portfolio,
+                mark_fn=lambda sym, _m=dict(marks): _m.get(sym),
+                strict_marks=True,
+                write_snapshot=False,
+            )
+            held = pf.positions_by_symbol(session, bt_portfolio, row.id)
+            targets = [
+                sym
+                for sym, qty in held.items()
+                if qty > 0
+                and (
+                    flat_by
+                    or (
+                        instruments.get(sym) is not None
+                        and (instruments[sym].constraints or {}).get("max_holding_days")
+                    )
+                )
+            ]
+            if targets:
+                rep = flat_engine.flatten(
+                    view,
+                    now=close_ts,
+                    reason=f"daily proxy: flat at the close ({flat_by or 'max_holding_days'})",
+                    symbols=targets,
+                )
+                for k in totals:
+                    totals[k] += getattr(rep, k)
+                flattened += len(targets)
         snap = pf.snapshot(
             session, bt_portfolio, close_ts, price_fn=lambda sym, _m=dict(marks): _m.get(sym)
         )
@@ -356,7 +408,10 @@ def run_backtest(
             "hit_rate": round(wins / len(closed), 4) if closed else None,
             "closed_lots": len(closed),
             **totals,
-            "execution": "next_session_open",
+            "execution": "next_session_open"
+            + (" -> flat at that session's close (daily proxy)" if flat_by else ""),
+            "flattened_positions": flattened,
+            "flat_by": flat_by,
             "slippage_bps": float(slippage_bps),
         }
     )
@@ -471,3 +526,305 @@ def _baseline_metrics(
     rnd["days_long"] = int(sum(flags))
     rnd["cagr_pct"] = _cagr_pct(initial, rnd_equity[-1], sessions[0], sessions[-1])
     return {"buy_hold": bh, "random": rnd}
+
+
+# ------------------------------------------------------------ intraday replay
+def _backfill_intraday(
+    session, chain, inst: Instrument, timeframe: str, start: datetime, end: datetime, notes
+) -> int:
+    """Ensure `timeframe` bars exist for [start, end]; fetch through the chain when the
+    stored coverage is thin (fewer than 70% of the sessions have any bar)."""
+    market = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange)
+    days = mcal.sessions_between(market, start.date(), end.date())
+    have = session.execute(
+        select(func.count(func.distinct(func.date(Bar.ts)))).where(
+            Bar.instrument_id == inst.id,
+            Bar.timeframe == timeframe,
+            Bar.ts >= start,
+            Bar.ts <= end,
+        )
+    ).scalar_one()
+    if days and have >= 0.7 * len(days):
+        return int(have)
+    if chain is None:
+        if not have:
+            notes.append(f"{inst.symbol}: no {timeframe} bars stored (no chain to backfill)")
+        return int(have)
+    try:
+        fetched = chain.get_bars(inst.symbol, timeframe, start, end, asset_class=inst.asset_class)
+        written = upsert_bars(
+            session, inst, timeframe, fetched, getattr(chain, "last_source", None) or "backtest"
+        )
+        session.flush()
+        notes.append(
+            f"{inst.symbol}: backfilled {written} {timeframe} bars via "
+            f"{getattr(chain, 'last_source', '?')}"
+        )
+    except Exception as exc:
+        notes.append(f"{inst.symbol}: {timeframe} backfill failed: {type(exc).__name__}: {exc}")
+    return session.execute(
+        select(func.count(func.distinct(func.date(Bar.ts)))).where(
+            Bar.instrument_id == inst.id,
+            Bar.timeframe == timeframe,
+            Bar.ts >= start,
+            Bar.ts <= end,
+        )
+    ).scalar_one()
+
+
+def run_intraday_backtest(
+    session,
+    strategy_key: str,
+    start: date,
+    end: date,
+    timeframe: str = "5m",
+    universe: list[str] | None = None,
+    chain=None,
+    persist: bool = False,
+    initial_capital: Decimal = Decimal("100000"),
+    reserved_capital: Decimal = Decimal("0"),
+    slippage_bps: Decimal = Decimal("5"),
+    fee_per_order: Decimal = Decimal("0"),
+    market: str | None = None,
+    benchmark: str | None = None,
+    seed: int = 42,
+    config_overrides: dict[str, Any] | None = None,
+    decision_time: str = "08:30",
+    history_days: int = 60,
+) -> BacktestResult:
+    """Replay stored intraday bars session by session through `ExecutionEngine.
+    run_intraday`: at `decision_time` (market-local) the strategy's `on_schedule` runs
+    with `backtest: True` (proxy decision, registered as a retrodiction prediction so
+    `on_bar` finds it), then every bar of the session is dispatched with the clock
+    pinned to its close, fills at the bar close +/- slippage, and the engine's flatten
+    rules close the day. Marks come from the latest KNOWN 5m/1d close. Same metrics,
+    baselines and `backtests` row as the daily harness (`execution` says so)."""
+    from sova.execution import intraday
+    from sova.execution.engine import sim_broker_from_bars
+
+    notes: list[str] = []
+    strategy = load_strategy(strategy_key)
+    row = ensure_strategy_row(session, type(strategy))
+    cfg = {
+        **row.config,
+        "bucket_pct": 100,
+        "backtest": True,
+        "intraday_backtest": True,
+        "register_backtest_predictions": True,
+        "intraday_timeframe": timeframe,
+        **(config_overrides or {}),
+    }
+    if universe:
+        cfg["universe"] = list(universe)
+    view = SimpleNamespace(
+        id=row.id,
+        key=row.key,
+        name=row.name,
+        family=row.family,
+        markets=row.markets,
+        status=row.status,
+        config=cfg,
+    )
+    benchmark = benchmark or cfg.get("benchmark") or "SPY"
+    probe_engine = ExecutionEngine(
+        session,
+        broker=SimulatedPaperBroker(price_fn=lambda s, at=None: Decimal(0), allow_closed=True),
+        risk_engine=None,
+        use_allocator=False,
+        now_fn=lambda: datetime.now(UTC),
+        portfolio=_probe_portfolio(session),
+        write_snapshot=False,
+    )
+    symbols = list(universe or strategy.universe(probe_engine.build_context(view)))
+    if not symbols:
+        raise ValueError(f"strategy {strategy_key} has an empty universe")
+    load_symbols = list(dict.fromkeys([*symbols, benchmark]))
+    instruments = {
+        sym: resolve_instrument(
+            session, sym, create=True, asset_class=cfg.get("asset_class", "etf")
+        )
+        for sym in load_symbols
+    }
+    first = instruments[symbols[0]]
+    market = market or mcal.market_for(first.symbol, first.asset_class, first.exchange)
+    sessions = mcal.sessions_between(market, start, end)
+    if not sessions:
+        raise ValueError(f"no {market} sessions between {start} and {end}")
+
+    hist_start = datetime.combine(start - timedelta(days=history_days), time(0), tzinfo=UTC)
+    hist_end = datetime.combine(end + timedelta(days=1), time(23, 59), tzinfo=UTC)
+    history = _History(market)  # 1d bars: benchmark baselines
+    for sym, inst in instruments.items():
+        history.add(sym, _backfill(session, chain, inst, hist_start, hist_end, notes))
+    day_start = datetime.combine(start, time(0), tzinfo=UTC) - timedelta(days=1)
+    day_end = datetime.combine(end, time(23, 59), tzinfo=UTC) + timedelta(days=1)
+    covered = {
+        sym: _backfill_intraday(session, chain, inst, timeframe, day_start, day_end, notes)
+        for sym, inst in instruments.items()
+        if sym in symbols
+    }
+    if not any(covered.values()):
+        raise ValueError(
+            f"no {timeframe} bars for {symbols} between {start} and {end}; run "
+            f"`sova intraday bars {','.join(symbols)} --timeframe {timeframe}` or pass a chain"
+        )
+
+    sp = session.begin_nested()
+    owner = pf.ensure_owner(session)
+    bt_portfolio = Portfolio(
+        owner_id=owner.id,
+        name=f"bt:{strategy_key}:{timeframe}:{uuid.uuid4().hex[:8]}",
+        base_currency="USD",
+        mode="paper",
+        initial_capital=Decimal(str(initial_capital)),
+        reserved_capital=Decimal(str(reserved_capital)),
+    )
+    session.add(bt_portfolio)
+    session.flush()
+
+    clock = {"t": datetime.combine(start, time(0), tzinfo=UTC)}
+    engine = ExecutionEngine(
+        session,
+        broker=SimulatedPaperBroker(price_fn=lambda s, at=None: Decimal(0), allow_closed=True),
+        risk_engine=None,
+        use_allocator=False,
+        now_fn=lambda: clock["t"],
+        portfolio=bt_portfolio,
+        write_snapshot=False,
+        mark_timeframes=("1d", timeframe),
+    )
+    engine.broker = sim_broker_from_bars(
+        session,
+        now_fn=engine.now,
+        timeframes=("1d", timeframe),
+        slippage_bps=Decimal(str(slippage_bps)),
+        fee_per_order=Decimal(str(fee_per_order)),
+    )
+    equity_curve: list[tuple[date, Decimal]] = []
+    totals = {"signals": 0, "approved": 0, "rejected": 0, "filled": 0, "unfilled": 0, "noops": 0}
+    briefs = 0
+    for day in sessions:
+        sess = intraday.session_for_day(market, day)
+        if sess is None:
+            continue
+        clock["t"] = sess.local(decision_time)
+        ctx = engine.build_context(view, now=clock["t"])
+        try:
+            pre = list(strategy.on_schedule(ctx) or [])
+            briefs += 1
+        except Exception as exc:
+            notes.append(f"{day}: on_schedule failed: {type(exc).__name__}: {exc}")
+            pre = []
+        if pre:  # a daily-proxy strategy answering with entries: execute at the open
+            clock["t"] = sess.open + intraday.timeframe_span(timeframe)
+            rep = engine.process(view, pre, now=clock["t"])
+            for k in totals:
+                totals[k] += getattr(rep, k)
+        clock["t"] = sess.close
+        rep = engine.run_intraday(view, now=sess.close, timeframe=timeframe, impl=strategy)
+        for k in totals:
+            totals[k] += getattr(rep, k)
+        snap = pf.snapshot(session, bt_portfolio, sess.close, price_fn=engine.mark)
+        equity_curve.append((day, Decimal(snap.equity)))
+
+    fills = session.execute(
+        select(func.count(Fill.id), func.coalesce(func.sum(Fill.fee), 0))
+        .select_from(Fill)
+        .join(Order, Fill.order_id == Order.id)
+        .where(Order.portfolio_id == bt_portfolio.id)
+    ).one()
+    closed = (
+        session.execute(
+            select(Lot.realized_pnl).where(
+                Lot.portfolio_id == bt_portfolio.id, Lot.closed_at.is_not(None)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    open_at_end = pf.positions_by_symbol(session, bt_portfolio, row.id)
+    wins = sum(1 for p in closed if p is not None and p > 0)
+    initial = float(initial_capital)
+    eq = [float(e) for _, e in equity_curve]
+    metrics = _series_metrics(eq, initial)
+    metrics.update(
+        {
+            "cagr_pct": _cagr_pct(initial, eq[-1], sessions[0], sessions[-1]) if eq else 0.0,
+            "initial_capital": initial,
+            "final_equity": round(eq[-1], 2) if eq else initial,
+            "sessions": len(sessions),
+            "briefs": briefs,
+            "trades": int(fills[0]),
+            "fees": float(fills[1]),
+            "hit_rate": round(wins / len(closed), 4) if closed else None,
+            "closed_lots": len(closed),
+            "open_positions_at_end": {k: str(v) for k, v in open_at_end.items()},
+            **totals,
+            "execution": f"intraday {timeframe} replay: fills at bar close, flat by rule",
+            "slippage_bps": float(slippage_bps),
+            "intraday_coverage_days": covered,
+        }
+    )
+    metrics["baselines"] = _baseline_metrics(history, benchmark, sessions, initial, seed)
+    bh, rnd = metrics["baselines"].get("buy_hold"), metrics["baselines"].get("random")
+    if bh:
+        metrics["sharpe_vs_buy_hold"] = round(metrics["sharpe"] - bh["sharpe"], 4)
+        metrics["excess_return_vs_buy_hold_pct"] = round(
+            metrics["total_return_pct"] - bh["total_return_pct"], 4
+        )
+    if rnd:
+        metrics["sharpe_vs_random"] = round(metrics["sharpe"] - rnd["sharpe"], 4)
+    if open_at_end:
+        notes.append(f"positions still open at the end: {open_at_end} (flatten rule missed?)")
+
+    if persist:
+        sp.commit()
+    else:
+        sp.rollback()
+    bt = Backtest(
+        strategy_id=row.id,
+        period_start=datetime.combine(start, time(0), tzinfo=UTC),
+        period_end=datetime.combine(end, time(0), tzinfo=UTC),
+        universe={"symbols": symbols, "benchmark": benchmark, "market": market},
+        params={
+            **{k: v for k, v in cfg.items() if k != "universe"},
+            "timeframe": timeframe,
+            "decision_time": decision_time,
+            "initial_capital": str(initial_capital),
+            "reserved_capital": str(reserved_capital),
+            "slippage_bps": str(slippage_bps),
+            "fee_per_order": str(fee_per_order),
+            "seed": seed,
+            "persisted_portfolio": bt_portfolio.name if persist else None,
+        },
+        metrics=metrics,
+        status="succeeded",
+        finished_at=datetime.now(UTC),
+    )
+    session.add(bt)
+    session.flush()
+    audit.record(
+        session,
+        actor_kind="system",
+        actor_id="execution.backtest",
+        action="backtest.succeeded",
+        object_type="backtest",
+        object_id=str(bt.id),
+        after={
+            "strategy": strategy_key,
+            "mode": f"intraday:{timeframe}",
+            "total_return_pct": metrics["total_return_pct"],
+            "sharpe": metrics["sharpe"],
+        },
+    )
+    return BacktestResult(
+        backtest_id=bt.id,
+        strategy_key=strategy_key,
+        start=start,
+        end=end,
+        universe=symbols,
+        metrics=metrics,
+        equity_curve=equity_curve,
+        notes=notes,
+        persisted=persist,
+    )

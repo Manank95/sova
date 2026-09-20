@@ -29,6 +29,7 @@ import inspect
 import logging
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
@@ -37,6 +38,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from sova.execution import intraday
 from sova.execution import portfolio as pf
 from sova.execution.fx import FxRateMissing
 from sova.execution.registry import ensure_strategy_row, load_strategy
@@ -162,23 +164,67 @@ def default_allocator(session: Session):
             return None
 
 
+def known_close(
+    session: Session, symbol: str, at: datetime, timeframes: tuple[str, ...] = ("1d",)
+) -> Decimal | None:
+    """Close of the most recent bar KNOWN at `at` across `timeframes` (known-at
+    semantics: a 1d bar counts once its session has closed, an intraday bar once
+    ts + span has passed). With ("1d", "5m") this is the latest 5m close during the
+    session and yesterday's daily close before the first 5m bar completes."""
+    inst = resolve_instrument(session, symbol, create=False)
+    if inst is None:
+        return None
+    market = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange)
+    best: tuple[datetime, Decimal] | None = None
+    for tf in timeframes:
+        rows = (
+            session.execute(
+                select(Bar)
+                .where(Bar.instrument_id == inst.id, Bar.timeframe == tf, Bar.ts <= at)
+                .order_by(Bar.ts.desc())
+                .limit(3)
+            )
+            .scalars()
+            .all()
+        )
+        for b in rows:
+            k = bar_known_at(b, market, tf)
+            if k <= at and (best is None or k > best[0]):
+                best = (k, Decimal(b.close))
+                break
+    return best[1] if best else None
+
+
 def sim_broker_from_bars(
-    session: Session, now: datetime | None = None, allow_closed: bool = False, **kwargs: Any
+    session: Session,
+    now: datetime | None = None,
+    allow_closed: bool = False,
+    now_fn: Callable[[], datetime] | None = None,
+    timeframes: tuple[str, ...] = ("1d",),
+    **kwargs: Any,
 ):
-    """Strict SimulatedPaperBroker priced from the latest stored 1d close at or before
-    the evaluation time. `allow_closed` is an explicit owner choice (smoke runs)."""
+    """Strict SimulatedPaperBroker priced from stored bars. Default: the latest stored
+    1d close at or before the evaluation time (P3 semantics). With `timeframes`
+    including an intraday frame (e.g. ("1d", "5m")) the reference price is the close
+    of the latest bar KNOWN at the evaluation time, so intraday fills happen at the
+    bar's close +/- slippage. `now_fn` (e.g. `engine.now`) lets the broker follow a
+    clock the caller pins per bar; `now` is the legacy fixed clock. `allow_closed` is
+    an explicit owner choice (smoke runs)."""
     from sova.providers.broker.sim import SimulatedPaperBroker
 
+    use_known_at = any(tf != "1d" for tf in timeframes)
+
     def price_fn(symbol: str, at: datetime | None = None) -> Decimal | None:
+        ref = at or (now_fn() if now_fn is not None else now)
+        if use_known_at:
+            return known_close(session, symbol, ref or datetime.now(UTC), timeframes)
         inst = resolve_instrument(session, symbol, create=False)
-        px = pf.latest_close(session, inst, at or now) if inst is not None else None
+        px = pf.latest_close(session, inst, ref) if inst is not None else None
         return Decimal(px) if px is not None else None
 
+    clock = now_fn if now_fn is not None else ((lambda: now) if now is not None else None)
     return SimulatedPaperBroker(
-        price_fn=price_fn,
-        allow_closed=allow_closed,
-        now_fn=(lambda: now) if now is not None else None,
-        **kwargs,
+        price_fn=price_fn, allow_closed=allow_closed, now_fn=clock, **kwargs
     )
 
 
@@ -206,10 +252,17 @@ class ExecutionEngine:
         use_allocator: bool = True,
         defer_when_closed: bool = False,
         strict_marks: bool = False,
+        mark_timeframes: tuple[str, ...] = ("1d",),
     ):
         self.session = session
         self.broker = broker
         self.risk = risk_engine
+        # Timeframes `mark()` may price from (known-at semantics). ("1d",) keeps the P3
+        # behaviour; intraday runs add "5m"/"1m" so marks follow the session.
+        self.mark_timeframes = tuple(mark_timeframes) or ("1d",)
+        # Set while a structural close (flatten / holding-limit) is being processed: the
+        # risk engine is not consulted for closes that only reduce exposure.
+        self._structural_close: str | None = None
         if allocator is not None:
             self.allocator = allocator
         else:
@@ -279,7 +332,10 @@ class ExecutionEngine:
                 return Decimal(px)
         if self.strict_marks:
             return None
-        known = self._known_bars(symbol, 1, "1d", now or self.now())
+        now = now or self.now()
+        if self.mark_timeframes != ("1d",):
+            return known_close(self.session, symbol, now, self.mark_timeframes)
+        known = self._known_bars(symbol, 1, "1d", now)
         return Decimal(known[-1].close) if known else None
 
     def _known_bars(self, symbol: str, n: int, timeframe: str, now: datetime) -> list[Bar]:
@@ -555,8 +611,10 @@ class ExecutionEngine:
         signals = strategy.on_schedule(ctx)
         return self.process(row, signals)
 
-    def process(self, strategy_row, signals: list[SignalSpec]) -> RunReport:
-        now = self.now()
+    def process(
+        self, strategy_row, signals: list[SignalSpec], now: datetime | None = None
+    ) -> RunReport:
+        now = now or self.now()
         report = RunReport(strategy_key=strategy_row.key, portfolio_id=self.portfolio.id)
         val = pf.valuation(self.session, self.portfolio, now, price_fn=self.mark)
         bucket, source = self.bucket_notional(strategy_row, now, val.equity)
@@ -572,6 +630,314 @@ class ExecutionEngine:
             self._snapshot(strategy_row.key, now, report)
         self.session.flush()
         return report
+
+    # ---------------------------------------------------------------- intraday
+    @contextmanager
+    def _pinned(self, at: datetime):
+        """Run with the engine clock pinned to `at` (a bar's close): every row the
+        block writes — signal, decision, order, fill, lot — is stamped with the bar
+        time, and a sim broker built with `now_fn=engine.now` prices/gates at it."""
+        saved = (self._now_fn, self._sim_clock)
+        self._now_fn, self._sim_clock = (lambda: at), True
+        try:
+            yield
+        finally:
+            self._now_fn, self._sim_clock = saved
+
+    def _strategy_row(self, strategy, impl=None):
+        """(implementation, strategies row) from a key, a row or a backtest view.
+        `impl` lets callers pass an instance that is not in the registry (tests)."""
+        if isinstance(strategy, str):
+            impl = impl or load_strategy(strategy)
+            return impl, ensure_strategy_row(self.session, type(impl))
+        return impl or load_strategy(strategy.key), strategy
+
+    @staticmethod
+    def _cfg(strategy_obj, row, key: str, default: Any = None) -> Any:
+        """Strategy parameter: DB config, then the class attribute/default_config."""
+        cfg = getattr(row, "config", None) or {}
+        if key in cfg:
+            return cfg[key]
+        defaults = getattr(strategy_obj, "default_config", None) or {}
+        if key in defaults:
+            return defaults[key]
+        return getattr(strategy_obj, key, default)
+
+    def _tick_cursor(self, row, session_day: str) -> dict[str, datetime]:
+        """Per-symbol timestamp of the last intraday bar dispatched to the strategy in
+        this session (from the latest `strategy.intraday_tick` audit row)."""
+        entry = self.session.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.object_type == "strategy",
+                AuditLog.object_id == str(row.id),
+                AuditLog.action == "strategy.intraday_tick",
+                AuditLog.context["portfolio_id"].astext == str(self.portfolio.id),
+                AuditLog.context["session_date"].astext == session_day,
+            )
+            .order_by(AuditLog.ts.desc(), AuditLog.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if entry is None:
+            return {}
+        raw = (entry.after or {}).get("last_bar_ts") or {}
+        return {sym: datetime.fromisoformat(ts) for sym, ts in raw.items()}
+
+    def run_intraday(
+        self,
+        strategy,
+        now: datetime | None = None,
+        timeframe: str | None = None,
+        symbols: list[str] | None = None,
+        impl=None,
+    ) -> RunReport:
+        """Dispatch `on_bar` for every intraday bar of the current session that is
+        newer than the last one processed (per symbol) and known by `now`, in time
+        order across symbols. Each bar is processed with the clock pinned to its close
+        (ts + span), so `ctx.bars` cannot see later bars and fills are stamped at the
+        bar's close. Afterwards the flatten rules run: the strategy's `flat_by` and
+        the structural leveraged holding limit (`enforce_holding_limits`). The cursor
+        is persisted as a `strategy.intraday_tick` audit row so the worker can call
+        this every five minutes without re-dispatching bars.
+
+        `strategy` is a key or a strategies row/view. Outside a session (weekend,
+        holiday, pre-open) nothing is dispatched and the report says why."""
+        strategy_obj, row = self._strategy_row(strategy, impl)
+        wall = now or self.now()
+        report = RunReport(strategy_key=row.key, portfolio_id=self.portfolio.id)
+        tf = timeframe or self._cfg(strategy_obj, row, "intraday_timeframe", "5m")
+        market = (
+            self._cfg(strategy_obj, row, "market")
+            or ((getattr(strategy_obj, "markets", None) or ["US"])[0])
+        )
+        sess = intraday.current_session(market, wall)
+        if sess is None:
+            report.notes.append(f"{market}: no session on {wall.date()}")
+            return report
+        if wall < sess.open:
+            report.notes.append(f"{market}: session opens {sess.open.isoformat()}; nothing to do")
+            return report
+        upto = min(wall, sess.close)
+        day = sess.day.isoformat()
+        cursor = self._tick_cursor(row, day)
+
+        with self._pinned(upto):
+            ctx = self.build_context(row, now=upto)
+            watch_fn = getattr(strategy_obj, "intraday_symbols", None)
+            watch = list(symbols or (watch_fn(ctx) if watch_fn else strategy_obj.universe(ctx)))
+            held = pf.positions_by_symbol(self.session, self.portfolio, row.id)
+            for sym in held:
+                if sym not in watch:
+                    watch.append(sym)
+
+        queue: list[tuple[datetime, str, Bar]] = []
+        for sym in watch:
+            inst = self.instrument(sym)
+            if inst is None:
+                continue
+            mkt = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange)
+            since = cursor.get(sym)
+            stmt = select(Bar).where(
+                Bar.instrument_id == inst.id,
+                Bar.timeframe == tf,
+                Bar.ts >= sess.open,
+                Bar.ts < sess.close,
+                Bar.ts <= upto,
+            )
+            if since is not None:
+                stmt = stmt.where(Bar.ts > since)
+            for b in self.session.execute(stmt.order_by(Bar.ts)).scalars():
+                k = bar_known_at(b, mkt, tf)
+                if k <= upto:
+                    queue.append((k, sym, b))
+        queue.sort(key=lambda q: (q[0], q[1]))
+
+        last_ts: dict[str, datetime] = dict(cursor)
+        for k, sym, bar in queue:
+            with self._pinned(k):
+                ctx = self.build_context(row, now=k)
+                try:
+                    signals = list(strategy_obj.on_bar(ctx, sym, bar) or [])
+                except Exception as exc:  # one bad bar must not stop the session
+                    log.exception("on_bar failed for %s %s", row.key, sym)
+                    report.notes.append(f"{sym} {bar.ts.isoformat()}: {type(exc).__name__}: {exc}")
+                    signals = []
+                if signals:
+                    self._merge(report, self.process(row, signals, now=k))
+            last_ts[sym] = bar.ts
+        report.notes.append(f"{len(queue)} {tf} bars dispatched up to {upto.isoformat()}")
+        if queue:
+            audit.record(
+                self.session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action="strategy.intraday_tick",
+                object_type="strategy",
+                object_id=str(row.id),
+                after={
+                    "last_bar_ts": {s: t.isoformat() for s, t in last_ts.items()},
+                    "bars": len(queue),
+                    "timeframe": tf,
+                },
+                context={
+                    "strategy": row.key,
+                    "portfolio_id": str(self.portfolio.id),
+                    "session_date": day,
+                },
+            )
+
+        # Flatten rules (engine-enforced even when the strategy forgot).
+        flat_by = self._cfg(strategy_obj, row, "flat_by")
+        if flat_by:
+            deadline = intraday.flatten_deadline(sess, str(flat_by))
+            if upto >= deadline:
+                self._merge(report, self.flatten(row, now=upto, reason=f"flat_by {flat_by}"))
+        self._merge(report, self.enforce_holding_limits(now=upto, strategy_row=row))
+        if self.write_snapshot and (report.filled or report.partial):
+            with self._pinned(upto):
+                self._snapshot(row.key, upto, report)
+        self.session.flush()
+        return report
+
+    def flatten(
+        self,
+        strategy,
+        now: datetime | None = None,
+        reason: str = "flat_by",
+        symbols: list[str] | None = None,
+    ) -> RunReport:
+        """Close every open position of one strategy (or only `symbols`) at `now`
+        through the normal signal -> decision -> order -> fill chain, with the clock
+        pinned to `now`. The risk engine is not consulted (a close only reduces
+        exposure; see `_process_one`) and every order gets an `order.flatten` audit
+        row carrying the reason."""
+        row = (
+            ensure_strategy_row(self.session, type(load_strategy(strategy)))
+            if isinstance(strategy, str)
+            else strategy
+        )
+        at = now or self.now()
+        held = pf.positions_by_symbol(self.session, self.portfolio, row.id)
+        targets = [s for s, q in held.items() if q > 0 and (symbols is None or s in symbols)]
+        if not targets:
+            return RunReport(strategy_key=row.key, portfolio_id=self.portfolio.id)
+        signals = [
+            SignalSpec(
+                symbol=s,
+                action="close",
+                strength=1.0,
+                horizon="hours",
+                rationale=f"engine flatten: {reason}",
+            )
+            for s in sorted(targets)
+        ]
+        saved_snapshot, self.write_snapshot = self.write_snapshot, False
+        self._structural_close = reason
+        try:
+            with self._pinned(at):
+                rep = self.process(row, signals, now=at)
+        finally:
+            self._structural_close = None
+            self.write_snapshot = saved_snapshot
+        for oid in rep.order_ids:
+            order = self.session.get(Order, oid)
+            audit.record(
+                self.session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action="order.flatten",
+                object_type="order",
+                object_id=str(oid),
+                after={
+                    "reason": reason,
+                    "status": order.status if order else None,
+                    "quantity": str(order.quantity) if order else None,
+                },
+                context={
+                    "strategy": row.key,
+                    "portfolio_id": str(self.portfolio.id),
+                    "at": at.isoformat(),
+                },
+            )
+        rep.notes.append(f"flatten ({reason}): {len(targets)} position(s) -> {rep.filled} filled")
+        return rep
+
+    def enforce_holding_limits(
+        self,
+        now: datetime | None = None,
+        strategy_row=None,
+        close_buffer_minutes: int = intraday.DEFAULT_CLOSE_BUFFER_MINUTES,
+    ) -> RunReport:
+        """Structural guard for instruments with `constraints.max_holding_days` (3x
+        ETFs: 1): close them regardless of what the strategy did once the session is
+        within `close_buffer_minutes` of its close, or as soon as the market is open
+        when a lot has already been held for `max_holding_days` sessions (a missed
+        flatten yesterday). Manual (strategy-less) positions are the owner's and are
+        only reported."""
+        at = now or self.now()
+        report = RunReport(
+            strategy_key=strategy_row.key if strategy_row is not None else "*",
+            portfolio_id=self.portfolio.id,
+        )
+        from sova.models import Strategy
+
+        rows = pf.open_positions(self.session, self.portfolio)
+        due: dict[Any, list[tuple[str, str]]] = {}
+        for pos, inst in rows:
+            if strategy_row is not None and pos.strategy_id != strategy_row.id:
+                continue
+            max_days = (inst.constraints or {}).get("max_holding_days")
+            if max_days is None:
+                continue
+            market = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange)
+            if not mcal.is_open(market, at):
+                continue  # nothing can be closed while the market is shut
+            sess = intraday.current_session(market, at)
+            why = None
+            if sess is not None and at >= sess.close - timedelta(minutes=close_buffer_minutes):
+                why = (
+                    f"max_holding_days={max_days}: {inst.symbol} must be flat before the "
+                    f"{market} close {sess.close.isoformat(timespec='minutes')}"
+                )
+            else:
+                lots = pf.open_lots(self.session, self.portfolio, pos.strategy_id, inst)
+                held = max(
+                    (intraday.sessions_held(market, lot.opened_at, at) for lot in lots), default=0
+                )
+                if held >= int(max_days):
+                    why = (
+                        f"max_holding_days={max_days}: {inst.symbol} lot held {held} "
+                        f"session(s); closing at the first open"
+                    )
+            if why is None:
+                continue
+            if pos.strategy_id is None:
+                report.notes.append(f"manual position {inst.symbol}: {why} (owner's call)")
+                continue
+            due.setdefault(pos.strategy_id, []).append((inst.symbol, why))
+        for sid, items in due.items():
+            row = strategy_row if strategy_row is not None and strategy_row.id == sid else None
+            row = row or self.session.get(Strategy, sid)
+            if row is None:
+                continue
+            reason = "; ".join(w for _, w in items)
+            self._merge(
+                report,
+                self.flatten(row, now=at, reason=reason, symbols=[s for s, _ in items]),
+            )
+        return report
+
+    @staticmethod
+    def _merge(into: RunReport, other: RunReport) -> None:
+        for f in dataclasses.fields(RunReport):
+            v = getattr(other, f.name)
+            if isinstance(v, int) and not isinstance(v, bool):
+                setattr(into, f.name, getattr(into, f.name) + v)
+            elif isinstance(v, list):
+                getattr(into, f.name).extend(v)
+        for name in ("snapshot_id", "equity", "cash"):
+            if getattr(other, name) is not None:
+                setattr(into, name, getattr(other, name))
 
     def fill_pending(self, strategy_key: str | None = None) -> RunReport:
         """Submit orders left in status 'new' (deferred while the market was closed)
@@ -766,7 +1132,15 @@ class ExecutionEngine:
         # 3./4. ProposedTrade -> RiskEngine -> Decision (approved or rejected, never dropped)
         risk_results: list[dict[str, Any]] = []
         approved = sizing.ok
-        if approved and self.risk is not None:
+        if approved and self._structural_close and sizing.side == "sell":
+            risk_results = [
+                _check(
+                    "structural_close",
+                    True,
+                    f"risk engine not consulted: engine-initiated close ({self._structural_close})",
+                )
+            ]
+        elif approved and self.risk is not None:
             proposal = make_proposal(
                 portfolio_id=self.portfolio.id,
                 symbol=spec.symbol,

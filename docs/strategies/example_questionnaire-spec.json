@@ -1,0 +1,295 @@
+{
+  "chunks": 1,
+  "elicited_at": "2026-09-20T00:35:50.149211+00:00",
+  "elicitor_version": "1",
+  "key": "example_questionnaire",
+  "missing_skills": [],
+  "model": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+  "skill_versions": {
+    "agent.strategy_elicitor": "f613dd1e-e116-4a55-bbf8-11083e4178d2",
+    "seed.08-india-markets": "c55a5ebe-a18c-4ef4-8ec0-b1b098c16990",
+    "seed.10-analyst-standards": "1f235c0e-7c58-413f-adbd-d2378b6276e6"
+  },
+  "source_name": "docs/strategies/intake/example-questionnaire.md",
+  "source_sha256": "171340272cec78cd9494ad70943f7e536796716c54d572b064be8613c3f339fa",
+  "spec": {
+    "ambiguities": [
+      {
+        "assumed_default": "3 consecutive fiscal years",
+        "question": "When you say 'profitable for several years', do you mean 3 years, 4 years, or 5 years of consecutive PAT > 0?",
+        "why_it_matters": "5 years excludes IPOs and turnarounds; 2 years permits cyclicals. Affects universe size by ~30–50%."
+      },
+      {
+        "assumed_default": "40% promoter stake minimum",
+        "question": "What is 'a big chunk' for promoter ownership? Is 35%, 40%, 45% or 50% the minimum threshold?",
+        "why_it_matters": "At 35%, PE/institutional-dominated small caps qualify; at 50%, only closely-held names. 40% is de facto control threshold in India."
+      },
+      {
+        "assumed_default": "Debt/Equity ≤ 0.5x",
+        "question": "For 'low debt', should the cap be Debt/Equity ratio or another metric (e.g., Debt/EBITDA ≤ 2x, Interest Coverage ≥ 4x)?",
+        "why_it_matters": "D/E is simple and observable; D/EBITDA is more informative but requires EBITDA quality checks. 0.5 admits sound small caps; 0.3 is very restrictive."
+      },
+      {
+        "assumed_default": "Any promoter open-market sale ≥ ₹10 lakh in 90 days triggers review; bulk deals >₹10 crore trigger immediate exit",
+        "question": "When promoters sell, should any size transaction trigger review, or only sales above a threshold (e.g., >5% of promoter holding)?",
+        "why_it_matters": "Tiny trims vs strategic exits. Default is sensitive; higher threshold misses important signals."
+      },
+      {
+        "assumed_default": "Remaining 50% held at original thesis unless exit rules fire; not re-screened on price alone",
+        "question": "If a stock doubles and you sell 50%, what happens to the remaining 50%? Do you re-screen it against entry rules?",
+        "why_it_matters": "Clarifies 'let winners run' bias. Determines if a now-expensive stock (P/E 25) with ≥15% growth is kept or sold."
+      },
+      {
+        "assumed_default": "At 24 months, manual re-evaluation optional; at 36 months, hard time-stop triggers re-screening of all entry rules",
+        "question": "At the 2–3 year re-check, do you re-apply all entry filters (P/E, growth, promoter, debt) or only check for red flags?",
+        "why_it_matters": "Determines if a re-rated (expensive) stock is held if growth persists, or sold by rule."
+      },
+      {
+        "assumed_default": "Two years from backtest/entry date (point-in-time); controls for lock-in expiry supply shocks",
+        "question": "You said skip 'listed in the last two years'. Does this mean 2 years from today or from backtest date (point-in-time)?",
+        "why_it_matters": "Prevents lookahead bias and avoids 6/18-month post-IPO lock-in expiry events."
+      },
+      {
+        "assumed_default": "Mid-term resignation (Reg 30 within results window) excludes; planned AGM rotation is permitted",
+        "question": "For auditor changes, should mid-term resignation exclude the company, or only the normal AGM rotation?",
+        "why_it_matters": "Mid-tenure exits are SEBI red flags. Planned rotations are mechanical. Default treats former as veto."
+      },
+      {
+        "assumed_default": "Exclude if SEBI issued penalty ≥₹10 lakh or direction on substantive violations (insider trading, disclosure, accounting) within 5 years",
+        "question": "What is 'any SEBI case'? Should minor penalties (late-filing fines) exclude, or only substantive enforcement?",
+        "why_it_matters": "Minor fines are noise; substantive enforcement signals governance risk and legal drag."
+      },
+      {
+        "assumed_default": "Promoter selling = full exit immediately; overrides doubling rule",
+        "question": "If both exit conditions fire (stock doubles AND promoter sells same week), which takes priority?",
+        "why_it_matters": "Promoter selling often precedes declines; default biases toward the stronger signal."
+      },
+      {
+        "assumed_default": "Equal weight at entry; allowed to drift; no forced rebalancing (turnover minimized)",
+        "question": "Are the 8–10 stocks equal-weight (rebalanced quarterly) or allowed to drift with prices?",
+        "why_it_matters": "Rebalancing adds costs; drift is passive. Default is passive-only entry weighting."
+      }
+    ],
+    "confidence_in_spec": 0.72,
+    "data_requirements": [
+      "Daily OHLCV price and volume history with delisting-inclusive data; minimum 3-year history for NSE ₹500–10,000 crore names",
+      "Point-in-time fundamentals (as first reported / Reg 33 dates): P/E, revenue, CAGR, PAT, Debt, Equity, D/E ratio",
+      "Shareholding patterns (quarterly within 21 days of quarter-end): promoter %, pledge %, historical trend",
+      "Promoter insider trades (PIT Reg 7): open-market sales, OFS, block-deal disclosures with dates and quantities",
+      "Bulk and block deals (NSE/BSE daily): counterparty identities, quantity, price, date",
+      "Auditor changes and Reg 30 filings: resignation notices, material events, filing dates",
+      "SEBI enforcement database: penalty orders, directions within 5 years",
+      "IPO dates and lock-in expiry schedules from NSE/BSE listing history"
+    ],
+    "entry_rules": [
+      {
+        "note": "",
+        "parameters": [
+          {
+            "default": 15,
+            "name": "pe_max",
+            "sweep_max": 20.0,
+            "sweep_min": 10.0,
+            "unit": "x"
+          }
+        ],
+        "proxy": "trailing P/E ≤ pe_max",
+        "rule_text": "Cheap to me is a P/E below 15",
+        "well_defined": true
+      },
+      {
+        "note": "Owner said 'several years'; default of 3 is a standard proxy for this language",
+        "parameters": [
+          {
+            "default": 3,
+            "name": "k",
+            "sweep_max": 5.0,
+            "sweep_min": 2.0,
+            "unit": "years"
+          }
+        ],
+        "proxy": "PAT > 0 in each of the last k fiscal years (as first reported)",
+        "rule_text": "I look for companies that are cheap and have been profitable for several years",
+        "well_defined": false
+      },
+      {
+        "note": "",
+        "parameters": [
+          {
+            "default": 15,
+            "name": "g_min",
+            "sweep_max": 25.0,
+            "sweep_min": 10.0,
+            "unit": "%"
+          },
+          {
+            "default": 3,
+            "name": "lookback_years",
+            "sweep_max": 5.0,
+            "sweep_min": 2.0,
+            "unit": "years"
+          }
+        ],
+        "proxy": "revenue CAGR over 3 years ≥ g_min",
+        "rule_text": "I also want sales growing, say 15% a year or more over the last three years",
+        "well_defined": true
+      },
+      {
+        "note": "'Big chunk' is subjective; 40% is a standard threshold for promoter control in India",
+        "parameters": [
+          {
+            "default": 40,
+            "name": "ps_min",
+            "sweep_max": 55.0,
+            "sweep_min": 30.0,
+            "unit": "%"
+          }
+        ],
+        "proxy": "promoter stake ≥ ps_min AND promoter pledge = 0",
+        "rule_text": "The promoters should own a big chunk of the company and should not have pledged their shares",
+        "well_defined": false
+      },
+      {
+        "note": "'Too much' is subjective; 0.5 D/E is a conservative default for quality small caps",
+        "parameters": [
+          {
+            "default": 0.5,
+            "name": "de_max",
+            "sweep_max": 1.0,
+            "sweep_min": 0.3,
+            "unit": "x"
+          }
+        ],
+        "proxy": "Debt/Equity ≤ de_max",
+        "rule_text": "Debt should be low — I don't like companies with too much debt",
+        "well_defined": false
+      }
+    ],
+    "exit_rules": [
+      {
+        "note": "",
+        "parameters": [
+          {
+            "default": 2.0,
+            "name": "target_multiple",
+            "sweep_max": 3.0,
+            "sweep_min": 1.5,
+            "unit": "x"
+          },
+          {
+            "default": 0.5,
+            "name": "sell_fraction",
+            "sweep_max": 1.0,
+            "sweep_min": 0.25,
+            "unit": "fraction"
+          }
+        ],
+        "proxy": "when close ≥ 2.0 × average cost, sell 50% of position",
+        "rule_text": "When the stock has doubled I sell half",
+        "well_defined": true
+      },
+      {
+        "note": "Owner did not specify timing; 90 days is a standard sliding window for promoter action",
+        "parameters": [
+          {
+            "default": 90,
+            "name": "lookback_days",
+            "sweep_max": 180.0,
+            "sweep_min": 30.0,
+            "unit": "days"
+          }
+        ],
+        "proxy": "any promoter open-market sale, OFS, or block deal disclosed in last lookback_days, exit entire position",
+        "rule_text": "If the promoters start selling their shares, I get out completely",
+        "well_defined": false
+      },
+      {
+        "note": "Qualitative rule; requires both event trigger and narrative assessment",
+        "parameters": [],
+        "proxy": "Reg 30 disclosure of major M&A, segment entry → manual review + LLM narrative-change detection",
+        "rule_text": "If a company's story changes — a big acquisition, a new business I don't understand — I sell",
+        "well_defined": false
+      },
+      {
+        "note": "Owner said 'two or three years'; default midpoint is 30 months, cap at 36",
+        "parameters": [
+          {
+            "default": 24,
+            "name": "h_min",
+            "sweep_max": 36.0,
+            "sweep_min": 12.0,
+            "unit": "months"
+          },
+          {
+            "default": 36,
+            "name": "h_max",
+            "sweep_max": 60.0,
+            "sweep_min": 24.0,
+            "unit": "months"
+          }
+        ],
+        "proxy": "time-stop exit at h_max months unless thesis intact; minimum hold h_min months",
+        "rule_text": "Otherwise I hold for two or three years and then re-check",
+        "well_defined": false
+      }
+    ],
+    "family": "long_term",
+    "filters": [
+      "Exclude if auditor changed in last 2 fiscal years (mid-term resignation; Reg 30 checked)",
+      "Exclude if any SEBI enforcement case (penalty order or directive) against promoter/directors in last 5 years",
+      "Exclude if listed on NSE/BSE in last 24 months (IPO date from regulatory records)",
+      "Exclude banks and NBFCs per owner statement",
+      "Exclude NSE Emerge, BSE SME, BE/T2T, ASM/GSM-listed by default"
+    ],
+    "holding_period": "Minimum 24 months (soft, re-evaluation permitted); hard stop at 36 months unless thesis is re-confirmed.",
+    "injection_suspected": false,
+    "llm_steps": [
+      {
+        "output": "Model scores narrative coherence (0–1 scale) by comparing entry thesis to recent Reg 30 M&A/segment announcements and management commentary. Outputs change_score and two evidence claims.",
+        "question": "How should the system detect material story change or new business outside owner's expertise?",
+        "rule_text": "If a company's story changes — a big acquisition, a new business I don't understand — I sell",
+        "scoring": "change_score ≥ 0.65 triggers manual review alert; later calibrated against post-announcement 3-month returns vs index as secondary validation (not live veto without owner approval)."
+      }
+    ],
+    "markets": [
+      "NSE"
+    ],
+    "max_positions": 10,
+    "name": "Small-cap value with promoter discipline",
+    "position_sizing": "Equal weight across 8–10 positions: w_i = min(0.15, 1 / actual_positions). Never exceeds 15% per position.",
+    "risks": [
+      "**Survivorship bias**: universe from NSE ₹500–10,000 crore mainboard. Small/mid caps delist and merge; delisting-inclusive price history mandatory.",
+      "**Lookahead / restatement**: fundamentals must be as first reported on Reg 33 filing date (45 days post-quarter), not restated. Use point-in-time snapshots by results date.",
+      "**Data availability**: shareholding patterns, pledge disclosures and promoter trades reliable from NSE/BSE since ~2010 for mainboard. Pre-2010 data sparse.",
+      "**Liquidity and circuit limits**: ₹500–10,000 crore band includes illiquid names with 20-day ADV < ₹5 crore. 50% exits face slippage. 2% daily circuit can block exits.",
+      "**IPO-lock timing**: promoter lock-in expires 6 months post-listing; anchor at 30/90 days. 24-month filter assumes accurate listing dates from NSE.",
+      "**Promoter pledge mechanics**: pledge rises can trigger lender invocation (not publicly disclosed). Rises >50% of holding flagged as veto; actual invocations disclosed post-facto.",
+      "**Narrative-change LLM risk**: model assessment of 'story change' is subjective; high false-positive/negative risk. Default triggers manual review, not automated exit.",
+      "**Results-season timing**: results drop within 45-day post-quarter window; entry/exit off-limits 21 days post-quarter-end (Reg 29 blackout).",
+      "**Cash-flow quality**: owner does not explicitly screen CFO/PAT or RPT growth; PAT>0 with CFO/PAT <0.6 for years is hidden red flag. Secondary screen recommended."
+    ],
+    "summary": "Owner buys small/mid-cap NSE companies (₹500–10,000 crore) with trailing P/E ≤ 15, revenue CAGR ≥ 15% over 3 years, profitable for several years, promoter ownership high with zero pledge, and low debt. Holds 8–10 stocks, max 15% per position. Exits when stock doubles (sell 50%) or if promoters sell (exit completely) or on narrative change. Re-checks at 2–3 years. Avoids banks, NBFCs, recent IPOs, auditor changes, SEBI cases.",
+    "universe": {
+      "cap_max": 10000.0,
+      "cap_min": 500.0,
+      "cap_unit": "INR crore",
+      "exchanges": [
+        "NSE"
+      ],
+      "explicit_symbols": [],
+      "liquidity_floor": "NSE listed, liquid enough for ₹500–10,000 crore cap band (default ADV ≥ ₹5 crore for midcaps)",
+      "notes": "Excludes NSE Emerge, BSE SME, BE/T2T series, ASM/GSM-listed names by default. Only mainboard NSE.",
+      "sector_exclusions": [
+        "banks",
+        "NBFCs"
+      ]
+    }
+  },
+  "stub": false,
+  "usage": {
+    "cache_read": 15211,
+    "cache_write": 15211,
+    "input": 9793,
+    "output": 9580
+  }
+}

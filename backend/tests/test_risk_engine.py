@@ -33,7 +33,11 @@ from tests.conftest import requires_db
 
 pytestmark = requires_db
 
-NOW = datetime.now(UTC).replace(microsecond=0)
+# Pinned mid-day clock: every evaluate() call passes now=NOW and all fixtures are built
+# relative to it, so "opened today"/"today's P&L" cannot straddle a UTC midnight when the
+# suite runs at 00:xx UTC (it did, on 2026-09-20). Instruments are crypto (24/7), so the
+# weekday is irrelevant (lessons/0008).
+NOW = datetime(2026, 9, 16, 15, 0, tzinfo=UTC)
 TODAY0 = NOW.replace(hour=0, minute=0, second=0)
 
 
