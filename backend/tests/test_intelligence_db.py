@@ -29,6 +29,7 @@ from sova.models import (
     Edge,
     Event,
     Instrument,
+    Prediction,
     PredictionEvidence,
 )
 from tests.conftest import requires_db
@@ -303,6 +304,66 @@ def test_scorer_hit_miss_brier_and_calibration(db_session):
     row = next(r for r in table if r["agent"] == agent.key)
     assert row["n"] == 2 and row["hit_rate"] == 0.5 and abs(row["mean_brier"] - 0.2) < 1e-6
     assert row["reliability"]
+
+
+def _scored(session, agent, inst, *, market, horizon_end, scored_at, n, hit=True):
+    """`n` scored live predictions written straight into the ledger (the scorer's
+    output shape) so the calibration table can be exercised without bars."""
+    for _ in range(n):
+        session.add(
+            Prediction(
+                claim=f"calib {uuid.uuid4().hex[:6]}",
+                instrument_id=inst.id,
+                market=market,
+                direction="up",
+                horizon_start=horizon_end - timedelta(days=2),
+                horizon_end=horizon_end,
+                confidence=Decimal("0.6"),
+                registered_at=horizon_end - timedelta(days=2),
+                status="scored",
+                mode="live",
+                rationale="synthetic",
+                agent_id=agent.id,
+                outcome={"hit": hit},
+                brier=Decimal("0.16") if hit else Decimal("0.36"),
+                scored_at=scored_at,
+            )
+        )
+    session.flush()
+
+
+def test_calibration_table_is_point_in_time_and_market_scoped(db_session):
+    """Verifier M2: `as_of` counts only outcomes whose horizon had ended AND that had
+    been scored by then; `market` keeps predictions whose label or whose instrument's
+    calendar market is in the set."""
+    agent = Agent(key=f"research.pit{uuid.uuid4().hex[:4]}", name="t", kind="research")
+    db_session.add(agent)
+    db_session.flush()
+    crypto = _instrument(db_session)  # calendar market CRYPTO
+    fx = _instrument(db_session, asset_class="forex")  # calendar market FX
+    ended = NOW - timedelta(days=2)
+    scored = NOW - timedelta(days=1)  # scored a day after the horizon ended
+    _scored(db_session, agent, crypto, market="COMMODITY", horizon_end=ended, scored_at=scored, n=3)
+    _scored(db_session, agent, fx, market="FX", horizon_end=ended, scored_at=scored, n=2)
+
+    def row(**kw):
+        table = calibration_table(db_session, group_by="agent", mode="live", **kw)
+        return next((r for r in table if r["agent"] == agent.key), None)
+
+    assert row()["n"] == 5  # no as_of: every scored row (live tables, allocator)
+    assert row(as_of=NOW)["n"] == 5
+    assert row(as_of=NOW - timedelta(days=3)) is None  # nothing had matured
+    # horizon over but the score not yet written: unknown as of that moment
+    assert row(as_of=NOW - timedelta(hours=36)) is None
+    assert row(as_of=scored)["n"] == 5  # inclusive at the scoring instant
+    # market scoping: by label, by the instrument's calendar market, case-insensitive
+    assert row(market="FX")["n"] == 2
+    assert row(market=["COMMODITY"])["n"] == 3
+    assert row(market="crypto")["n"] == 3
+    assert row(market=["fx", "CRYPTO"])["n"] == 5
+    assert row(market="NSE") is None
+    assert row(market=[])["n"] == 5  # empty list -> no filter
+    assert row(as_of=NOW, market="FX")["n"] == 2 and row(as_of=ended, market="FX") is None
 
 
 # ------------------------------------------------------- verifier follow-ups

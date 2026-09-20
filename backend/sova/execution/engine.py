@@ -35,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from sova.execution import intraday
@@ -97,7 +97,7 @@ class RunReport:
     unfilled: int = 0  # orders that ended (or are still working) with no fill
     pending: int = 0  # deferred to the next session open
     reconciled: int = 0  # in-flight orders polled at the broker
-    cancelled: int = 0  # accepted orders the broker later cancelled/expired/rejected
+    cancelled: int = 0  # broker cancels/expiries/rejects, or pending buys a flatten cancelled
     holds: int = 0
     noops: int = 0
     signal_ids: list[uuid.UUID] = field(default_factory=list)
@@ -253,6 +253,7 @@ class ExecutionEngine:
         defer_when_closed: bool = False,
         strict_marks: bool = False,
         mark_timeframes: tuple[str, ...] = ("1d",),
+        sim_clock: bool | None = None,
     ):
         self.session = session
         self.broker = broker
@@ -268,9 +269,11 @@ class ExecutionEngine:
         else:
             self.allocator = default_allocator(session) if use_allocator else None
         self._now_fn = now_fn
-        # A supplied clock means "simulated time": fills are stamped with it, not with
-        # the broker's wall clock.
-        self._sim_clock = now_fn is not None
+        # Simulated time (backtests, `--now`): fills are stamped with the engine clock
+        # and `ctx.predictions` is "as of now" (retrodictions by as_of, no status
+        # filter). Decided ONCE here — an explicit `sim_clock` or a supplied `now_fn`;
+        # `_pinned` (intraday bars, flatten) moves only the clock, never this flag.
+        self._sim_clock = bool(sim_clock) if sim_clock is not None else now_fn is not None
         self.portfolio = portfolio or pf.ensure_default_portfolio(session)
         self._mark_fn = mark_fn
         # strict: a symbol `mark_fn` cannot price has NO price (backtests must never
@@ -284,6 +287,11 @@ class ExecutionEngine:
     # ------------------------------------------------------------------ helpers
     def now(self) -> datetime:
         return self._now_fn() if self._now_fn else datetime.now(UTC)
+
+    def _broker_name(self) -> str | None:
+        """Pending (deferred) orders are per broker: only those THIS broker will
+        submit count as committed exposure or as cancellable by a flatten."""
+        return getattr(self.broker, "name", None)
 
     def instrument(self, symbol: str, create: bool = False, asset_class: str = "equity"):
         inst = self._instruments.get(symbol)
@@ -372,8 +380,12 @@ class ExecutionEngine:
         def bars(symbol: str, n: int, timeframe: str = "1d") -> list[Bar]:
             return self._known_bars(symbol, n, timeframe, now)
 
+        broker = self._broker_name()
+
         def positions() -> dict[str, Decimal]:
-            return pf.committed_positions_by_symbol(session, portfolio, strategy_row.id)
+            return pf.committed_positions_by_symbol(
+                session, portfolio, strategy_row.id, broker=broker
+            )
 
         def predictions(
             symbol: str | None = None,
@@ -382,16 +394,26 @@ class ExecutionEngine:
             limit: int = 50,
         ) -> list[Prediction]:
             # "Open as of `now`" is a property of the horizon, not of today's status:
-            # a prediction registered before `now` whose horizon has not ended yet is
-            # what a strategy could have seen then, whether or not it has since been
-            # scored (filtering status=='open' at wall-clock is survivorship bias in a
-            # backtest). Under the real clock the status filter is kept so withdrawn /
-            # invalidated predictions stay hidden.
-            stmt = select(Prediction).where(
-                Prediction.registered_at <= now, Prediction.horizon_end > now
-            )
-            if not sim_clock:
-                stmt = stmt.where(Prediction.status == "open")
+            # a prediction known before `now` whose horizon has not ended yet is what
+            # a strategy could have seen then, whether or not it has since been scored
+            # (filtering status=='open' at wall-clock is survivorship bias in a
+            # backtest). Under a simulated clock "known" means `as_of` when it is set:
+            # a retrodiction (`sova retrodict`) is stamped registered_at at insert time
+            # but was knowable at as_of, so it can fire in a replay. Under the real
+            # clock only LIVE predictions registered by now count and the status
+            # filter is kept, so live paper never acts on a retrodiction or on a
+            # withdrawn / invalidated claim.
+            if sim_clock:
+                known_at = func.coalesce(Prediction.as_of, Prediction.registered_at)
+                stmt = select(Prediction).where(known_at <= now, Prediction.horizon_end > now)
+            else:
+                known_at = Prediction.registered_at
+                stmt = select(Prediction).where(
+                    Prediction.registered_at <= now,
+                    Prediction.horizon_end > now,
+                    Prediction.status == "open",
+                    Prediction.mode == "live",
+                )
             if symbol:
                 stmt = stmt.join(Instrument, Instrument.id == Prediction.instrument_id).where(
                     Instrument.symbol == symbol
@@ -401,9 +423,7 @@ class ExecutionEngine:
             if min_confidence is not None:
                 stmt = stmt.where(Prediction.confidence >= Decimal(str(min_confidence)))
             return list(
-                session.execute(stmt.order_by(Prediction.registered_at.desc()).limit(limit))
-                .scalars()
-                .all()
+                session.execute(stmt.order_by(known_at.desc()).limit(limit)).scalars().all()
             )
 
         def is_open(market: str) -> bool:
@@ -483,6 +503,7 @@ class ExecutionEngine:
         cash_available: Decimal,
         now: datetime,
         asset_class: str = "equity",
+        sellable: Decimal | None = None,
     ) -> _Sizing:
         checks: list[dict[str, Any]] = []
         if price is None or price <= 0:
@@ -504,7 +525,7 @@ class ExecutionEngine:
         )
         # orders deferred to the next open are already committed against the bucket
         for sym, signed in pf.pending_orders_by_symbol(
-            self.session, self.portfolio, strategy_row.id
+            self.session, self.portfolio, strategy_row.id, broker=self._broker_name()
         ).items():
             px, _ = self._price_base(sym, self.mark(sym, now), now)
             if px is not None:
@@ -566,14 +587,19 @@ class ExecutionEngine:
             )
             return _Sizing("buy", qty, pf._money(qty * price), checks, f"buy {size_pct}% of bucket")
 
+        # Sells are capped by what is actually held and not already spoken for by a
+        # pending sell (`sellable`); `held` (granted: position + pending buys) only feeds
+        # the buy / rebalance target math. Without this a deferred buy inflates a close.
+        sellable = held if sellable is None else sellable
         if spec.action in ("sell", "close"):
-            checks.append(_check("position_available", held > 0, f"held {held}"))
-            if held <= 0:
+            detail = f"held {sellable}" + (f" (committed {held})" if held != sellable else "")
+            checks.append(_check("position_available", sellable > 0, detail))
+            if sellable <= 0:
                 return _Sizing(None, Decimal(0), Decimal(0), checks, "nothing to sell")
             if spec.action == "close" or spec.size_pct_of_bucket is None:
-                qty = held
+                qty = sellable
             else:
-                qty = min(units(bucket * size_pct / 100), held)
+                qty = min(units(bucket * size_pct / 100), sellable)
             checks.append(_check("sizing", qty > 0, f"{qty} units at {price}"))
             return _Sizing("sell", qty, pf._money(qty * price), checks, spec.action)
 
@@ -585,7 +611,7 @@ class ExecutionEngine:
             qty = affordable(units(notional))
             side = "buy"
         else:
-            qty = min(units(-delta), held)
+            qty = min(units(-delta), sellable)
             side = "sell"
         checks.append(
             _check(
@@ -635,14 +661,17 @@ class ExecutionEngine:
     @contextmanager
     def _pinned(self, at: datetime):
         """Run with the engine clock pinned to `at` (a bar's close): every row the
-        block writes — signal, decision, order, fill, lot — is stamped with the bar
-        time, and a sim broker built with `now_fn=engine.now` prices/gates at it."""
-        saved = (self._now_fn, self._sim_clock)
-        self._now_fn, self._sim_clock = (lambda: at), True
+        block writes — signal, decision, order — is stamped with the bar time, and a
+        sim broker built with `now_fn=engine.now` prices/gates at it. Only the clock
+        moves: whether time is simulated (`_sim_clock`) was fixed at construction, so
+        a real-clock intraday run keeps the `status=='open'` / live-only prediction
+        filter and books Alpaca fills at the broker's fill time, not the bar close."""
+        saved = self._now_fn
+        self._now_fn = lambda: at
         try:
             yield
         finally:
-            self._now_fn, self._sim_clock = saved
+            self._now_fn = saved
 
     def _strategy_row(self, strategy, impl=None):
         """(implementation, strategies row) from a key, a row or a backtest view.
@@ -821,6 +850,10 @@ class ExecutionEngine:
         targets = [s for s, q in held.items() if q > 0 and (symbols is None or s in symbols)]
         if not targets:
             return RunReport(strategy_key=row.key, portfolio_id=self.portfolio.id)
+        # A buy deferred to the next open contradicts "be flat": cancel it first, so the
+        # close is sized off the position alone (never position + pending buy) and
+        # nothing re-enters at tomorrow's open.
+        cancelled = self._cancel_pending_buys(row, targets, at, reason)
         signals = [
             SignalSpec(
                 symbol=s,
@@ -860,7 +893,64 @@ class ExecutionEngine:
                 },
             )
         rep.notes.append(f"flatten ({reason}): {len(targets)} position(s) -> {rep.filled} filled")
+        if cancelled:
+            rep.cancelled += len(cancelled)
+            rep.notes.append(f"flatten ({reason}): cancelled {len(cancelled)} pending buy order(s)")
         return rep
+
+    def _cancel_pending_buys(
+        self, row, symbols: list[str], at: datetime, reason: str
+    ) -> list[uuid.UUID]:
+        """Cancel this strategy's deferred buys ('new', never submitted) through THIS
+        broker for `symbols`: status 'cancelled', the decision keeps 'approved' with the
+        reason appended (as for a broker cancel), one `order.cancelled` audit row each.
+        Nothing is sent to the broker — the order never reached it."""
+        stmt = (
+            select(Order, Decision, Instrument)
+            .join(Decision, Decision.id == Order.decision_id)
+            .join(Instrument, Instrument.id == Order.instrument_id)
+            .where(
+                Order.portfolio_id == self.portfolio.id,
+                Order.strategy_id == row.id,
+                Order.side == "buy",
+                Order.status == "new",
+                Order.broker_order_id.is_(None),
+                Instrument.symbol.in_(symbols),
+            )
+            .order_by(Order.placed_at)
+        )
+        broker = self._broker_name()
+        if broker is not None:
+            stmt = stmt.where(Order.broker == broker)
+        out: list[uuid.UUID] = []
+        for order, decision, inst in self.session.execute(stmt).all():
+            order.status = "cancelled"
+            order.updated_at = at
+            why = f"cancelled by engine flatten ({reason}) before submission"
+            decision.reason = f"{decision.reason} | {why}"
+            audit.record(
+                self.session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action="order.cancelled",
+                object_type="order",
+                object_id=str(order.id),
+                after={
+                    "reason": f"flatten: {reason}",
+                    "symbol": inst.symbol,
+                    "quantity": str(order.quantity),
+                    "filled": "0",
+                },
+                context={
+                    **self._order_context(order, decision),
+                    "strategy": row.key,
+                    "phase": "flatten",
+                },
+            )
+            out.append(order.id)
+        if out:
+            self.session.flush()
+        return out
 
     def enforce_holding_limits(
         self,
@@ -1094,9 +1184,18 @@ class ExecutionEngine:
         # the broker proposal keeps the instrument-currency price/notional.
         price_ccy = self.mark(spec.symbol, now)
         price, fx_note = self._price_base(inst, price_ccy, now)
-        held = pf.committed_positions_by_symbol(session, self.portfolio, strategy_row.id).get(
+        # Granted (position + pending buys through this broker) drives buy sizing so a
+        # strategy never re-asks for what it was given while the market was closed;
+        # closes are sized off min(actual, granted) so a pending buy can never inflate
+        # a sell past what is held (the broker would take the oversized order before
+        # the ledger raised) and a pending sell is not sold twice.
+        actual = pf.positions_by_symbol(session, self.portfolio, strategy_row.id).get(
             spec.symbol, Decimal(0)
         )
+        held = pf.committed_positions_by_symbol(
+            session, self.portfolio, strategy_row.id, broker=self._broker_name()
+        ).get(spec.symbol, Decimal(0))
+        sellable = max(min(actual, held), Decimal(0))
         try:
             cash_available = pf.cash(session, self.portfolio, now) - Decimal(
                 self.portfolio.reserved_capital
@@ -1113,6 +1212,7 @@ class ExecutionEngine:
             cash_available,
             now,
             asset_class=inst.asset_class or asset_class,
+            sellable=sellable,
         )
         if fx_note:  # a failed fx_rate check makes sizing.ok False on its own
             sizing.checks.append(_check("fx_rate", price is not None, fx_note))

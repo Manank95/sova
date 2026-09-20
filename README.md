@@ -79,6 +79,9 @@ or `docker compose up -d worker`.
 | `sova paper fill [--broker sim\|alpaca_paper]` (`make paper-fill`) | Reconcile + submit deferred orders without ticking a strategy (what the worker's `paper.fill` does) | free; seconds |
 | `sova paper status [--last N]` (`make paper-status`) | Equity, cash, positions, pending and in-flight orders, last decisions | free; instant |
 | `sova allocate show` / `sova allocate review [--apply]` (`make allocate-show` / `make allocate-review`) | Allocator: base/tilt/effective targets per strategy; dry-run (or write) a rebalance proposal | free; instant |
+| `sova strategy elicit <intake-file> [--provider echo]` / `sova strategy list-intake` | Turn an owner questionnaire or prose strategy into a spec: verbatim rules, measurable proxies with sweep ranges, numbered ambiguity list; creates a `draft` strategy row | ~$0.08 per file on Haiku; 1–2 min |
+| `sova intraday bars SPY,IWM --timeframe 5m [--sessions N]` | Fetch IEX 5-minute (or 1h) bars for the current/last session into `bars` | free; seconds |
+| `sova intraday run <key> [--now ISO] [--dry-run]` / `sova intraday flatten [<key>]` / `sova intraday backtest <key> --start --end` | Dispatch `on_bar` over today's intraday bars; force flat-by/leveraged-holding closes; 5-minute replay backtest | free (sim); seconds |
 
 Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10).
 

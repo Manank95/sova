@@ -344,4 +344,8 @@ class Backtest(Base):
     started_at: Mapped[datetime] = created_at_col()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (CheckConstraint("status IN ('running','succeeded','failed')", name="status"),)
+    # 'degraded': the run completed but is not evidence (no trades, a universe symbol
+    # without bars, or too few sessions) — see backtest.gate_reasons / promotion_blockers.
+    __table_args__ = (
+        CheckConstraint("status IN ('running','succeeded','degraded','failed')", name="status"),
+    )

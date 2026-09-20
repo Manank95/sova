@@ -25,6 +25,11 @@ The classic recipe, made explicit and configurable:
 7. Churn control: a held name that stays in the top only gets a `rebalance`
    signal when its weight has drifted more than `rebalance_band_pct` (relative)
    from its target, measured against the other held top names.
+8. Exit timing: two exits are checked EVERY session - regime-off with
+   `regime_exit_positions` (go to cash) and a held name that is no longer eligible
+   (left the universe, no bars / delisted, too little history, currency guard).
+   "Left the top-N" (including a 12-1 score that turned negative) is a rebalance-day
+   exit only: rotating on the cadence is standard momentum practice and caps churn.
 
 Everything here is code-only: the LLM is never consulted, and `ctx.session` is
 touched only for the read-only currency guard (skipped when it is None, e.g. in
@@ -322,13 +327,12 @@ class CrossSectionalMomentum(CodeStrategy):
     def on_schedule(self, ctx: StrategyContext) -> list[SignalSpec]:
         held = {s: q for s, q in ctx.positions().items() if q > 0}
         plan = self.plan(ctx, held)
-        if held and not plan.rebalance_day:
-            return []  # hold between rebalance days
         top_n = int(self.cfg(ctx, "top_n"))
         band = float(self.cfg(ctx, "rebalance_band_pct")) / 100.0
         n_ranked = len(plan.ranked)
         signals: list[SignalSpec] = []
 
+        # -- every session: regime-off exit-all (when configured)
         if plan.regime_off and bool(self.cfg(ctx, "regime_exit_positions")):
             for sym in sorted(held):
                 signals.append(
@@ -342,22 +346,35 @@ class CrossSectionalMomentum(CodeStrategy):
                 )
             return signals
 
+        # -- every session: held names that could not be scored this run are no longer
+        # eligible (left the universe, no bars / delisted, history or currency guard)
         for sym in sorted(held):
-            if sym in plan.top:
+            if sym in plan.scores:
                 continue
-            score = plan.scores.get(sym)
-            why = (
-                f"12-1 momentum {score:+.2%}"
-                if score is not None
-                else plan.dropped.get(sym, "insufficient history")
-            )
+            why = plan.dropped.get(sym, "no longer in the universe")
             signals.append(
                 SignalSpec(
                     symbol=sym,
                     action="close",
                     strength=0.5,
                     horizon="months",
-                    rationale=f"left top-{top_n}: {why}",
+                    rationale=f"no longer eligible: {why}",
+                )
+            )
+        if held and not plan.rebalance_day:
+            return signals  # hold between rebalance days (top-N rotation waits)
+
+        # -- rebalance day (or a flat book): rotate out of names that left the top-N
+        for sym in sorted(held):
+            if sym in plan.top or sym not in plan.scores:
+                continue
+            signals.append(
+                SignalSpec(
+                    symbol=sym,
+                    action="close",
+                    strength=0.5,
+                    horizon="months",
+                    rationale=f"left top-{top_n}: 12-1 momentum {plan.scores[sym]:+.2%}",
                 )
             )
         if plan.regime_off:

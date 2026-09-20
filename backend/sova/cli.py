@@ -555,7 +555,7 @@ def cmd_paper(args: argparse.Namespace) -> int:
 
     from sova.execution import portfolio as pf
     from sova.execution.registry import available, ensure_strategy_row
-    from sova.models import Backtest, Decision, Instrument, Order, Signal, Strategy
+    from sova.models import Decision, Instrument, Order, Signal, Strategy
     from sova.services import audit
 
     now = datetime.now(UTC)
@@ -631,26 +631,51 @@ def cmd_paper(args: argparse.Namespace) -> int:
             return 0
 
         if args.action == "promote":
+            from sova.execution.backtest import latest_backtest, promotion_blockers
+
             row = session.execute(
                 select(Strategy).where(Strategy.key == args.strategy_key)
             ).scalar_one_or_none()
             if row is None:
                 print(f"unknown strategy {args.strategy_key!r}; run `sova paper init` first")
                 return 1
-            passed = session.execute(
-                select(Backtest)
-                .where(Backtest.strategy_id == row.id, Backtest.status == "succeeded")
-                .order_by(Backtest.finished_at.desc())
-                .limit(1)
-            ).scalar_one_or_none()
-            if passed is None and args.to == "paper":
+            # The gate judges the LATEST backtests row (any status): it must be
+            # 'succeeded' with metrics and trades. Only promotion to paper is gated;
+            # pausing / retiring / demoting needs no evidence.
+            latest = latest_backtest(session, row.id)
+            blockers = promotion_blockers(latest) if args.to == "paper" else []
+            if latest is not None:
+                m = latest.metrics or {}
                 print(
-                    f"{row.key}: no succeeded backtests row; "
-                    f"run `sova backtest {row.key} ...` first"
+                    f"latest backtest {latest.id} status={latest.status} "
+                    f"period={latest.period_start:%Y-%m-%d}..{latest.period_end:%Y-%m-%d} "
+                    f"sessions={m.get('sessions')} trades={m.get('trades')} "
+                    f"total_return_pct={m.get('total_return_pct')} sharpe={m.get('sharpe')} "
+                    f"max_drawdown_pct={m.get('max_drawdown_pct')} hit_rate={m.get('hit_rate')}"
+                )
+            if blockers and not getattr(args, "force", False):
+                print(
+                    f"{row.key}: promotion to paper refused: {'; '.join(blockers)}. Re-run "
+                    f"`sova backtest {row.key} --start ... --end ...` until the latest row is "
+                    "'succeeded' with trades, or pass --force (audited as strategy.promote_forced)."
                 )
                 return 1
             before = row.status
             row.status = args.to
+            bt_id = str(latest.id) if latest is not None else None
+            if blockers:
+                audit.record(
+                    session,
+                    actor_kind="user",
+                    actor_id="owner",
+                    action="strategy.promote_forced",
+                    object_type="strategy",
+                    object_id=str(row.id),
+                    before={"status": before},
+                    after={"status": args.to, "backtest_id": bt_id, "blockers": blockers},
+                    context={"via": "cli"},
+                )
+                print(f"{row.key}: gate overridden with --force ({'; '.join(blockers)})")
             audit.record(
                 session,
                 actor_kind="user",
@@ -659,7 +684,12 @@ def cmd_paper(args: argparse.Namespace) -> int:
                 object_type="strategy",
                 object_id=str(row.id),
                 before={"status": before},
-                after={"status": args.to, "backtest_id": str(passed.id) if passed else None},
+                after={
+                    "status": args.to,
+                    "backtest_id": bt_id,
+                    "backtest_status": latest.status if latest is not None else None,
+                    "forced": bool(blockers),
+                },
                 context={"via": "cli"},
             )
             print(f"{row.key}: {before} -> {args.to}")
@@ -756,9 +786,14 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     m = res.metrics
     print(
         f"backtest {res.backtest_id} {res.strategy_key} {res.start}..{res.end} "
-        f"universe={','.join(res.universe)} sessions={m['sessions']} "
+        f"universe={','.join(res.universe)} sessions={m['sessions']} status={res.status} "
         f"{'(portfolio persisted)' if res.persisted else '(throwaway portfolio)'}"
     )
+    if res.status != "succeeded":
+        print(
+            f"  NOT promotion evidence: {'; '.join(m.get('gate_reasons') or [])} "
+            f"(min sessions {m.get('gate_min_sessions')})"
+        )
     base = m.get("baselines", {})
     bh, rnd = base.get("buy_hold", {}), base.get("random", {})
     print(f"{'metric':<22}{'strategy':>14}{'buy&hold':>14}{'random':>14}")
@@ -991,11 +1026,16 @@ def cmd_intraday(args: argparse.Namespace) -> int:
         m = res.metrics
         print(
             f"intraday backtest {res.backtest_id} {res.strategy_key} {res.start}..{res.end} "
-            f"{args.timeframe} sessions={m['sessions']} trades={m['trades']} "
+            f"{args.timeframe} status={res.status} sessions={m['sessions']} trades={m['trades']} "
             f"total_return={m['total_return_pct']}% sharpe={m['sharpe']} "
             f"max_dd={m['max_drawdown_pct']}% hit_rate={m['hit_rate']} "
             f"signals={m['signals']} approved={m['approved']} rejected={m['rejected']}"
         )
+        if res.status != "succeeded":
+            print(
+                f"  NOT promotion evidence: {'; '.join(m.get('gate_reasons') or [])} "
+                f"(min sessions {m.get('gate_min_sessions')})"
+            )
         bh = m.get("baselines", {}).get("buy_hold")
         if bh:
             print(f"buy&hold {bh['symbol']}: {bh['total_return_pct']}% sharpe={bh['sharpe']}")
@@ -1204,6 +1244,12 @@ def main(argv: list[str] | None = None) -> int:
         help="init: default owner base target per strategy when none exists",
     )
     p.add_argument("--to", default="paper", choices=["backtest", "paper", "paused", "retired"])
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="promote: override the backtest gate (latest row must be 'succeeded' with "
+        "trades); audited as strategy.promote_forced",
+    )
     p.add_argument("--last", type=int, default=10, help="status: decisions to show")
     p.add_argument(
         "--intraday",

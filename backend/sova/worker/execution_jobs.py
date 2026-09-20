@@ -7,8 +7,12 @@
   stored close + slippage; Alpaca paper fills at market). On a weekday holiday the
   deferred orders stay pending. 14:35 UTC is inside the US session in both DST states.
 - `paper.run`   21:30 — reconcile in-flight orders, then one `on_schedule` tick per
-  strategy in status 'paper', after the 21:15 bars job. Orders it approves are
-  deferred to the next open (sim) or queued at the broker (Alpaca paper).
+  strategy in status 'paper' that does not own its own jobs, after the 21:15 bars
+  job. Orders it approves are deferred to the next open (sim) or queued at the
+  broker (Alpaca paper). Skipped (reported, never ticked): strategies declaring
+  `uses_llm` (briefed by `etf.brief` WITH a provider — this engine has none, and a
+  model-less tick once wrote an abstain row that suppressed the real brief) and
+  intraday strategies (`intraday_timeframe`; driven by `etf.intraday`/`etf.flatten`).
 
 Strategies are looked up at run time, so promoting one needs no restart. Each
 strategy runs inside a SAVEPOINT so one failure cannot poison the others.
@@ -21,6 +25,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
+from sova.execution.registry import available
 from sova.models import Strategy
 from sova.providers.base import SchedulerPort
 from sova.worker.jobs import _record_run
@@ -37,6 +42,20 @@ def _broker(session, broker_name: str, now: datetime):
     from sova.providers.broker import build_broker  # brokers stream
 
     return build_broker(get_settings(), broker_name)
+
+
+def owns_its_jobs(row, cls) -> str | None:
+    """Why the generic `paper.run` tick must NOT run this strategy (None = run it).
+    LLM-operated strategies (`uses_llm`) are briefed by `etf.brief`, which builds the
+    provider; ticking them without one is not a brief. Intraday strategies
+    (`intraday_timeframe` on the class or in the row's config) are driven bar by bar
+    by `etf.intraday` and flattened by `etf.flatten`."""
+    cfg = getattr(row, "config", None) or {}
+    if getattr(cls, "uses_llm", False):
+        return "owns its jobs: uses_llm (briefed by etf.brief with an LLM; not ticked here)"
+    if cfg.get("intraday_timeframe") or getattr(cls, "intraday_timeframe", None):
+        return "owns its jobs: intraday_timeframe (driven by etf.intraday / etf.flatten)"
+    return None
 
 
 def run_paper_strategies(session, broker_name: str = "sim", now: datetime | None = None) -> dict:
@@ -64,7 +83,14 @@ def run_paper_strategies(session, broker_name: str = "sim", now: datetime | None
     except Exception as exc:
         log.exception("paper reconcile failed")
         recon = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    classes = available()
+    skipped = 0
     for row in rows:
+        why = owns_its_jobs(row, classes.get(row.key))
+        if why:
+            skipped += 1
+            summary[row.key] = {"skipped": why}
+            continue
         try:
             with session.begin_nested():
                 engine = ExecutionEngine(
@@ -90,7 +116,7 @@ def run_paper_strategies(session, broker_name: str = "sim", now: datetime | None
         except Exception as exc:
             log.exception("paper run failed for %s", row.key)
             summary[row.key] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
-    return {"strategies": summary, "count": len(rows), "reconcile": recon}
+    return {"strategies": summary, "count": len(rows), "skipped": skipped, "reconcile": recon}
 
 
 def fill_pending_orders(session, broker_name: str = "sim", now: datetime | None = None) -> dict:

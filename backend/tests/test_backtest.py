@@ -418,3 +418,132 @@ def test_crypto_backtest_fills_at_the_next_bar_not_the_day_after(db_session):
     assert snaps[0].ts == datetime(2024, 1, 2, 0, 0, tzinfo=UTC)
     assert snaps[1].ts == datetime(2024, 1, 3, 0, 0, tzinfo=UTC)
     assert snaps[1].cash < snaps[0].cash  # the fill shows up from the next mark on
+
+
+# ------------------------------------------------------------------ promotion gate
+def _silent(sym):
+    class Silent(CodeStrategy):
+        family = "quant"
+        default_config = {"universe": [sym], "asset_class": "etf"}
+
+    return _register(Silent)
+
+
+def test_runs_without_evidence_are_degraded_and_block_promotion(db_session):
+    """Verifier M4: a 0-signal run (or one over a universe symbol with no bars, or too
+    few sessions) used to be written 'succeeded' and passed `sova paper promote`.
+    Now it is 'degraded' with metrics.gate_reasons and `promotion_blockers` refuses it."""
+    from sova.execution.backtest import latest_backtest, promotion_blockers
+    from sova.models import AuditLog
+
+    sym, _ = _make_instrument(db_session, lambda i: 100 + 0.5 * i)
+    cls = _silent(sym)
+    res = run_backtest(db_session, cls.key, START, END, universe=[sym], chain=None, min_sessions=60)
+    assert res.status == "degraded" and res.metrics["trades"] == 0
+    assert res.metrics["gate_reasons"] == ["no trades"] and res.metrics["gate_min_sessions"] == 60
+    assert any(n.startswith("degraded") for n in res.notes)
+    row = db_session.get(Backtest, res.backtest_id)
+    assert row.status == "degraded" and row.metrics["gate_reasons"] == ["no trades"]
+    assert latest_backtest(db_session, row.strategy_id).id == row.id
+    assert promotion_blockers(row) == ["latest backtest status 'degraded'", "no trades"]
+    actions = {
+        a.action
+        for a in db_session.execute(
+            select(AuditLog).where(AuditLog.object_id == str(row.id))
+        ).scalars()
+    }
+    assert actions == {"backtest.degraded"}
+    assert promotion_blockers(None) == ["no backtests row"]
+
+    # a universe symbol with no bars at all
+    ghost = f"ZG{uuid.uuid4().hex[:6].upper()}"
+    kw = dict(chain=None, benchmark=sym, config_overrides={"benchmark": sym}, seed=7)
+    res2 = run_backtest(db_session, "null_random", START, END, universe=[sym, ghost], **kw)
+    assert res2.status == "degraded" and f"no bars: {ghost}" in res2.metrics["gate_reasons"]
+
+    # too few sessions for the configured minimum
+    res3 = run_backtest(
+        db_session, "null_random", date(2024, 1, 2), date(2024, 1, 31), universe=[sym],
+        min_sessions=60, **kw,
+    )  # fmt: skip
+    assert res3.status == "degraded"
+    assert res3.metrics["gate_reasons"] == [f"sessions {res3.metrics['sessions']} < 60"]
+
+    # evidence: trades, bars for every symbol, enough sessions -> succeeded, gate clear
+    good = run_backtest(
+        db_session, "null_random", START, END, universe=[sym], min_sessions=60, **kw
+    )
+    assert good.status == "succeeded" and good.metrics["gate_reasons"] == []
+    good_row = db_session.get(Backtest, good.backtest_id)
+    assert good_row.status == "succeeded" and promotion_blockers(good_row) == []
+    # the gate judges the LATEST row: a degraded re-run after a good one blocks again
+    again = run_backtest(db_session, "null_random", START, END, universe=[sym, ghost], **kw)
+    latest = latest_backtest(db_session, good_row.strategy_id)
+    assert latest.id == again.backtest_id and promotion_blockers(latest)
+
+
+def test_paper_promote_refuses_a_degraded_row_unless_forced(db_session, monkeypatch, capsys):
+    """`sova paper promote <key>` reads the latest backtests row, prints it, refuses
+    when the gate is not clear and needs --force (audited as strategy.promote_forced)
+    to override; demotion / pausing needs no evidence."""
+    import contextlib
+
+    import sova.cli as cli
+    from sova.models import AuditLog, Strategy
+
+    sym, _ = _make_instrument(db_session, lambda i: 100 + 0.5 * i)
+    cls = _silent(sym)
+    res = run_backtest(db_session, cls.key, START, END, universe=[sym], chain=None, min_sessions=60)
+    assert res.status == "degraded"
+
+    @contextlib.contextmanager
+    def scope():  # the CLI's session_scope commits; here the fixture rolls back instead
+        yield db_session
+
+    monkeypatch.setattr(cli, "session_scope", scope)
+    row = db_session.execute(select(Strategy).where(Strategy.key == cls.key)).scalar_one()
+    assert row.status == "backtest"
+
+    assert cli.main(["paper", "promote", cls.key]) == 1
+    out = capsys.readouterr().out
+    assert "refused" in out and "no trades" in out and "status 'degraded'" in out
+    assert str(res.backtest_id) in out and "trades=0" in out  # the row and metrics it judged
+    assert row.status == "backtest"
+    forced = db_session.execute(
+        select(AuditLog).where(
+            AuditLog.object_id == str(row.id), AuditLog.action == "strategy.promote_forced"
+        )
+    ).scalars().all()  # fmt: skip
+    assert forced == []
+
+    assert cli.main(["paper", "promote", cls.key, "--force"]) == 0
+    out = capsys.readouterr().out
+    assert "overridden with --force" in out and f"{cls.key}: backtest -> paper" in out
+    assert row.status == "paper"
+    forced = db_session.execute(
+        select(AuditLog).where(
+            AuditLog.object_id == str(row.id), AuditLog.action == "strategy.promote_forced"
+        )
+    ).scalar_one()  # fmt: skip
+    assert forced.after["blockers"] == ["latest backtest status 'degraded'", "no trades"]
+    assert forced.after["backtest_id"] == str(res.backtest_id)
+    changed = db_session.execute(
+        select(AuditLog).where(
+            AuditLog.object_id == str(row.id), AuditLog.action == "strategy.status_changed"
+        )
+    ).scalar_one()  # fmt: skip
+    assert changed.after["forced"] is True and changed.after["backtest_status"] == "degraded"
+
+    # pausing needs no evidence; a clean row promotes without --force
+    assert cli.main(["paper", "promote", cls.key, "--to", "paused"]) == 0
+    assert row.status == "paused"
+    good_sym, _ = _make_instrument(db_session, lambda i: 100 + 3 * ((i * 7919) % 13 - 6) / 10)
+    good = run_backtest(
+        db_session, "null_random", START, END, universe=[good_sym], chain=None,
+        benchmark=good_sym, config_overrides={"benchmark": good_sym}, seed=7, min_sessions=60,
+    )  # fmt: skip
+    assert good.status == "succeeded"
+    assert cli.main(["paper", "promote", "null_random"]) == 0
+    capsys.readouterr()
+    nr = db_session.execute(select(Strategy).where(Strategy.key == "null_random")).scalar_one()
+    assert nr.status == "paper"

@@ -87,6 +87,12 @@ class Settings(BaseSettings):
     # structural (see risk engine + BrokerAdapter), not just configuration.
     execution_mode: str = "paper"
 
+    # A backtests row is 'succeeded' only when it is evidence: at least one trade,
+    # bars for every universe symbol and at least this many sessions; otherwise it is
+    # written as 'degraded' (metrics.gate_reasons says why) and `sova paper promote`
+    # refuses it without --force.
+    backtest_min_sessions: int = 60
+
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     cors_origins: list[str] = ["http://localhost:5173"]

@@ -499,11 +499,16 @@ def close_lots_fifo(
 
 
 def pending_orders_by_symbol(
-    session: Session, portfolio: Portfolio, strategy_id: uuid.UUID | None
+    session: Session,
+    portfolio: Portfolio,
+    strategy_id: uuid.UUID | None,
+    broker: str | None = None,
 ) -> dict[str, Decimal]:
     """Signed quantities of orders awaiting submission (status 'new', no broker id):
-    deferred while the market was closed, to be filled at the next open."""
-    rows = session.execute(
+    deferred while the market was closed, to be filled at the next open. `broker`
+    narrows to orders placed through one broker (the engine passes its own, matching
+    what its `fill_pending` will submit); None counts every broker's."""
+    stmt = (
         select(Order, Instrument)
         .join(Instrument, Instrument.id == Order.instrument_id)
         .where(
@@ -512,7 +517,10 @@ def pending_orders_by_symbol(
             Order.broker_order_id.is_(None),
             _strategy_clause(Order.strategy_id, strategy_id),
         )
-    ).all()
+    )
+    if broker is not None:
+        stmt = stmt.where(Order.broker == broker)
+    rows = session.execute(stmt).all()
     out: dict[str, Decimal] = {}
     for order, inst in rows:
         signed = Decimal(order.quantity) if order.side == "buy" else -Decimal(order.quantity)
@@ -521,12 +529,19 @@ def pending_orders_by_symbol(
 
 
 def committed_positions_by_symbol(
-    session: Session, portfolio: Portfolio, strategy_id: uuid.UUID | None
+    session: Session,
+    portfolio: Portfolio,
+    strategy_id: uuid.UUID | None,
+    broker: str | None = None,
 ) -> dict[str, Decimal]:
     """Open positions plus in-flight orders, so a strategy never re-asks for what it has
-    already been granted while the market is closed."""
+    already been granted while the market is closed. This is what a strategy has been
+    GRANTED, not what it holds: a close must never be sized off it (see
+    `ExecutionEngine._process_one`), or a pending buy inflates the sell."""
     held = positions_by_symbol(session, portfolio, strategy_id)
-    for symbol, signed in pending_orders_by_symbol(session, portfolio, strategy_id).items():
+    for symbol, signed in pending_orders_by_symbol(
+        session, portfolio, strategy_id, broker=broker
+    ).items():
         held[symbol] = max(held.get(symbol, ZERO) + signed, ZERO)
     return {s: q for s, q in held.items() if q > 0}
 

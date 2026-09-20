@@ -147,6 +147,17 @@ Synthetic harness tests: an up-trending regime with one falling asset produces t
 positive P&L, fees > 0 and far fewer fills than sessions (band); a bear regime for
 BTC produces zero signals and unchanged equity.
 
+### Results log (`backtests` rows, all 2024-01-01..2026-09-01, run 2026-09-20)
+
+| row | params | signals / trades | note |
+|---|---|---|---|
+| `da0262a0-e4a1-4ba1-9b4b-9499137cc2cc` | pre-hysteresis (no momentum / regime buffers) | 235 / 234 | the first backtest quoted in §1.2 (92 entries / 68 flip exits); superseded |
+| `0f129550-c7b6-48f5-94f5-3742bab41f00` | buffer 2 / band 5 / regime buffer 3 | 160 / 160 | sweep row 1 of the table above |
+| `6c58e592-59f4-4353-81f2-c165e0c86731` | buffer 2 / band 5 / regime buffer 3 | 160 / 160 | **duplicate of `0f129550`** (same params, re-run by hand); harmless, ignore |
+| `ccca8d5b-f31c-4f3d-bbce-aed2ee8dc76c` | buffer 2 / band 5 / regime buffer 5 (adopted defaults) | 156 / 156 | the headline row above |
+
+The other sweep cells in the table were run without `--persist` and have no row.
+
 ## 6. Limitations
 
 - **Daily bars only in the paper path so far.** `bars.24x7` ingests 1h bars; there is

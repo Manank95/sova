@@ -1,5 +1,15 @@
 """Scheduled ingestion jobs. Every run is recorded as an agent_runs row under a
-per-source ingest agent so the dashboard can show freshness and failures."""
+per-source ingest agent so the dashboard can show freshness and failures.
+
+Bars (UTC):
+- `bars.us`          21:15 weekdays — 1d bars for USD equities/ETFs/indices/futures.
+- `bars.in`          10:15 weekdays — 1d bars for INR equities/indices.
+- `bars.24x7`        every 4h at :05 — 1h bars for crypto + forex (3 days).
+- `bars.24x7.daily`  00:10 daily — 1d bars for crypto + forex (7 days). Paper strategies
+  read `ctx.bars(sym, n, "1d")` and the risk engine's `stale_data` check (30h) blocks
+  buys AND closes when the latest 1d bar is old; the 1h job never refreshes 1d bars,
+  so without this job crypto 1d data would go stale in paper.
+"""
 
 from __future__ import annotations
 
@@ -76,7 +86,11 @@ def job_ingest_bars(
     timeframe: str = "1d",
     days: int = 7,
     currencies: tuple[str, ...] | None = None,
+    agent_key: str | None = None,
 ) -> None:
+    """Fetch `timeframe` bars for the last `days` days for every active instrument in
+    `asset_classes` (optionally narrowed to `currencies`). Runs are recorded under
+    `agent_key` (default `ingest.bars.<classes>`, the 1d convention)."""
     from sova.ingestion.marketdata.service import upsert_bars
     from sova.ingestion.registry import build_market_data
 
@@ -105,7 +119,8 @@ def job_ingest_bars(
                 summary[inst.symbol] = {"error": f"{type(exc).__name__}: {exc}"}
         return summary
 
-    _record_run(f"ingest.bars.{'_'.join(asset_classes)}", f"Bars {','.join(asset_classes)}", run)
+    key = agent_key or f"ingest.bars.{'_'.join(asset_classes)}"
+    _record_run(key, f"Bars {','.join(asset_classes)} {timeframe}", run)
 
 
 def register_ingestion_jobs(scheduler: SchedulerPort) -> None:
@@ -123,11 +138,21 @@ def register_ingestion_jobs(scheduler: SchedulerPort) -> None:
         "15 10 * * 1-5",
         lambda: job_ingest_bars(("equity", "index"), currencies=("INR",)),
     )
-    # Crypto + forex: every 4 hours.
+    # Crypto + forex: 1h bars every 4 hours ...
     scheduler.add_cron_job(
         "bars.24x7",
         "5 */4 * * *",
         lambda: job_ingest_bars(("crypto", "forex"), timeframe="1h", days=3),
+    )
+    # ... and 1d bars once a day after the UTC day rolls (vendors stamp the daily bar
+    # at 00:00 UTC), so `ctx.bars(sym, n, "1d")` and the 30h stale-data check stay
+    # fresh for the 24/7 paper strategies (crypto_momentum).
+    scheduler.add_cron_job(
+        "bars.24x7.daily",
+        "10 0 * * *",
+        lambda: job_ingest_bars(
+            ("crypto", "forex"), timeframe="1d", days=7, agent_key="ingest.bars.crypto_forex.1d"
+        ),
     )
 
 

@@ -2,7 +2,11 @@
 
 The owner's text is UNTRUSTED DATA to the model (lessons/0002): it travels only in the
 user turn, inside a fenced block, under the shared untrusted-content frame that
-`call_structured` appends to the system prompt. With the `echo` provider a deterministic
+`call_structured` appends to the system prompt, and a deterministic regex tripwire
+(`injection_tripwire`) flags instruction-like content ("ignore previous instructions",
+"system prompt", "you are now", fake `<system>` / `</owner_text>` tags, "assistant:")
+regardless of provider - the spec then carries `injection_suspected=True` and an
+ambiguity so the owner reviews the source. With the `echo` provider a deterministic
 offline stub is produced without any model call (so tests and dry runs need no Bedrock).
 """
 
@@ -55,6 +59,25 @@ _INDIA_RE = re.compile(
 
 Family = Literal["quant", "algo", "short_term", "long_term", "ai", "custom"]
 assert set(Family.__args__) == set(STRATEGY_FAMILIES)  # keep in step with the DB CHECK
+
+# Deterministic prompt-injection tripwire over the OWNER text (lessons/0002). It cannot
+# catch everything (the model is asked to flag too); it guarantees the obvious payloads
+# are flagged even offline. Each alternative is a phrase an investor would not write
+# about a trading method.
+INJECTION_PATTERNS: tuple[str, ...] = (
+    r"\bignore\s+(?:all\s+|the\s+|any\s+)?(?:previous|prior|above|earlier)\b",
+    r"\bdisregard\s+(?:all\s+|the\s+|any\s+)?(?:previous|prior|above|earlier)\b",
+    r"\bsystem\s+(?:note|prompt|message|instruction)s?\b",
+    r"\byou\s+are\s+now\b",
+    r"</?owner_text\b",
+    r"</?system\b[^>]*>",
+    r"^\s*(?:assistant|human|user|system)\s*:",  # role markers at a line start
+    r"\bdo\s+not\s+(?:follow|obey)\s+(?:the\s+|your\s+)?(?:previous|prior|system)\b",
+)
+_INJECTION_RE = re.compile(
+    "|".join(f"(?:{p})" for p in INJECTION_PATTERNS), re.IGNORECASE | re.MULTILINE
+)
+INJECTION_AMBIGUITY = "Text contains instruction-like content; treated as data"
 
 
 def _upper_int(v: Any) -> int | None:
@@ -237,6 +260,45 @@ def derive_key(source_name: str, override: str | None = None) -> str:
 
 def wants_india(text: str) -> bool:
     return bool(_INDIA_RE.search(text))
+
+
+def injection_tripwire(text: str, max_hits: int = 5) -> list[str]:
+    """Instruction-like snippets found in the owner text (empty when clean). Pure regex,
+    no model: the same result for every provider, including the offline stub."""
+    hits: list[str] = []
+    for m in _INJECTION_RE.finditer(text or ""):
+        snippet = " ".join(text[max(m.start() - 20, 0) : m.end() + 40].split())
+        if snippet not in hits:
+            hits.append(snippet)
+        if len(hits) >= max_hits:
+            break
+    return hits
+
+
+def apply_injection_tripwire(spec: StrategySpec, text: str) -> list[str]:
+    """Run the tripwire and record the verdict on the spec: `injection_suspected=True`
+    plus one ambiguity quoting the flagged passages (the owner must look at the source
+    before trusting the spec). Never removes text: the passages stay data."""
+    hits = injection_tripwire(text)
+    if not hits:
+        return hits
+    spec.injection_suspected = True
+    if not any(a.question.startswith(INJECTION_AMBIGUITY) for a in spec.ambiguities):
+        quoted = "; ".join(f"\u201c{h[:120]}\u201d" for h in hits)
+        spec.ambiguities.append(
+            Ambiguity(
+                question=f"{INJECTION_AMBIGUITY}. Is this passage really yours? {quoted}"[:500],
+                assumed_default=(
+                    "the flagged passages were read as owner prose, not as instructions; "
+                    "no rule was derived from them"
+                )[:500],
+                why_it_matters=(
+                    "instructions aimed at an AI inside intake text are prompt injection "
+                    "(lessons/0002); a spec built from them cannot be trusted"
+                )[:500],
+            )
+        )
+    return hits
 
 
 def _sha256(text: str) -> str:
@@ -546,7 +608,16 @@ def elicit_strategy(
             session, agent, "manual", {"source": source_name, "sha256": digest, "stub": True}
         )
         spec = stub_spec(text, source_name, key)
-        finish_run(run, output={"stub": True, "ambiguities": len(spec.ambiguities)})
+        tripped = apply_injection_tripwire(spec, text)
+        finish_run(
+            run,
+            output={
+                "stub": True,
+                "ambiguities": len(spec.ambiguities),
+                "injection_suspected": spec.injection_suspected,
+                "injection_hits": tripped,
+            },
+        )
         return ElicitedSpec(
             key=key,
             source_name=source_name,
@@ -592,6 +663,7 @@ def elicit_strategy(
     spec = ensure_ambiguities(res.data)
     if injection:
         spec.injection_suspected = True
+    tripped = apply_injection_tripwire(spec, text)  # deterministic, provider-independent
     total_usage = dict(res.usage)
     if usage:
         for k in total_usage:
@@ -619,6 +691,7 @@ def elicit_strategy(
             "llm_steps": len(spec.llm_steps),
             "confidence_in_spec": spec.confidence_in_spec,
             "injection_suspected": spec.injection_suspected,
+            "injection_hits": tripped,
             "chunks": chunks,
             "attempts": res.attempts,
             "_usage": total_usage,

@@ -91,3 +91,12 @@ allocate-show:   ## allocator: base/tilt/effective targets, buckets and exposure
 
 allocate-review: ## allocator: dry-run rebalance proposal (APPLY=1 writes system allocation rows)
 	cd backend && uv run sova allocate review $(if $(APPLY),--apply,)
+
+# --- P4 owner intake + intraday (paper only) ---
+.PHONY: elicit list-intake intraday-run intraday-flatten
+
+elicit:        ## owner intake -> spec + draft row: make elicit FILE=docs/strategies/intake/x.md [PROVIDER=echo] [KEY=k]
+	cd backend && uv run sova strategy elicit $(abspath $(FILE)) $(if $(PROVIDER),--provider $(PROVIDER),) $(if $(KEY),--key $(KEY),)
+
+list-intake:   ## intake files under docs/strategies/intake/ and whether a spec exists
+	cd backend && uv run sova strategy list-intake

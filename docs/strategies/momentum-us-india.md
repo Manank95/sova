@@ -37,19 +37,27 @@ next session's open (backtest) or defers to the next open (paper, sim broker).
    per name), so the basket can be partial.
 4. **Regime filter.** While the regime symbol's last close is **below its
    `regime_sma_days` SMA**, no `buy` and no top-up `rebalance` signals are emitted;
-   names that fell out of the top are still closed. Existing positions are kept unless
-   `regime_exit_positions` is true (then everything is closed while the regime is off).
-   Too little history for the SMA fails closed (treated as regime off).
+   names that fell out of the top are still closed on the rebalance day. Existing
+   positions are kept unless `regime_exit_positions` is true, in which case everything
+   is closed **on the first session the regime is off** (checked every session, not
+   only on rebalance days). Too little history for the SMA fails closed (treated as
+   regime off).
 5. **Weights.** Equal weight `100 / top_n` percent of the strategy's bucket per selected
    name; a partial basket leaves the remainder in cash. With `vol_scaling` the selected
    names get inverse-volatility weights (annualised stdev of daily log returns over
    `vol_lookback_days`) with the same total exposure; if any vol is unusable it falls
    back to equal weight. No exposure targeting is implemented.
-6. **Cadence.** `weekly` = the last session of the ISO week (Friday; Thursday when
-   Friday is a holiday, e.g. Good Friday), `monthly` = the last session of the calendar
-   month, both from `sova.knowledge.calendar`. Between rebalance days the book is held.
-   A flat book enters on any session (first run, or the first session after the regime
-   turns back on).
+6. **Cadence and exit timing.** `weekly` = the last session of the ISO week (Friday;
+   Thursday when Friday is a holiday, e.g. Good Friday), `monthly` = the last session of
+   the calendar month, both from `sova.knowledge.calendar`. A flat book enters on any
+   session (first run, or the first session after the regime turns back on). Two exits
+   are evaluated **every session**: (a) regime-off with `regime_exit_positions` (rule 4)
+   and (b) a held name that is **no longer eligible** - it left the universe list, has
+   no bars (delisted / vendor gap), fell below `min_history_bars`, or fails the currency
+   guard - rationale `no longer eligible: <reason>`. **Leaving the top-N** (another
+   name overtook it, or its 12-1 score turned negative under `long_only_positive`) is a
+   **rebalance-day exit only**: rotating on the cadence is standard cross-sectional
+   momentum practice and caps churn; between rebalance days such a name is held.
 7. **Churn control.** A held name that stays in the top only gets a `rebalance` signal
    when its share of the held-top basket has drifted more than `rebalance_band_pct`
    (relative) from its target share. `0` restores the baseline's every-rebalance-day
@@ -157,7 +165,7 @@ benchmark over the same sessions.
 | volatility % | 25.12 | 15.27 | 11.10 |
 | max drawdown % | -28.28 | -18.98 | -14.73 |
 | trades / closed lots / hit rate | 252 / 117 / 0.52 | 1 | - |
-| signals approved / rejected | 252 / 0 | | |
+| signals / approved / rejected / no-ops | 255 / 252 / 0 / 3 | | |
 
 `sharpe_vs_buy_hold` -0.73, `excess_return_vs_buy_hold_pct` -30.7. **It does not beat the
 null baseline in this window.** Parameter sweep (same window, cached bars, one change each):
@@ -187,7 +195,7 @@ returned nothing from yfinance after the demerger ticker change):
 | volatility % | 18.80 | 13.56 | 10.18 |
 | max drawdown % | -23.08 | -15.77 | -8.98 |
 | trades / closed lots / hit rate | 211 / 103 / 0.56 | 1 | - |
-| signals approved / rejected | 211 / 0 | | |
+| signals / approved / rejected / no-ops | 211 / 211 / 0 / 0 | | |
 
 `sharpe_vs_buy_hold` +0.41, `excess_return_vs_buy_hold_pct` +28.0, `sharpe_vs_random`
 +0.13. Every INR fill was sized through the `USDINR=X` bar (0 rejected decisions once the
@@ -230,7 +238,13 @@ bias (§7) applies in full.
 ## 8. Results log
 
 - 2026-09-20 — first runs, defaults, 2024-01-01..2026-09-01 (see §6). `backtests` rows:
-  momentum_us `ba678e9c-f69e-45f6-88ef-a7a1f7cc0102` (+ four sweep rows, params in each
-  row), momentum_india `295de22e-9571-4b24-bd63-3d7cc699414e`. An earlier momentum_india row
-  (`08eadb5a-...`) is a zero-signal run made before the NSE bars existed; ignore it as
-  promotion evidence. Both strategies remain at status `backtest`.
+  momentum_us `ba678e9c-f69e-45f6-88ef-a7a1f7cc0102` (255 signals, 252 approved and
+  filled, 3 no-ops - `rebalance` signals whose delta was below one unit; + four sweep
+  rows `4239b0ad`, `9c7010e5`, `8db48c48`, `bc0741d8`, params in each row),
+  momentum_india `295de22e-9571-4b24-bd63-3d7cc699414e` (211 / 211 / 0). An earlier
+  momentum_india row (`08eadb5a-...`) is a zero-signal run made before the NSE bars
+  existed; ignore it as promotion evidence. Both strategies remain at status `backtest`.
+- 2026-09-20 (verifier m3) — exit timing made explicit in code and §1.4/§1.6: regime-off
+  exit-all and "no longer eligible" closes now fire on any session; "left the top-N"
+  stays a rebalance-day exit. The §6 numbers predate this change; a held name that lost
+  its bars mid-week would now be closed days earlier, nothing else moves.

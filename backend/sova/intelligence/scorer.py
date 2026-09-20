@@ -5,6 +5,7 @@ tables per agent/strategy. Deterministic — no LLM anywhere in scoring."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -196,16 +197,57 @@ def score_matured(
     return report
 
 
+def _market_labels(market: str | Iterable[str] | None) -> set[str]:
+    if market is None:
+        return set()
+    items = [market] if isinstance(market, str) else list(market)
+    return {str(m).strip().upper() for m in items if m and str(m).strip()}
+
+
+def _instrument_markets(session: Session, rows: list[Prediction]) -> dict:
+    """instrument_id -> calendar market key (`calendar.market_for`) for the rows' instruments."""
+    ids = {p.instrument_id for p in rows if p.instrument_id is not None}
+    if not ids:
+        return {}
+    insts = session.execute(select(Instrument).where(Instrument.id.in_(ids))).scalars().all()
+    return {i.id: mcal.market_for(i.symbol, i.asset_class, i.exchange or "") for i in insts}
+
+
 def calibration_table(
-    session: Session, group_by: str = "agent", mode: str | None = "live"
+    session: Session,
+    group_by: str = "agent",
+    mode: str | None = "live",
+    as_of: datetime | None = None,
+    market: str | Iterable[str] | None = None,
 ) -> list[dict]:
     """Per-agent (or per-strategy) calibration: n, hit rate, mean Brier, mean confidence,
-    plus a 5-bucket reliability curve. Allocation uses THIS, never self-reported confidence."""
+    plus a 5-bucket reliability curve. Allocation uses THIS, never self-reported confidence.
+
+    `as_of` makes the table point-in-time: only predictions whose horizon had ended AND
+    whose score had been written by `as_of` (`scored_at <= as_of`) count, so a backtest at
+    `ctx.now` cannot size with outcomes that were scored later. None keeps every scored row
+    (the live tables and the allocator).
+
+    `market` (a label or a list of labels, case-insensitive) restricts the table to
+    predictions whose `market` label OR whose instrument's calendar market
+    (`calendar.market_for`: US, CME_ENERGY, FX, CRYPTO, NSE, ...) is in the set, so a
+    synthesizer well calibrated on FX is not credited on crude. None means all markets."""
     key_col = Prediction.agent_id if group_by == "agent" else Prediction.strategy_id
     stmt = select(Prediction).where(Prediction.status == "scored")
     if mode:
         stmt = stmt.where(Prediction.mode == mode)
-    rows = session.execute(stmt).scalars().all()
+    if as_of is not None:
+        stmt = stmt.where(Prediction.scored_at <= as_of, Prediction.horizon_end <= as_of)
+    rows = list(session.execute(stmt).scalars().all())
+    labels = _market_labels(market)
+    if labels:
+        by_inst = _instrument_markets(session, rows)
+        rows = [
+            p
+            for p in rows
+            if (p.market or "").strip().upper() in labels
+            or (by_inst.get(p.instrument_id) or "").upper() in labels
+        ]
     groups: dict = {}
     for p in rows:
         k = getattr(p, key_col.key)

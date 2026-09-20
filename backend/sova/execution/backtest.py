@@ -11,6 +11,12 @@ session open" is the next bar's own timestamp. Metrics include Sharpe against th
 (buy-and-hold benchmark, seeded random direction). Writes a `backtests` row;
 the portfolio and its chain live in a SAVEPOINT that is rolled back unless
 `persist=True`.
+
+A completed run is 'succeeded' only when it is evidence: at least one trade, bars for
+every universe symbol and at least `settings.backtest_min_sessions` sessions.
+Otherwise the row is 'degraded' with `metrics.gate_reasons` (a 0-signal run over a
+window with no data is a valid execution, not a validation) and `sova paper promote`
+refuses it unless the owner passes --force (audited). See `promotion_blockers`.
 """
 
 from __future__ import annotations
@@ -45,6 +51,60 @@ TRADING_DAYS = 252
 DEFAULT_HISTORY_DAYS = (
     450  # calendar days of history loaded before `start` (12-1 momentum needs ~390)
 )
+DEFAULT_MIN_SESSIONS = 60  # only when settings cannot be read (matches config default)
+
+
+def min_sessions_default() -> int:
+    try:
+        from sova.config import get_settings
+
+        return int(get_settings().backtest_min_sessions)
+    except Exception:  # pragma: no cover - settings unreadable
+        return DEFAULT_MIN_SESSIONS
+
+
+def gate_reasons(
+    trades: int, missing_bars: list[str], sessions: list[date], min_sessions: int
+) -> list[str]:
+    """Why a completed run is 'degraded' rather than 'succeeded' (promotion evidence).
+    Empty means the run passes the gate."""
+    reasons: list[str] = []
+    if int(trades) == 0:
+        reasons.append("no trades")
+    if missing_bars:
+        reasons.append("no bars: " + ", ".join(sorted(missing_bars)))
+    if len(sessions) < int(min_sessions):
+        reasons.append(f"sessions {len(sessions)} < {int(min_sessions)}")
+    return reasons
+
+
+def latest_backtest(session, strategy_id) -> Backtest | None:
+    """The most recent backtests row for a strategy, whatever its status — the gate
+    judges the LATEST run, so a degraded re-run after a good one blocks promotion."""
+    return session.execute(
+        select(Backtest)
+        .where(Backtest.strategy_id == strategy_id)
+        .order_by(Backtest.finished_at.desc().nulls_last(), Backtest.started_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+
+def promotion_blockers(bt: Backtest | None) -> list[str]:
+    """Why `sova paper promote` must refuse (empty = clear): the latest row must be
+    'succeeded' with metrics present and at least one trade. A degraded row carries
+    its own reasons."""
+    if bt is None:
+        return ["no backtests row"]
+    out: list[str] = []
+    metrics = bt.metrics or {}
+    if bt.status != "succeeded":
+        out.append(f"latest backtest status {bt.status!r}")
+        out.extend(r for r in (metrics.get("gate_reasons") or []) if r not in out)
+    if not metrics:
+        out.append("no metrics")
+    elif int(metrics.get("trades") or 0) <= 0 and "no trades" not in out:
+        out.append("no trades")
+    return out
 
 
 @dataclass
@@ -58,6 +118,7 @@ class BacktestResult:
     equity_curve: list[tuple[date, Decimal]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     persisted: bool = False
+    status: str = "succeeded"  # 'succeeded' | 'degraded' (see metrics["gate_reasons"])
 
 
 class _History:
@@ -181,6 +242,7 @@ def run_backtest(
     seed: int = 42,
     config_overrides: dict[str, Any] | None = None,
     history_days: int = DEFAULT_HISTORY_DAYS,
+    min_sessions: int | None = None,
 ) -> BacktestResult:
     notes: list[str] = []
     strategy = load_strategy(strategy_key)
@@ -424,6 +486,14 @@ def run_backtest(
         )
     if rnd:
         metrics["sharpe_vs_random"] = round(metrics["sharpe"] - rnd["sharpe"], 4)
+    min_sessions = min_sessions if min_sessions is not None else min_sessions_default()
+    missing = [sym for sym in symbols if not history.by_date.get(sym)]
+    reasons = gate_reasons(metrics["trades"], missing, sessions, min_sessions)
+    metrics["gate_reasons"] = reasons
+    metrics["gate_min_sessions"] = min_sessions
+    status = "degraded" if reasons else "succeeded"
+    if reasons:
+        notes.append(f"degraded (not promotion evidence): {'; '.join(reasons)}")
 
     if persist:
         sp.commit()
@@ -454,7 +524,7 @@ def run_backtest(
             "persisted_portfolio": bt_portfolio.name if persist else None,
         },
         metrics=metrics,
-        status="succeeded",
+        status=status,
         finished_at=datetime.now(UTC),
     )
     session.add(bt)
@@ -463,13 +533,15 @@ def run_backtest(
         session,
         actor_kind="system",
         actor_id="execution.backtest",
-        action="backtest.succeeded",
+        action=f"backtest.{status}",
         object_type="backtest",
         object_id=str(bt.id),
         after={
             "strategy": strategy_key,
             "total_return_pct": metrics["total_return_pct"],
             "sharpe": metrics["sharpe"],
+            "trades": metrics["trades"],
+            "gate_reasons": reasons,
         },
     )
     return BacktestResult(
@@ -482,6 +554,7 @@ def run_backtest(
         equity_curve=equity_curve,
         notes=notes,
         persisted=persist,
+        status=status,
     )
 
 
@@ -591,6 +664,7 @@ def run_intraday_backtest(
     config_overrides: dict[str, Any] | None = None,
     decision_time: str = "08:30",
     history_days: int = 60,
+    min_sessions: int | None = None,
 ) -> BacktestResult:
     """Replay stored intraday bars session by session through `ExecutionEngine.
     run_intraday`: at `decision_time` (market-local) the strategy's `on_schedule` runs
@@ -776,6 +850,14 @@ def run_intraday_backtest(
         metrics["sharpe_vs_random"] = round(metrics["sharpe"] - rnd["sharpe"], 4)
     if open_at_end:
         notes.append(f"positions still open at the end: {open_at_end} (flatten rule missed?)")
+    min_sessions = min_sessions if min_sessions is not None else min_sessions_default()
+    missing = [sym for sym in symbols if not covered.get(sym)]
+    reasons = gate_reasons(metrics["trades"], missing, sessions, min_sessions)
+    metrics["gate_reasons"] = reasons
+    metrics["gate_min_sessions"] = min_sessions
+    status = "degraded" if reasons else "succeeded"
+    if reasons:
+        notes.append(f"degraded (not promotion evidence): {'; '.join(reasons)}")
 
     if persist:
         sp.commit()
@@ -798,7 +880,7 @@ def run_intraday_backtest(
             "persisted_portfolio": bt_portfolio.name if persist else None,
         },
         metrics=metrics,
-        status="succeeded",
+        status=status,
         finished_at=datetime.now(UTC),
     )
     session.add(bt)
@@ -807,7 +889,7 @@ def run_intraday_backtest(
         session,
         actor_kind="system",
         actor_id="execution.backtest",
-        action="backtest.succeeded",
+        action=f"backtest.{status}",
         object_type="backtest",
         object_id=str(bt.id),
         after={
@@ -815,6 +897,8 @@ def run_intraday_backtest(
             "mode": f"intraday:{timeframe}",
             "total_return_pct": metrics["total_return_pct"],
             "sharpe": metrics["sharpe"],
+            "trades": metrics["trades"],
+            "gate_reasons": reasons,
         },
     )
     return BacktestResult(
@@ -827,4 +911,5 @@ def run_intraday_backtest(
         equity_curve=equity_curve,
         notes=notes,
         persisted=persist,
+        status=status,
     )

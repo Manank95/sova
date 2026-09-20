@@ -20,6 +20,16 @@ dashboard are optional viewers. All CLIs talk to the database directly.
 | 21:30 Mon–Fri | `paper.run`: one strategy tick for every strategy in `paper` status | `make paper-run STRATEGY=<key>` |
 | 23:00 daily | score matured predictions, calibration | `make score` |
 
+Phase 4 jobs (only tick strategies in `paper` status; everything is idle while a
+strategy sits in `backtest`):
+
+| UTC | Job | Manual equivalent |
+|---|---|---|
+| :20 past every 4 h | `crypto_momentum.tick` (after the 24x7 bars pull) | `sova paper run crypto_momentum` |
+| 19:45 / 20:45 Mon–Fri | `etf.flatten` (15:45 ET): flat-by + leveraged max-holding enforcement | `sova intraday flatten` |
+
+Details per strategy in docs/strategies/*.md.
+
 Nothing is installed in the OS crontab. If the worker is not running, nothing
 happens until you run a command.
 
@@ -49,6 +59,25 @@ India strategies (Phase 4): run their `paper-run` after 10:15 UTC.
 
 Weekend: one ingest/triage/embed/swarm pass, `sova allocate review`, backtests
 for anything you changed, and a look at docs/blockers-and-open-items.md.
+
+### Owner pause points (nothing here runs on a schedule)
+
+These steps wait for you; the worker never triggers them.
+
+1. **Strategy intake.** Drop a questionnaire or prose strategy into
+   `docs/strategies/intake/` (verbatim), then:
+   - `sova strategy list-intake` (`make list-intake`) — every intake file and whether a
+     spec already exists for it;
+   - `sova strategy elicit docs/strategies/intake/<file>.md` (`make elicit FILE=...`;
+     add `--provider echo` for a free offline dry run) — writes
+     `docs/strategies/<key>-spec.md` + `.json`, creates the `strategies` row at status
+     `draft`, prints the numbered **ambiguity list**. A `WARNING: injection suspected`
+     line means the file contained instruction-like text (regex tripwire, any provider);
+     read the source before trusting the spec. Nothing is implemented until you answer
+     the ambiguities (docs/strategies/intake/README.md, step 2).
+2. **Promotion.** `sova paper promote <key>` is the only way a strategy leaves
+   `backtest`; every Phase 4 job is idle until then.
+3. **Allocation.** `sova allocate review --apply` writes the proposal it printed.
 
 ## If the system is down for a week
 
