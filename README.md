@@ -38,6 +38,8 @@ expired token: `aws sso login --profile <your-profile>`.
 
 ## Running it
 
+Owner runbook (schedule, pausing, manual day, downtime effects, space): `docs/operations.md`.
+
 Two long-lived processes plus an optional UI. Everything else is ad-hoc.
 
 | Command | What it does |
