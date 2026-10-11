@@ -6,7 +6,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,9 +14,13 @@ from sqlalchemy.orm import Session
 from sova.ingestion.entities.linker import Gazetteer, link
 from sova.ingestion.events.canonicalizer import upsert_event_from_document
 from sova.models import Document, Source
-from sova.providers.base import NewsItem, NewsSource
+from sova.providers.base import NewsItem, NewsSource, SourceNotEntitled
 
 log = logging.getLogger(__name__)
+
+# source name -> UTC day on which the "not entitled" skip was last logged at INFO.
+# In-process (the worker is one process); a restart logs once more, which is fine.
+_skip_logged: dict[str, date] = {}
 
 
 @dataclass
@@ -27,6 +31,9 @@ class IngestStats:
     new_events: int = 0
     linked_instruments: int = 0
     errors: list[str] = field(default_factory=list)
+    # Set when the source declined us softly (SourceNotEntitled: premium endpoint, quota);
+    # not a failure, so `errors` stays empty and the worker summary shows the reason.
+    skipped: str | None = None
 
     def as_dict(self) -> dict:
         return self.__dict__.copy()
@@ -110,6 +117,20 @@ def ingest_source_safe(
     try:
         with session.begin_nested():
             return ingest_source(session, source, since=since, limit=limit)
+    except SourceNotEntitled as exc:
+        reason = f"{type(exc).__name__}: {exc}"[:500]
+        now = datetime.now(UTC)
+        today = now.date()
+        if _skip_logged.get(source.name) != today:
+            _skip_logged[source.name] = today
+            log.info("ingest skipped %s (not entitled today): %s", source.name, exc)
+        else:
+            log.debug("ingest skipped %s (not entitled today): %s", source.name, exc)
+        row = ensure_source_row(session, source, getattr(source, "url", None))
+        row.config = {**row.config, "last_skip": reason, "last_skip_at": now.isoformat()}
+        stats = IngestStats()
+        stats.skipped = reason
+        return stats
     except Exception as exc:
         log.warning("ingest failed for %s: %s: %s", source.name, type(exc).__name__, exc)
         row = ensure_source_row(session, source, getattr(source, "url", None))

@@ -1,10 +1,13 @@
 """Alpha Vantage NEWS_SENTIMENT adapter (key: SOVA_ALPHAVANTAGE_API_KEY).
 
-Free tier is 25 requests/day across ALL Alpha Vantage endpoints, so the budget
-here is 20/day: call it a handful of times per day, always with `since`.
-Soft limits come back as HTTP 200 with a JSON body of {"Information": "..."}
-or {"Note": "..."} (bad requests use {"Error Message": "..."}); all become
-SourceUnavailable. `apikey` must be a query parameter (the only method AV
+Free tier is 25 requests/day and 5/minute across ALL Alpha Vantage endpoints; the
+budget here mirrors that (RateBudget 25/day, 5/min) and the worker calls it 12x/day
+(news ingest every 2 h), always with `since`. The owner's decision (2026-10-11) is
+to keep the source ON and fall back when it is unavailable: {"Information": "..."}
+(premium-only endpoint or the daily quota) and {"Note": "..."} (per-minute throttle)
+come back as HTTP 200 and raise SourceNotEntitled, which ingestion records as a
+SOFT skip (never FAIL); {"Error Message": "..."} (bad request / bad key) stays a
+SourceUnavailable failure. `apikey` must be a query parameter (the only method AV
 documents). Ticker namespaces: plain US equities, "CRYPTO:BTC", "FOREX:USD" —
 crypto maps to Sova's "BTC-USD", forex singles are dropped, and only tickers
 with relevance_score >= min_relevance are linked (all are kept in raw).
@@ -27,12 +30,22 @@ from sova.ingestion.news._common import (
     to_float,
 )
 from sova.ingestion.ratelimit import RateBudget
-from sova.providers.base import NewsItem, NewsSource, SourceCheck, SourceUnavailable
+from sova.providers.base import (
+    NewsItem,
+    NewsSource,
+    SourceCheck,
+    SourceNotEntitled,
+    SourceUnavailable,
+)
 
 log = logging.getLogger(__name__)
 
 ALPHAVANTAGE_URL = "https://www.alphavantage.co/query"
-SOFT_LIMIT_KEYS = ("Information", "Note", "Error Message")
+NOT_ENTITLED_KEYS = ("Information", "Note")  # premium upsell, daily quota, minute throttle
+ERROR_KEYS = ("Error Message",)
+SOFT_LIMIT_KEYS = NOT_ENTITLED_KEYS + ERROR_KEYS
+FREE_TIER_PER_DAY = 25
+FREE_TIER_PER_MINUTE = 5
 
 
 class AlphaVantageNewsSource(NewsSource):
@@ -52,14 +65,16 @@ class AlphaVantageNewsSource(NewsSource):
         self._api_key = (api_key or "").strip()
         self._enabled = bool(enabled)
         self._client = client or httpx.Client()
-        self._budget = budget or RateBudget(self.name, per_day=20)
+        self._budget = budget or RateBudget(
+            self.name, per_day=FREE_TIER_PER_DAY, per_minute=FREE_TIER_PER_MINUTE
+        )
         self._min_relevance = min_relevance
         self._tickers = [t.strip().upper() for t in (tickers or []) if t.strip()]
         self._topics = [t.strip() for t in (topics or []) if t.strip()]
 
     def is_configured(self) -> bool:
-        # NEWS_SENTIMENT is a premium AlphaVantage endpoint since 2026-10: a free key alone
-        # must not enable the source (every ingest would FAIL with the upsell message).
+        # On by default with a key (owner decision 2026-10-11); a premium-only reply is a
+        # soft skip, not a failure. SOVA_ALPHAVANTAGE_NEWS_ENABLED=0 switches it off.
         return bool(self._api_key) and self._enabled
 
     def _query(self, since: datetime | None, limit: int) -> list[dict]:
@@ -82,7 +97,10 @@ class AlphaVantageNewsSource(NewsSource):
         )
         if not isinstance(payload, dict):
             raise SourceUnavailable(f"{self.name}: unexpected response shape")
-        for key in SOFT_LIMIT_KEYS:
+        for key in NOT_ENTITLED_KEYS:
+            if key in payload:
+                raise SourceNotEntitled(f"{self.name}: {key}: {clean_text(payload[key], 200)}")
+        for key in ERROR_KEYS:
             if key in payload:
                 raise SourceUnavailable(f"{self.name}: {key}: {clean_text(payload[key], 200)}")
         feed = payload.get("feed")
@@ -151,8 +169,8 @@ class AlphaVantageNewsSource(NewsSource):
             return SourceCheck(
                 self.name,
                 False,
-                "disabled: AlphaVantage NEWS_SENTIMENT is a premium endpoint; set "
-                "SOVA_ALPHAVANTAGE_NEWS_ENABLED=1 only if your plan includes it",
+                "disabled by SOVA_ALPHAVANTAGE_NEWS_ENABLED=0 (default is on; premium-only "
+                "replies are a soft skip)",
                 configured=False,
             )
         if not self.is_configured():
@@ -161,6 +179,10 @@ class AlphaVantageNewsSource(NewsSource):
             rows = self._query(None, 1)
             left = self._budget.remaining_today()
             return SourceCheck(self.name, True, f"{len(rows)} item(s); {left} calls left today")
+        except SourceNotEntitled as exc:
+            # Reported as SKIP, not FAIL: the plan simply does not include the endpoint
+            # today (or the free quota is spent); ingestion falls back to other sources.
+            return SourceCheck(self.name, False, f"not entitled: {exc}", configured=False)
         except Exception as exc:
             return SourceCheck(self.name, False, f"{type(exc).__name__}: {exc}")
 
@@ -178,5 +200,5 @@ def canonical_symbol(ticker: object) -> str | None:
 
 
 def build_all(settings, session=None) -> list[NewsSource]:
-    enabled = bool(getattr(settings, "alphavantage_news_enabled", False))
+    enabled = bool(getattr(settings, "alphavantage_news_enabled", True))
     return [AlphaVantageNewsSource(settings.alphavantage_api_key, enabled=enabled)]

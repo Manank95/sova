@@ -48,9 +48,10 @@ class Settings(BaseSettings):
     tiingo_news_enabled: bool = False
     marketaux_api_key: str = ""
     alphavantage_api_key: str = ""
-    # AlphaVantage NEWS_SENTIMENT became a premium endpoint (seen 2026-10-11); off by
-    # default so a free key does not produce a FAIL on every ingest.
-    alphavantage_news_enabled: bool = False
+    # AlphaVantage NEWS_SENTIMENT answered with a premium upsell on 2026-10-11. Owner
+    # decision: keep it ON and fall back - a premium/quota reply is a SOFT skip (recorded
+    # as `skipped`, logged once a day, never FAIL); the free tier is 25/day, 5/min.
+    alphavantage_news_enabled: bool = True
     twelvedata_api_key: str = ""
     massive_api_key: str = ""
     alpaca_api_key: str = ""
@@ -96,9 +97,41 @@ class Settings(BaseSettings):
     # refuses it without --force.
     backtest_min_sessions: int = 60
 
+
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     cors_origins: list[str] = ["http://localhost:5173"]
+
+    # --- Worker cadence (cron strings, UTC; docs/operations.md "What runs when") ---
+    # News strategies are latency-tolerant by design (hours-months horizons), so the
+    # LLM-touching jobs run three times a day instead of twice an hour (owner decision
+    # 2026-10-11). The old rhythm is one .env change away: SOVA_CRON_NEWS_INGEST="*/15 * * * *",
+    # SOVA_CRON_TRIAGE="10,40 * * * *", SOVA_CRON_EMBED="20,50 * * * *",
+    # SOVA_CRON_SWARM="25 * * * *".
+    cron_news_ingest: str = "0 */2 * * *"
+    # :05 so a pass never overlaps the :00 ingest on the same `events` rows (lessons/0013).
+    cron_triage: str = "5 2,11,22 * * *"
+    cron_embed: str = "20 2,11,22 * * *"  # right after triage (150 events take ~5 min)
+    cron_swarm: str = "25 2,11,22 * * *"  # right after embed; capped per run and per day
+    cron_score: str = "0 23 * * *"
+    cron_bars_us: str = "15 21 * * 1-5"
+    cron_bars_in: str = "15 10 * * 1-5"
+    cron_bars_24x7: str = "5 */4 * * *"
+    cron_bars_24x7_daily: str = "10 0 * * *"
+    triage_limit: int = 150  # events per triage pass (15 per LLM call -> 10 calls)
+    embed_limit: int = 500  # events per embed pass; must cover a full triage pass
+    swarm_daily_cap: int = 6  # research swarms per UTC day (worker + CLI runs counted)
+    swarm_max_per_run: int = 2  # per consumer run: 3 passes x 2 = the daily cap, ~8 min
+
+    # --- LLM cost (intelligence/cost.py; `sova cost`, GET /api/v0/cost) ---
+    # Today's spend (UTC) is summed from agent_runs at LIST prices; every LLM-calling job
+    # calls budget_guard() first. At the default cadence a full day is ~$2 (Haiku 4.5).
+    llm_daily_budget_usd: float = 3.0  # 0 disables the guard
+    llm_budget_hard_stop: bool = True  # False: audit llm.budget_exceeded but keep running
+    # Model ids missing from cost.PRICE_TABLE are priced at these rates (cache read 10 %,
+    # cache write 125 % of input), and listed under `unknown_models` so the gap is visible.
+    llm_default_price_in_per_m: float = 1.0
+    llm_default_price_out_per_m: float = 5.0
 
 
 def _export_aws_env() -> None:

@@ -7,18 +7,49 @@ dashboard are optional viewers. All CLIs talk to the database directly.
 
 ## What runs when (only if `make worker` is running)
 
-| UTC | Job | Manual equivalent |
-|---|---|---|
-| every 15 min | news/OSINT ingest | `make ingest` (`sova ingest --hours N`) |
-| :10 / :40 | LLM triage of new events (≤60/run) | `sova triage --limit N` |
-| :20 / :50 | embeddings, duplicate collapse, history links | `make embed` |
-| :25 hourly | research swarms, ≤3 per tick | `make swarm-smoke` / `sova swarm --max N` |
-| 05 past every 4 h | crypto + forex hourly bars | `sova bars <symbol> --timeframe 1h` |
-| 10:15 Mon–Fri | India daily bars (after NSE close) | `sova bars <symbol>` |
-| 14:35 Mon–Fri | `paper.fill`: reconcile broker fills, submit deferred orders at the open | `sova paper fill` |
-| 21:15 Mon–Fri | US daily bars | `sova bars <symbol>` (paper run/score also backfill on demand) |
-| 21:30 Mon–Fri | `paper.run`: one strategy tick for every strategy in `paper` status | `make paper-run STRATEGY=<key>` |
-| 23:00 daily | score matured predictions, calibration | `make score` |
+Cadence is configuration: every cron string below is a `SOVA_CRON_*` setting
+(`backend/sova/config.py`, `.env.example`). The defaults are the owner's decision of
+2026-10-11 to run the LLM-touching jobs three times a day instead of twice an hour.
+
+| UTC | Job | Setting | Manual equivalent |
+|---|---|---|---|
+| every 2 h at :00 | `ingest.news`: news/OSINT ingest | `SOVA_CRON_NEWS_INGEST` | `make ingest` (`sova ingest --hours N`) |
+| 02:05 / 11:05 / 22:05 | `triage`: LLM triage of the newest ≤150 untriaged events (≈ $0.37 per full pass) | `SOVA_CRON_TRIAGE`, `SOVA_TRIAGE_LIMIT` | `sova triage --limit N` |
+| 02:20 / 11:20 / 22:20 | `embed`: embeddings (≤500), duplicate collapse, history links | `SOVA_CRON_EMBED`, `SOVA_EMBED_LIMIT` | `make embed` |
+| 02:25 / 11:25 / 22:25 | `swarm`: research swarms, ≤2 per run and ≤6 per UTC day (≈ $0.14 each) | `SOVA_CRON_SWARM`, `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_DAILY_CAP` | `make swarm-smoke` / `sova swarm --max N` |
+| 00:10 daily | crypto + forex daily bars | `SOVA_CRON_BARS_24X7_DAILY` | `sova bars <symbol>` |
+| 05 past every 4 h | crypto + forex hourly bars | `SOVA_CRON_BARS_24X7` | `sova bars <symbol> --timeframe 1h` |
+| 10:15 Mon–Fri | India daily bars (after NSE close) | `SOVA_CRON_BARS_IN` | `sova bars <symbol>` |
+| 14:35 Mon–Fri | `paper.fill`: reconcile broker fills, submit deferred orders at the open | — | `sova paper fill` |
+| 21:15 Mon–Fri | US daily bars | `SOVA_CRON_BARS_US` | `sova bars <symbol>` (paper run/score also backfill on demand) |
+| 21:30 Mon–Fri | `paper.run`: one strategy tick for every strategy in `paper` status | — | `make paper-run STRATEGY=<key>` |
+| 23:00 daily | score matured predictions, calibration | `SOVA_CRON_SCORE` | `make score` |
+
+Why three passes a day and not forty-eight (owner question: "at $3–10/day, once a day
+or multiple times?"):
+
+- **The passes sit where the consumers are.** 02:05 is before India opens (03:45 UTC);
+  11:05 is before the US pre-market, so the **`etf.brief` at 12:30 UTC consumes the
+  11:05 triage and the 11:20 embeddings**; 22:05 is after the US close, so overnight
+  headlines are scored and swarmed before Asia trades. The :05 offset keeps a pass off
+  the :00 ingest's `events` rows (lessons/0013).
+- **An LLM can pull older items on demand.** The swarm's context pack is built from the
+  knowledge graph and nearest-neighbour events by embedding, not from "what arrived in
+  the last 15 minutes"; `sova research <event_id>` runs a swarm on any event at any time.
+- **Ingestion still runs every two hours**, well inside the RSS/GDELT windows, so
+  nothing is lost; only the LLM work is batched. Triage scores the newest 150 events
+  per pass (450/day; a normal day ingests 400–800 events). Anything older stays stored,
+  embedded and searchable; it is simply never scored — the 2026-10-11 catch-up day
+  (835 events) is the kind of day where that bites, and `sova triage --limit 500` is the
+  manual answer.
+- **The swarm queue persists** (`event.triaged` messages, FIFO). The consumer reports
+  `pending` in its run output; if it keeps growing, raise `SOVA_SWARM_DAILY_CAP` or the
+  triage threshold (`open_swarm_threshold`, 0.6) rather than the cadence.
+
+Old rhythm (news every 15 min, triage :10/:40, embed :20/:50, swarm hourly ≤3) in `.env`:
+`SOVA_CRON_NEWS_INGEST="*/15 * * * *"`, `SOVA_CRON_TRIAGE="10,40 * * * *"`,
+`SOVA_CRON_EMBED="20,50 * * * *"`, `SOVA_CRON_SWARM="25 * * * *"`, `SOVA_TRIAGE_LIMIT=60`,
+`SOVA_SWARM_MAX_PER_RUN=3`, `SOVA_SWARM_DAILY_CAP=72`; restart the worker.
 
 Phase 4 jobs (only tick strategies in `paper` status; everything is idle while a
 strategy sits in `backtest`):
@@ -32,6 +63,61 @@ Details per strategy in docs/strategies/*.md.
 
 Nothing is installed in the OS crontab. If the worker is not running, nothing
 happens until you run a command.
+
+## What it costs, and the cap
+
+Measured on the live runs so far (Claude Haiku 4.5 on Bedrock, list prices $1 / $5 per
+M tokens, cache reads $0.10, cache writes $1.25): triage ≈ $0.0025 per event (15 events
+per call, skill pack prompt-cached), one research swarm ≈ $0.14 (five or six calls,
+~50k uncached + ~90k cached input, ~15k output), the ETF brief ≈ $0.03, embeddings
+(Titan, $0.02 per M tokens) a fraction of a cent. The ceiling at the default cadence:
+
+| Job | Per day | Arithmetic |
+|---|---|---|
+| triage | $1.13 | 3 passes × 150 events × $0.0025 |
+| swarms | $0.84 | 6 swarms × $0.14 |
+| `etf.brief` | $0.03 | 1 call per weekday |
+| embeddings | < $0.01 | 450 events × ~400 tokens × $0.02 / M ≈ $0.004 |
+| **total** | **≈ $2.00/day, ≈ $60/month** at full utilisation; a quiet day lands at $0.50–1.50 |
+
+For comparison, the previous cadence allowed triage twice an hour (bounded by
+ingestion, ≈ 800 events/day ≈ $2) plus hourly swarms ≤3 (up to 72/day ≈ $10) — the
+$3–10/day the owner saw.
+
+The cap: `SOVA_LLM_DAILY_BUDGET_USD` (default **3.0**, UTC day, list prices summed from
+`agent_runs`). Every LLM-calling worker job (`triage`, `swarm`, `etf.brief`) calls
+`sova.intelligence.cost.budget_guard(session, job_name)` first; when today's spend is at
+or over the budget it writes one `llm.budget_exceeded` audit row per job per day and the
+job records `{"skipped": ...}` instead of spending (`SOVA_LLM_BUDGET_HARD_STOP=1`, the
+default) or runs anyway after auditing (`=0`). `0` disables the guard. Non-LLM jobs
+(bars, paper, score, dispatch, ingest, embed) are never blocked, and owner-invoked CLI
+commands (`sova triage`, `sova swarm`, `sova research`, `sova strategy elicit`) are not
+guarded — their spend counts, their swarms count toward the daily cap, and they are
+how you spend more on purpose. New LLM jobs: call `budget_guard` at the top.
+
+Seeing it: `make cost` / `sova cost today|month [--by agent|model|day]` prints tokens
+and dollars per agent (default), model or day plus today's position against the budget;
+`GET /api/v0/cost?days=30` returns the same per day and per agent for the dashboard.
+Prices live in `backend/sova/intelligence/cost.py::PRICE_TABLE` (model-id prefixes,
+list prices — **verify against your Bedrock bill**); an unknown model id is priced at
+`SOVA_LLM_DEFAULT_PRICE_IN/OUT_PER_M` and listed so the gap is visible. Runs recorded
+before `output._usage` existed are priced from `tokens_in`/`tokens_out` as if uncached
+(a slight over-estimate).
+
+Changing cadence or budget: edit `.env` (`SOVA_CRON_*`, `SOVA_TRIAGE_LIMIT`,
+`SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_DAILY_CAP`, `SOVA_LLM_DAILY_BUDGET_USD`,
+`SOVA_LLM_BUDGET_HARD_STOP`) and restart the worker (`pkill -f sova.worker.main`, then
+`nohup make worker > worker.log 2>&1 &`). Cron strings are UTC crontab syntax.
+
+### News sources that decline
+
+AlphaVantage NEWS_SENTIMENT answered with a premium upsell on 2026-10-11. The owner's
+decision is to keep it **on** (`SOVA_ALPHAVANTAGE_NEWS_ENABLED=1`, the default) and fall
+back: the adapter budgets the free tier (25 requests/day, 5/min), and a premium or quota
+reply (`Information` / `Note`) raises `SourceNotEntitled`, which ingestion records on the
+source row as `last_skip` and in the run summary as `skipped` — never as a failure, logged
+once a day at INFO. `sova check-sources` shows it as `SKIP alphavantage.news not entitled:
+...`. The other news sources cover; nothing to do unless you buy the plan.
 
 ## Start, stop, pause
 

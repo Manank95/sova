@@ -339,6 +339,7 @@ class _Swarm:
             raise
         out = res.data.model_dump(mode="json")
         out["_usage"] = res.usage  # input (uncached) / output / cache_read / cache_write
+        out["_model"] = res.model  # priced by intelligence/cost.py
         context = res.usage["input"] + res.usage["cache_read"] + res.usage["cache_write"]
         finish_run(run, output=out, tokens_in=context, tokens_out=res.tokens_out)
         self.result.tokens_in += context

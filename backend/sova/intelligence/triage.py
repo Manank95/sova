@@ -60,9 +60,22 @@ class TriageReport:
     triaged: int = 0
     swarms_opened: int = 0
     injections_flagged: int = 0
-    tokens_in: int = 0
+    tokens_in: int = 0  # uncached input
     tokens_out: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    model: str | None = None
     errors: list[str] = field(default_factory=list)
+
+    @property
+    def usage(self) -> dict[str, int]:
+        """Same shape as StructuredResult.usage; priced by intelligence/cost.py."""
+        return {
+            "input": self.tokens_in,
+            "output": self.tokens_out,
+            "cache_read": self.cache_read,
+            "cache_write": self.cache_write,
+        }
 
 
 def _event_block(session: Session, ev: Event) -> str:
@@ -142,6 +155,9 @@ def triage_pending(
                 continue
             report.tokens_in += result.tokens_in or 0
             report.tokens_out += result.tokens_out or 0
+            report.cache_read += result.cache_read_tokens
+            report.cache_write += result.cache_write_tokens
+            report.model = report.model or result.model
             for item in result.data.items:
                 ev = by_id.get(item.event_id)
                 if ev is None:
@@ -184,7 +200,12 @@ def triage_pending(
     except Exception as exc:  # provider/network failure: never leave a zombie 'running' run
         finish_run(
             run,
-            output={"partial": report.triaged, "errors": report.errors[:5]},
+            output={
+                "partial": report.triaged,
+                "errors": report.errors[:5],
+                "_usage": report.usage,  # what the failed run still cost
+                "_model": report.model,
+            },
             error=f"{type(exc).__name__}: {exc}"[:500],
         )
         session.flush()
@@ -197,7 +218,7 @@ def triage_pending(
     finish_run(
         run,
         output={k: v for k, v in report.__dict__.items() if k != "errors"}
-        | {"errors": report.errors[:5]},
+        | {"errors": report.errors[:5], "_usage": report.usage, "_model": report.model},
         tokens_in=report.tokens_in,
         tokens_out=report.tokens_out,
     )

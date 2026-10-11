@@ -100,3 +100,8 @@ elicit:        ## owner intake -> spec + draft row: make elicit FILE=docs/strate
 
 list-intake:   ## intake files under docs/strategies/intake/ and whether a spec exists
 	cd backend && uv run sova strategy list-intake
+
+# --- Ops / cost visibility ---
+.PHONY: cost
+cost:          ## LLM spend at list prices: make cost [PERIOD=today|month] [BY=agent|model|day]
+	cd backend && uv run sova cost $(or $(PERIOD),today) --by $(or $(BY),agent)

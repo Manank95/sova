@@ -159,3 +159,37 @@ def calendar_status() -> list[dict]:
     from sova.knowledge import calendar
 
     return calendar.status_now()
+
+
+@app.get("/api/v0/cost")
+def cost(days: int = 30) -> dict:
+    """LLM spend from agent_runs at list prices (intelligence/cost.py): per UTC day and per
+    agent over the last `days` days, today's total, and the daily budget guard settings."""
+    from datetime import UTC, datetime, timedelta
+
+    from sova.intelligence.cost import day_start, spend
+
+    days = max(1, min(int(days), 366))
+    now = datetime.now(UTC)
+    since = day_start(now) - timedelta(days=days - 1)
+    settings = get_settings()
+    with session_scope() as session:
+        by_day = spend(session, since, now, by="day", settings=settings)
+        by_agent = spend(session, since, now, by="agent", settings=settings)
+        today = spend(session, day_start(now), now, by="agent", settings=settings)
+    return {
+        "since": since.isoformat(),
+        "until": now.isoformat(),
+        "days": days,
+        "total_usd": round(by_day.total_usd, 6),
+        "runs": by_day.runs,
+        "today_usd": round(today.total_usd, 6),
+        "budget_usd": settings.llm_daily_budget_usd,
+        "hard_stop": settings.llm_budget_hard_stop,
+        "by_day": [r.as_dict() for r in by_day.rows],
+        "by_agent": [r.as_dict() for r in by_agent.rows],
+        "unknown_models": by_day.unknown_models,
+        "prices": "list prices; verify against your Bedrock bill",
+    }
+
+

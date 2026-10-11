@@ -112,6 +112,12 @@ class SourceUnavailable(RuntimeError):
     """Quota exhausted, auth failed, or network down — try the next source."""
 
 
+class SourceNotEntitled(SourceUnavailable):
+    """The plan does not include this endpoint (premium-only, or the free quota is
+    spent for the day). Not a failure of ours: ingestion records it as `skipped`,
+    logs it once a day at INFO and falls back to the other sources."""
+
+
 # -------------------------------------------------------------------------- News
 @dataclass
 class NewsItem:

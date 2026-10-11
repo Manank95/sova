@@ -44,7 +44,7 @@ Two long-lived processes plus an optional UI. Everything else is ad-hoc.
 
 | Command | What it does |
 |---|---|
-| `make worker` | Scheduler: news ingest every 15 min; triage :10/:40; embeddings :20/:50; swarm consumer hourly at :25 (≤3 swarms); US bars 21:15 UTC, India bars 10:15 UTC, crypto/forex every 4 h; scoring daily 23:00 UTC; paper loop weekdays — `paper.fill` 14:35 UTC (reconcile in-flight orders, submit deferred ones) and `paper.run` 21:30 UTC (reconcile, then one strategy tick) |
+| `make worker` | Scheduler (every cron string is a `SOVA_CRON_*` setting): news ingest every 2 h; three LLM passes a day — triage ≤150 events at 02:05/11:05/22:05 UTC, embeddings +15 min, swarm consumer +20 min (≤2 per run, ≤6 per day); US bars 21:15 UTC, India bars 10:15 UTC, crypto/forex every 4 h (+ daily 00:10); scoring daily 23:00 UTC; paper loop weekdays — `paper.fill` 14:35 UTC (reconcile in-flight orders, submit deferred ones) and `paper.run` 21:30 UTC (reconcile, then one strategy tick). Every LLM job checks the daily budget (`SOVA_LLM_DAILY_BUDGET_USD`, default $3) first; ≈ $2/day at full utilisation |
 | `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |
@@ -82,8 +82,11 @@ or `docker compose up -d worker`.
 | `sova strategy elicit <intake-file> [--provider echo]` / `sova strategy list-intake` | Turn an owner questionnaire or prose strategy into a spec: verbatim rules, measurable proxies with sweep ranges, numbered ambiguity list; creates a `draft` strategy row | ~$0.08 per file on Haiku; 1–2 min |
 | `sova intraday bars SPY,IWM --timeframe 5m [--sessions N]` | Fetch IEX 5-minute (or 1h) bars for the current/last session into `bars` | free; seconds |
 | `sova intraday run <key> [--now ISO] [--dry-run]` / `sova intraday flatten [<key>]` / `sova intraday backtest <key> --start --end` | Dispatch `on_bar` over today's intraday bars; force flat-by/leveraged-holding closes; 5-minute replay backtest | free (sim); seconds |
+| `sova cost today\|month [--by agent\|model\|day]` (`make cost [PERIOD=month] [BY=model]`) | LLM spend summed from `agent_runs` at list prices (tokens, cache reads/writes, USD) and today's position against the daily budget; also `GET /api/v0/cost?days=30` | free; instant |
 
-Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10).
+Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10) —
+list prices, verify against your bill. Daily ceiling at the default cadence and the budget
+guard: `docs/operations.md` ("What it costs, and the cap").
 
 ### What a research swarm is
 
@@ -105,7 +108,8 @@ Everything is persisted: claims, edges, per-role `agent_runs` (tokens, cache usa
 timings), rejected candidates with reasons, and immutable predictions with
 evidence links. Resources: Bedrock tokens (~50k uncached + ~90k cached reads in,
 ~15k out), a few dozen Postgres rows, negligible CPU. Swarms run one at a time;
-the worker caps a tick at 3.
+the worker caps a run at 2 and a UTC day at 6 (`SOVA_SWARM_MAX_PER_RUN`,
+`SOVA_SWARM_DAILY_CAP`), and skips the run when the daily LLM budget is spent.
 
 ### Paper loop (execution is paper-only, ADR-0005)
 

@@ -4,7 +4,10 @@
   registered because 08:30 ET is 12:30 UTC in summer and 13:30 UTC in winter; a
   guard runs the brief only when the local New York hour is 08 (the other slot is a
   no-op), and the strategy itself is idempotent per session. Futures 1h bars for the
-  brief are refreshed first.
+  brief are refreshed first. It is an LLM call, so it consults
+  `sova.intelligence.cost.budget_guard` (skipped, audited once a day, when the daily
+  LLM budget is spent; `force=True` bypasses the guard for manual runs). It consumes
+  the 11:05 UTC triage pass and the 11:20 embeddings (docs/operations.md).
 - `etf.intraday` every 5 minutes 13:30-20:55 UTC — skipped when the US calendar says
   closed (both DST states are covered; the guard does the rest). Refreshes today's
   5m bars for the strategies' symbols through the market-data chain (Alpaca IEX
@@ -154,6 +157,11 @@ def run_briefs(session, now: datetime | None = None, force: bool = False) -> dic
         return {"skipped": f"not the 08:xx ET slot (local {local.strftime('%H:%M %Z')})"}
     if not force and intraday.current_session("US", now) is None:
         return {"skipped": f"US has no session on {local.date()}"}
+    if not force:
+        from sova.intelligence.cost import budget_guard
+
+        if not budget_guard(session, "etf.brief"):
+            return {"skipped": "llm daily budget exceeded (llm.budget_exceeded audited)"}
     strategies = [(r, i) for r, i in intraday_strategies(session) if getattr(i, "uses_llm", False)]
     if not strategies:
         return {"strategies": {}, "count": 0, "note": "no deployable LLM intraday strategies"}

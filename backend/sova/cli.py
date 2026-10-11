@@ -1,13 +1,5 @@
 """Sova command line: `uv run sova <command>`.
 
-check-sources   probe every configured data/news source and report status
-seed            load the domain seed pack (sources, instruments, entities, skills)
-ingest          pull news from all (or one) configured source(s) into the graph
-bars            fetch bars for a symbol through the fallback chain and store them
-paper           paper portfolio: init | run <strategy> | fill | status | promote <strategy>
-intraday        intraday bars <symbols> | run <strategy> | flatten | backtest <strategy>
-backtest        deterministic 1d backtest with next-open execution and null baselines
-strategy        owner intake: elicit <path> -> docs/strategies/<key>-spec.md | list-intake
 """
 
 from __future__ import annotations
@@ -1104,6 +1096,49 @@ def cmd_intraday(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cost(args: argparse.Namespace) -> int:
+    """LLM spend from agent_runs at list prices: today | month, by agent | model | day,
+    plus where today stands against the daily budget guard (docs/operations.md)."""
+    from sova.intelligence.cost import day_start, month_start, spend
+
+    settings = get_settings()
+    now = datetime.now(UTC)
+    since = day_start(now) if args.period == "today" else month_start(now)
+    with session_scope() as session:
+        rep = spend(session, since, now, by=args.by, settings=settings)
+        today = rep if args.period == "today" else spend(session, day_start(now), now)
+    print(
+        f"LLM spend {args.period} (since {since:%Y-%m-%d %H:%M} UTC) by {args.by} — "
+        "list prices, verify against your Bedrock bill"
+    )
+    width = max([len(r.key) for r in rep.rows] + [len(args.by)])
+    print(
+        f"{args.by:<{width}}  {'runs':>5}  {'input':>10}  {'output':>9}  "
+        f"{'cache_rd':>10}  {'cache_wr':>9}  {'usd':>9}"
+    )
+    for r in rep.rows:
+        print(
+            f"{r.key:<{width}}  {r.runs:>5}  {r.input:>10,}  {r.output:>9,}  "
+            f"{r.cache_read:>10,}  {r.cache_write:>9,}  {r.cost_usd:>9.4f}"
+        )
+    print(f"total: ${rep.total_usd:.4f} over {rep.runs} priced run(s)")
+    budget = settings.llm_daily_budget_usd
+    if budget > 0:
+        pct = 100.0 * today.total_usd / budget
+        print(
+            f"budget: ${budget:.2f}/day, today ${today.total_usd:.4f} ({pct:.0f}%), "
+            f"hard stop {'on' if settings.llm_budget_hard_stop else 'off'}"
+        )
+    else:
+        print(f"budget: disabled (SOVA_LLM_DAILY_BUDGET_USD=0); today ${today.total_usd:.4f}")
+    if rep.unknown_models:
+        print(
+            "note: priced at the default rate (not in cost.PRICE_TABLE): "
+            + ", ".join(rep.unknown_models)
+        )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(
@@ -1317,6 +1352,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--slippage-bps", type=Decimal, default=Decimal("5"))
     p.add_argument("--no-backfill", action="store_true", help="backtest: stored bars only")
     p.set_defaults(fn=cmd_intraday)
+
+
+    p = sub.add_parser(
+        "cost", help="LLM spend from agent_runs: today | month [--by agent|model|day]"
+    )
+    p.add_argument("period", choices=["today", "month"])
+    p.add_argument("--by", choices=["agent", "model", "day"], default="agent")
+    p.set_defaults(fn=cmd_cost)
+
 
     args = parser.parse_args(argv)
     return args.fn(args)

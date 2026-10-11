@@ -1,5 +1,18 @@
-"""Scheduled ingestion jobs. Every run is recorded as an agent_runs row under a
-per-source ingest agent so the dashboard can show freshness and failures.
+"""Scheduled ingestion + intelligence jobs. Every run is recorded as an agent_runs row
+under a per-job agent so the dashboard can show freshness and failures.
+
+Cadence is configuration: every cron string is a `SOVA_CRON_*` Settings field
+(config.py; rationale and the cost arithmetic in docs/operations.md). Defaults, UTC:
+- `ingest.news`  every 2 h at :00 (news strategies are latency-tolerant by design).
+
+- `embed`        02:20 / 11:20 / 22:20 - right after each triage pass.
+- `swarm`        02:25 / 11:25 / 22:25 - <= `swarm_max_per_run` (2) swarms per run and
+                 <= `swarm_daily_cap` (6) per UTC day (orchestrator runs are counted, so
+                 manual `sova swarm` / `sova research` runs count too but are not blocked).
+- `score`        23:00 daily.
+Every LLM-calling job (`triage`, `swarm`; `etf.brief` in intraday_jobs) calls
+`sova.intelligence.cost.budget_guard` first and records `{"skipped": ...}` instead of
+spending when the daily budget is exhausted. Call it at the top of any new LLM job.
 
 Bars (UTC):
 - `bars.us`          21:15 weekdays — 1d bars for USD equities/ETFs/indices/futures.
@@ -17,9 +30,9 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from sova.config import get_settings
+from sova.config import Settings, get_settings
 from sova.db import session_scope
 from sova.models import Agent, AgentRun, Instrument
 from sova.providers.base import SchedulerPort
@@ -151,25 +164,26 @@ def job_ingest_bars(
     _record_run(key, f"Bars {','.join(asset_classes)} {timeframe}", run)
 
 
-def register_ingestion_jobs(scheduler: SchedulerPort) -> None:
-    # News/OSINT: every 15 minutes (latency-tolerant by design).
-    scheduler.add_cron_job("ingest.news", "*/15 * * * *", job_ingest_news)
+def register_ingestion_jobs(scheduler: SchedulerPort, settings: Settings | None = None) -> None:
+    s = settings or get_settings()
+    # News/OSINT: every 2 h by default (latency-tolerant by design; SOVA_CRON_NEWS_INGEST).
+    scheduler.add_cron_job("ingest.news", s.cron_news_ingest, job_ingest_news)
     # US session close (16:00 ET) -> 21:15 UTC covers both DST states with a margin.
     scheduler.add_cron_job(
         "bars.us",
-        "15 21 * * 1-5",
+        s.cron_bars_us,
         lambda: job_ingest_bars(("equity", "etf", "index", "future"), currencies=("USD",)),
     )
     # India close (15:30 IST = 10:00 UTC).
     scheduler.add_cron_job(
         "bars.in",
-        "15 10 * * 1-5",
+        s.cron_bars_in,
         lambda: job_ingest_bars(("equity", "index"), currencies=("INR",)),
     )
     # Crypto + forex: 1h bars every 4 hours ...
     scheduler.add_cron_job(
         "bars.24x7",
-        "5 */4 * * *",
+        s.cron_bars_24x7,
         lambda: job_ingest_bars(("crypto", "forex"), timeframe="1h", days=3),
     )
     # ... and 1d bars once a day after the UTC day rolls (vendors stamp the daily bar
@@ -177,7 +191,7 @@ def register_ingestion_jobs(scheduler: SchedulerPort) -> None:
     # fresh for the 24/7 paper strategies (crypto_momentum).
     scheduler.add_cron_job(
         "bars.24x7.daily",
-        "10 0 * * *",
+        s.cron_bars_24x7_daily,
         lambda: job_ingest_bars(
             ("crypto", "forex"), timeframe="1d", days=7, agent_key="ingest.bars.crypto_forex.1d"
         ),
@@ -191,22 +205,35 @@ def _llm():
     return get_llm_provider(get_settings())
 
 
-def job_triage() -> None:
+BUDGET_SKIP = "llm daily budget exceeded (llm.budget_exceeded audited; see `sova cost today`)"
+
+
+def job_triage(limit: int | None = None) -> None:
+    """LLM triage of up to `limit` (default `triage_limit`, 150) untriaged events; skipped
+    (recorded, not failed) when the daily LLM budget is exhausted."""
+    from sova.intelligence.cost import budget_guard
     from sova.intelligence.triage import triage_pending
 
-    _record_run(
-        "triage.job", "Triage job", lambda session: triage_pending(session, _llm()).__dict__
-    )
+    def run(session):
+        settings = get_settings()
+        if not budget_guard(session, "triage"):
+            return {"skipped": BUDGET_SKIP}
+        rep = triage_pending(session, _llm(), limit=limit or settings.triage_limit)
+        return dict(rep.__dict__)
+
+    _record_run("triage.job", "Triage job", run)
 
 
-def job_embed() -> None:
+def job_embed(limit: int | None = None) -> None:
+    """Embeddings are ~$0.02/M tokens (well under a cent per pass): not budget-guarded.
+    The limit (default `embed_limit`, 500) must cover a full triage pass."""
     from sova.intelligence.embeddings import process_new_events
 
-    _record_run(
-        "embeddings.job",
-        "Embeddings job",
-        lambda session: process_new_events(session, _llm()).__dict__,
-    )
+    def run(session):
+        settings = get_settings()
+        return process_new_events(session, _llm(), limit=limit or settings.embed_limit).__dict__
+
+    _record_run("embeddings.job", "Embeddings job", run)
 
 
 def consume_swarms(session, llm, max_swarms: int = 3, swarm_fn=None) -> dict:
@@ -235,11 +262,77 @@ def consume_swarms(session, llm, max_swarms: int = 3, swarm_fn=None) -> dict:
     return {"swarms": results, "failed": sum(1 for r in results if "error" in r)}
 
 
-def job_swarm_consumer(max_swarms: int = 3) -> None:
-    """Consume `event.triaged` messages and run research swarms (LLM-heavy; capped)."""
+def swarm_budget(used_today: int, daily_cap: int, per_run: int) -> int:
+    """Swarms this run may start: the per-run cap, never more than what the daily cap
+    leaves (0 when the day is spent)."""
+    return max(0, min(int(per_run), int(daily_cap) - int(used_today)))
+
+
+def swarms_run_today(session, now: datetime | None = None) -> int:
+    """Research swarms started today (UTC) by anyone: orchestrator parent runs, whether
+    the worker, `sova swarm`, `sova research` or a retrodiction started them."""
+    from sova.intelligence.agents import ORCHESTRATOR_KEY
+
+    now = now or datetime.now(UTC)
+    day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return int(
+        session.execute(
+            select(func.count(AgentRun.id))
+            .join(Agent, Agent.id == AgentRun.agent_id)
+            .where(Agent.key == ORCHESTRATOR_KEY, AgentRun.started_at >= day_start)
+        ).scalar_one()
+    )
+
+
+def swarm_allowance(
+    session, settings: Settings | None = None, now: datetime | None = None
+) -> tuple[int, int]:
+    """(swarms this run may start, swarms already started today)."""
+    s = settings or get_settings()
+    used = swarms_run_today(session, now)
+    return swarm_budget(used, s.swarm_daily_cap, s.swarm_max_per_run), used
+
+
+def pending_swarm_messages(session) -> int:
+    """Unclaimed `event.triaged` messages: the research backlog. If it keeps growing,
+    raise `swarm_daily_cap` or the triage open_swarm_threshold (docs/operations.md)."""
+    from sova.models import AgentMessage
+
+    return int(
+        session.execute(
+            select(func.count(AgentMessage.id)).where(
+                AgentMessage.topic == "event.triaged", AgentMessage.processed_at.is_(None)
+            )
+        ).scalar_one()
+    )
+
+
+def job_swarm_consumer(max_swarms: int | None = None) -> None:
+    """Consume `event.triaged` messages and run research swarms (LLM-heavy). Capped per
+    run (`swarm_max_per_run`, or `max_swarms` if smaller) and per UTC day
+    (`swarm_daily_cap`), and skipped when the daily LLM budget is exhausted."""
+    from sova.intelligence.cost import budget_guard
 
     def run(session):
-        return consume_swarms(session, _llm(), max_swarms=max_swarms)
+        settings = get_settings()
+        if not budget_guard(session, "swarm"):
+            return {"swarms": [], "failed": 0, "skipped": BUDGET_SKIP}
+        allowed, used = swarm_allowance(session, settings)
+        if max_swarms is not None:
+            allowed = min(allowed, max(0, int(max_swarms)))
+        daily = {"used_today": used, "cap": settings.swarm_daily_cap}
+        if allowed <= 0:
+            return {
+                "swarms": [],
+                "failed": 0,
+                "skipped": f"daily swarm cap reached ({used}/{settings.swarm_daily_cap})",
+                "daily": daily,
+                "pending": pending_swarm_messages(session),
+            }
+        out = consume_swarms(session, _llm(), max_swarms=allowed)
+        out["daily"] = daily
+        out["pending"] = pending_swarm_messages(session)
+        return out
 
     _record_run("swarm.consumer", "Research swarm consumer", run)
 
@@ -256,8 +349,11 @@ def job_score() -> None:
     _record_run("scorer.job", "Retrospection scorer", run)
 
 
-def register_intelligence_jobs(scheduler: SchedulerPort) -> None:
-    scheduler.add_cron_job("triage", "10,40 * * * *", job_triage)  # after news ingest
-    scheduler.add_cron_job("embed", "20,50 * * * *", job_embed)
-    scheduler.add_cron_job("swarm", "25 * * * *", job_swarm_consumer)  # hourly, ≤3 swarms
-    scheduler.add_cron_job("score", "0 23 * * *", job_score)  # after all closes
+def register_intelligence_jobs(scheduler: SchedulerPort, settings: Settings | None = None) -> None:
+    """Three LLM passes a day by default (SOVA_CRON_TRIAGE / _EMBED / _SWARM); the old
+    twice-an-hour rhythm is one .env change away (docs/operations.md)."""
+    s = settings or get_settings()
+    scheduler.add_cron_job("triage", s.cron_triage, job_triage)  # 5 min after an ingest
+    scheduler.add_cron_job("embed", s.cron_embed, job_embed)  # after triage (~5 min)
+    scheduler.add_cron_job("swarm", s.cron_swarm, job_swarm_consumer)  # after embed; capped
+    scheduler.add_cron_job("score", s.cron_score, job_score)  # after all closes
