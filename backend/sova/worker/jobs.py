@@ -14,6 +14,7 @@ Bars (UTC):
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -36,8 +37,33 @@ def _ensure_agent(session, key: str, name: str) -> Agent:
     return agent
 
 
-def _record_run(agent_key: str, agent_name: str, fn) -> None:
-    """Run `fn(session)` inside a transaction and persist an agent_runs row."""
+class _RetryJob(Exception):
+    """Raised inside the job transaction to roll it back and run the job once more."""
+
+
+def is_deadlock(exc: BaseException) -> bool:
+    """psycopg surfaces Postgres deadlocks as OperationalError(DeadlockDetected)."""
+    orig = getattr(exc, "orig", exc)
+    return type(orig).__name__ == "DeadlockDetected" or "deadlock detected" in str(exc).lower()
+
+
+DEADLOCK_RETRY_DELAY_S = 3.0
+
+
+def _record_run(agent_key: str, agent_name: str, fn, _sleep=time.sleep) -> None:
+    """Run `fn(session)` inside a transaction and persist an agent_runs row. A deadlock
+    (concurrent jobs/CLIs touching the same rows — seen live 2026-10-11 between triage and
+    a concurrent writer) rolls the attempt back and retries once after a short pause."""
+    for attempt in range(2):
+        try:
+            _record_run_once(agent_key, agent_name, fn, attempt)
+            return
+        except _RetryJob:
+            log.warning("job %s hit a deadlock; retrying once", agent_key)
+            _sleep(DEADLOCK_RETRY_DELAY_S)
+
+
+def _record_run_once(agent_key: str, agent_name: str, fn, attempt: int) -> None:
     started = datetime.now(UTC)
     with session_scope() as session:
         agent = _ensure_agent(session, agent_key, agent_name)
@@ -48,6 +74,8 @@ def _record_run(agent_key: str, agent_name: str, fn) -> None:
             output = fn(session) or {}
             run.status, run.output = "succeeded", output
         except Exception as exc:
+            if attempt == 0 and is_deadlock(exc):
+                raise _RetryJob from exc  # session_scope rolls everything back
             log.exception("job %s failed", agent_key)
             run.status, run.error = "failed", f"{type(exc).__name__}: {exc}"
         run.finished_at = datetime.now(UTC)

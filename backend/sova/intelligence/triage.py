@@ -89,6 +89,7 @@ def triage_pending(
     limit: int = 60,
     batch_size: int = 15,
     open_swarm_threshold: float = 0.6,
+    commit_each_batch: bool = True,
     model: str | None = None,
 ) -> TriageReport:
     report = TriageReport()
@@ -187,6 +188,11 @@ def triage_pending(
             error=f"{type(exc).__name__}: {exc}"[:500],
         )
         session.flush()
+        if commit_each_batch:
+            # One 5-minute transaction over 150 events deadlocked against a concurrent
+            # writer (embed's duplicate collapse also touches events.triaged_at). Commit
+            # per batch so locks live ~30 s; the run row is committed with the batch.
+            session.commit()
         raise
     finish_run(
         run,

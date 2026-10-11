@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     tiingo_news_enabled: bool = False
     marketaux_api_key: str = ""
     alphavantage_api_key: str = ""
+    # AlphaVantage NEWS_SENTIMENT became a premium endpoint (seen 2026-10-11); off by
+    # default so a free key does not produce a FAIL on every ingest.
+    alphavantage_news_enabled: bool = False
     twelvedata_api_key: str = ""
     massive_api_key: str = ""
     alpaca_api_key: str = ""

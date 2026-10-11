@@ -47,8 +47,10 @@ class AlphaVantageNewsSource(NewsSource):
         min_relevance: float = 0.15,
         tickers: list[str] | None = None,
         topics: list[str] | None = None,
+        enabled: bool = True,
     ):
         self._api_key = (api_key or "").strip()
+        self._enabled = bool(enabled)
         self._client = client or httpx.Client()
         self._budget = budget or RateBudget(self.name, per_day=20)
         self._min_relevance = min_relevance
@@ -56,7 +58,9 @@ class AlphaVantageNewsSource(NewsSource):
         self._topics = [t.strip() for t in (topics or []) if t.strip()]
 
     def is_configured(self) -> bool:
-        return bool(self._api_key)
+        # NEWS_SENTIMENT is a premium AlphaVantage endpoint since 2026-10: a free key alone
+        # must not enable the source (every ingest would FAIL with the upsell message).
+        return bool(self._api_key) and self._enabled
 
     def _query(self, since: datetime | None, limit: int) -> list[dict]:
         if not self.is_configured():
@@ -143,6 +147,14 @@ class AlphaVantageNewsSource(NewsSource):
         return items[:limit]
 
     def check(self) -> SourceCheck:
+        if self._api_key and not self._enabled:
+            return SourceCheck(
+                self.name,
+                False,
+                "disabled: AlphaVantage NEWS_SENTIMENT is a premium endpoint; set "
+                "SOVA_ALPHAVANTAGE_NEWS_ENABLED=1 only if your plan includes it",
+                configured=False,
+            )
         if not self.is_configured():
             return SourceCheck(self.name, False, "no API key configured", configured=False)
         try:
@@ -166,4 +178,5 @@ def canonical_symbol(ticker: object) -> str | None:
 
 
 def build_all(settings, session=None) -> list[NewsSource]:
-    return [AlphaVantageNewsSource(settings.alphavantage_api_key)]
+    enabled = bool(getattr(settings, "alphavantage_news_enabled", False))
+    return [AlphaVantageNewsSource(settings.alphavantage_api_key, enabled=enabled)]
