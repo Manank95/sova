@@ -59,8 +59,6 @@ strategy sits in `backtest`):
 | :20 past every 4 h | `crypto_momentum.tick` (after the 24x7 bars pull) | `sova paper run crypto_momentum` |
 | 19:45 / 20:45 Mon–Fri | `etf.flatten` (15:45 ET): flat-by + leveraged max-holding enforcement | `sova intraday flatten` |
 
-Details per strategy in docs/strategies/*.md.
-
 Nothing is installed in the OS crontab. If the worker is not running, nothing
 happens until you run a command.
 
@@ -78,22 +76,11 @@ per call, skill pack prompt-cached), one research swarm ≈ $0.14 (five or six c
 | swarms | $0.84 | 6 swarms × $0.14 |
 | `etf.brief` | $0.03 | 1 call per weekday |
 | embeddings | < $0.01 | 450 events × ~400 tokens × $0.02 / M ≈ $0.004 |
-| **total** | **≈ $2.00/day, ≈ $60/month** at full utilisation; a quiet day lands at $0.50–1.50 |
+| **total** | **≈ $2.10/day, ≈ $63/month** at full utilisation; a quiet day lands at $0.50–1.50 |
 
 For comparison, the previous cadence allowed triage twice an hour (bounded by
 ingestion, ≈ 800 events/day ≈ $2) plus hourly swarms ≤3 (up to 72/day ≈ $10) — the
 $3–10/day the owner saw.
-
-The cap: `SOVA_LLM_DAILY_BUDGET_USD` (default **3.0**, UTC day, list prices summed from
-`agent_runs`). Every LLM-calling worker job (`triage`, `swarm`, `etf.brief`) calls
-`sova.intelligence.cost.budget_guard(session, job_name)` first; when today's spend is at
-or over the budget it writes one `llm.budget_exceeded` audit row per job per day and the
-job records `{"skipped": ...}` instead of spending (`SOVA_LLM_BUDGET_HARD_STOP=1`, the
-default) or runs anyway after auditing (`=0`). `0` disables the guard. Non-LLM jobs
-(bars, paper, score, dispatch, ingest, embed) are never blocked, and owner-invoked CLI
-commands (`sova triage`, `sova swarm`, `sova research`, `sova strategy elicit`) are not
-guarded — their spend counts, their swarms count toward the daily cap, and they are
-how you spend more on purpose. New LLM jobs: call `budget_guard` at the top.
 
 Seeing it: `make cost` / `sova cost today|month [--by agent|model|day]` prints tokens
 and dollars per agent (default), model or day plus today's position against the budget;

@@ -57,6 +57,18 @@ def test_all_tables_compile_for_postgres():
         assert f'"{table.name}"' in ddl or table.name in ddl
 
 
+def test_every_migrated_table_is_registered_on_metadata():
+    """`import sova.models` must register EVERY table alembic knows about, or
+    `alembic check` (part of `make lint`) proposes dropping it. The fundamentals cache
+    lives under sova.models for that reason (M2, 2026-10-11)."""
+    assert "fundamentals_snapshots" in Base.metadata.tables
+    from sova.ingestion.fundamentals.models import FundamentalsSnapshot
+    from sova.models import FundamentalsSnapshot as Exported
+
+    assert FundamentalsSnapshot is Exported
+    assert FundamentalsSnapshot.__table__ is Base.metadata.tables["fundamentals_snapshots"]
+
+
 def test_spec_critical_tables_present():
     names = set(Base.metadata.tables.keys())
     missing = SPEC_CRITICAL_TABLES - names

@@ -26,8 +26,8 @@ dash:          ## dashboard dev server on :5173 (proxies to :8000)
 test:          ## requires the DB (integration tests fail loudly if it's down)
 	cd backend && SOVA_REQUIRE_DB=1 uv run pytest -q
 
-lint:
-	cd backend && uv run ruff check sova tests
+lint:           ## ruff + alembic check (every ORM model must be registered on Base.metadata)
+	cd backend && uv run ruff check sova tests && uv run alembic check
 
 ollama-up:     ## local LLM via Docker (native binary breaks on old glibc)
 	docker compose --profile llm up -d ollama

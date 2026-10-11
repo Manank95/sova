@@ -9,10 +9,6 @@ Cadence is configuration: every cron string is a `SOVA_CRON_*` Settings field
 - `swarm`        02:25 / 11:25 / 22:25 - <= `swarm_max_per_run` (2) swarms per run and
                  <= `swarm_daily_cap` (6) per UTC day (orchestrator runs are counted, so
                  manual `sova swarm` / `sova research` runs count too but are not blocked).
-- `score`        23:00 daily.
-Every LLM-calling job (`triage`, `swarm`; `etf.brief` in intraday_jobs) calls
-`sova.intelligence.cost.budget_guard` first and records `{"skipped": ...}` instead of
-spending when the daily budget is exhausted. Call it at the top of any new LLM job.
 
 Bars (UTC):
 - `bars.us`          21:15 weekdays — 1d bars for USD equities/ETFs/indices/futures.
@@ -54,6 +50,17 @@ class _RetryJob(Exception):
     """Raised inside the job transaction to roll it back and run the job once more."""
 
 
+class JobFailed(RuntimeError):
+    """Raise from a job body when its work ended in failure but its writes must be KEPT
+    (a model call failed after the report, the audit and the per-strategy agent runs
+    were written): `_record_run` marks the agent run `failed`, stores `output` as the
+    run output and commits. A plain exception does the same minus the output."""
+
+    def __init__(self, message: str, output: dict | None = None):
+        super().__init__(message)
+        self.output = output or {}
+
+
 def is_deadlock(exc: BaseException) -> bool:
     """psycopg surfaces Postgres deadlocks as OperationalError(DeadlockDetected)."""
     orig = getattr(exc, "orig", exc)
@@ -86,6 +93,10 @@ def _record_run_once(agent_key: str, agent_name: str, fn, attempt: int) -> None:
         try:
             output = fn(session) or {}
             run.status, run.output = "succeeded", output
+        except JobFailed as exc:  # the job's writes stand; only the verdict is 'failed'
+            log.error("job %s failed: %s", agent_key, exc)
+            run.status, run.error = "failed", f"{type(exc).__name__}: {exc}"
+            run.output = exc.output
         except Exception as exc:
             if attempt == 0 and is_deadlock(exc):
                 raise _RetryJob from exc  # session_scope rolls everything back

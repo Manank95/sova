@@ -8,8 +8,3 @@
   another writer — in the worker, triage (:10/:40, up to 5 min) and embed (:20/:50,
   which also sets `events.triaged_at` on duplicates) overlap by design. Lock
   duration, not lock count, is what makes deadlocks likely.
-- Apply: `triage_pending(commit_each_batch=True)` commits every 15-event batch;
-  `_record_run` rolls back and retries a job once (3 s pause) when `is_deadlock(exc)`.
-  Keep new long-running jobs in the same shape: small transactions, idempotent
-  batches, retry-once on deadlock. Do not run two LLM batch jobs on the same table
-  in one transaction each.

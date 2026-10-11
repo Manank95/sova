@@ -4,7 +4,9 @@
 first, fetches the rest politely (60/min budget, waits instead of erroring), stores
 every result (failures included, so a bad ticker is not re-fetched all day) and never
 raises for a single symbol. `fetch_fn` / `sleep` are injectable so tests need no
-network.
+network. `commit_every=N` commits the session after every N stored symbols (and at the
+end): a 500-name screen then never holds one transaction open for ten minutes
+(lessons/0013) and a later failure finds the cache already written.
 """
 
 from __future__ import annotations
@@ -298,10 +300,12 @@ def fetch_fundamentals(
     pause_s: float = 0.2,
     force: bool = False,
     progress: Callable[[int, int, str], None] | None = None,
+    commit_every: int | None = None,
 ) -> dict[str, FundamentalsRecord]:
     """symbol -> FundamentalsRecord for every symbol (failures included, with
     `error` set and all required fields listed in `missing`). Cached per day in
-    `fundamentals_snapshots` when a session is given."""
+    `fundamentals_snapshots` when a session is given; with `commit_every` the session
+    is committed after every that many newly stored symbols and once at the end."""
     as_of = as_of or datetime.now(UTC).date()
     fetch_fn = fetch_fn or _yfinance_info
     budget = budget or _polite_budget()
@@ -310,6 +314,7 @@ def fetch_fundamentals(
     if session is not None and not force:
         out.update(load_cached(session, symbols, as_of))
     todo = [s for s in symbols if s not in out]
+    uncommitted = 0
     for i, sym in enumerate(todo):
         while not budget.available():  # wait politely instead of raising
             sleep(1.0)
@@ -327,10 +332,16 @@ def fetch_fundamentals(
         out[sym] = rec
         if session is not None:
             store(session, rec)
+            uncommitted += 1
+            if commit_every and uncommitted >= int(commit_every):
+                session.commit()
+                uncommitted = 0
         if progress is not None:
             progress(i + 1, len(todo), sym)
         if pause_s and i + 1 < len(todo):
             sleep(pause_s)
+    if session is not None and commit_every and uncommitted:
+        session.commit()
     return {s: out[s] for s in symbols if s in out}
 
 

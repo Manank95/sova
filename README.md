@@ -44,7 +44,6 @@ Two long-lived processes plus an optional UI. Everything else is ad-hoc.
 
 | Command | What it does |
 |---|---|
-| `make worker` | Scheduler (every cron string is a `SOVA_CRON_*` setting): news ingest every 2 h; three LLM passes a day — triage ≤150 events at 02:05/11:05/22:05 UTC, embeddings +15 min, swarm consumer +20 min (≤2 per run, ≤6 per day); US bars 21:15 UTC, India bars 10:15 UTC, crypto/forex every 4 h (+ daily 00:10); scoring daily 23:00 UTC; paper loop weekdays — `paper.fill` 14:35 UTC (reconcile in-flight orders, submit deferred ones) and `paper.run` 21:30 UTC (reconcile, then one strategy tick). Every LLM job checks the daily budget (`SOVA_LLM_DAILY_BUDGET_USD`, default $3) first; ≈ $2/day at full utilisation |
 | `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |

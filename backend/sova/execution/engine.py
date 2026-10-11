@@ -100,6 +100,7 @@ class RunReport:
     cancelled: int = 0  # broker cancels/expiries/rejects, or pending buys a flatten cancelled
     holds: int = 0
     noops: int = 0
+    refused: int = 0  # signals from an advisory strategy without auto_paper_trade
     signal_ids: list[uuid.UUID] = field(default_factory=list)
     decision_ids: list[uuid.UUID] = field(default_factory=list)
     order_ids: list[uuid.UUID] = field(default_factory=list)
@@ -645,8 +646,14 @@ class ExecutionEngine:
         return self.process(row, signals)
 
     def process(
-        self, strategy_row, signals: list[SignalSpec], now: datetime | None = None
+        self,
+        strategy_row,
+        signals: list[SignalSpec],
+        now: datetime | None = None,
+        impl=None,
     ) -> RunReport:
+        """...
+..."""
         now = now or self.now()
         report = RunReport(strategy_key=strategy_row.key, portfolio_id=self.portfolio.id)
         val = pf.valuation(self.session, self.portfolio, now, price_fn=self.mark)
@@ -657,12 +664,56 @@ class ExecutionEngine:
             bucket,
             source,
         )
+        if signals and self._refuse_advisory(strategy_row, signals, impl, report):
+            self.session.flush()
+            return report
         for spec in signals:
             self._process_one(strategy_row, spec, now, bucket, report)
         if self.write_snapshot:
             self._snapshot(strategy_row.key, now, report)
         self.session.flush()
         return report
+
+    def _refuse_advisory(self, strategy_row, signals: list[SignalSpec], impl, report) -> bool:
+        """True (and audited) when `strategy_row` belongs to an advisory strategy class
+        and `config.auto_paper_trade` is not on: nothing of this batch is processed."""
+        cls = type(impl) if impl is not None else None
+        if cls is None:
+            try:
+                cls = type(load_strategy(strategy_row.key))
+            except Exception:  # unknown key (tests, retired code): nothing to refuse on
+                return False
+        if not getattr(cls, "advisory", False):
+            return False
+        if bool((strategy_row.config or {}).get("auto_paper_trade")):
+            return False
+        report.refused = len(signals)
+        report.notes.append(
+            f"{len(signals)} signal(s) refused: {strategy_row.key} is advisory and "
+            "config.auto_paper_trade is off"
+        )
+        audit.record(
+            self.session,
+            actor_kind="system",
+            actor_id=ACTOR,
+            action="signal.refused_advisory",
+            object_type="strategy",
+            object_id=str(strategy_row.id),
+            after={
+                "signals": [
+                    {"symbol": s.symbol, "action": s.action, "strength": float(s.strength)}
+                    for s in signals
+                ],
+                "reason": "advisory strategy without config.auto_paper_trade",
+            },
+            context={"strategy": strategy_row.key, "portfolio_id": str(self.portfolio.id)},
+        )
+        log.warning(
+            "refused %d signal(s) from advisory strategy %s (auto_paper_trade off)",
+            len(signals),
+            strategy_row.key,
+        )
+        return True
 
     # ---------------------------------------------------------------- intraday
     @contextmanager

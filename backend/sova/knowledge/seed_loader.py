@@ -85,31 +85,64 @@ def seed_entities(session: Session, report: SeedReport) -> dict[str, Entity]:
     return by_ticker
 
 
+def _stray_instrument(session: Session, symbol: str) -> Instrument | None:
+    """An active row for `symbol` created without an exchange (the engine, `sova bars`
+    or a strategy resolving a symbol before it was seeded): it carries the defaults
+    (currency USD, no name) and must not survive beside the seeded row."""
+    return session.execute(
+        select(Instrument).where(
+            Instrument.symbol == symbol, Instrument.exchange == "", Instrument.is_active.is_(True)
+        )
+    ).scalar_one_or_none()
+
+
 def seed_instruments(
     session: Session, report: SeedReport, entity_by_ticker: dict[str, Entity]
 ) -> None:
+    """Upsert the seed instruments. The seed is authoritative for exchange, currency,
+    name, asset class and constraints: an existing row is updated in place (the entity
+    link is kept), an exchange-less stray for the same symbol is adopted (fixed in
+    place, keeping its bars) when the seeded row does not exist yet, and retired
+    (`is_active=False`, noted) when it does — otherwise `sova bars`/jobs keep treating
+    an NSE name as a USD instrument."""
     for spec in _load_yaml("instruments.yaml").get("instruments", []):
+        symbol, exchange = spec["symbol"], spec.get("exchange", "")
         row = session.execute(
-            select(Instrument).where(
-                Instrument.symbol == spec["symbol"], Instrument.exchange == spec.get("exchange", "")
-            )
+            select(Instrument).where(Instrument.symbol == symbol, Instrument.exchange == exchange)
         ).scalar_one_or_none()
+        stray = _stray_instrument(session, symbol) if exchange else None
+        if row is None and stray is not None:
+            row = stray  # adopt: same id, so its bars and references stay attached
+            row.exchange = exchange
+            report.notes.append(
+                f"instrument {symbol}: adopted the exchange-less row as {exchange}/"
+                f"{spec.get('currency', 'USD')}"
+            )
+        elif row is not None and stray is not None and stray.id != row.id:
+            stray.is_active = False
+            report.notes.append(
+                f"instrument {symbol}: retired a duplicate row without exchange "
+                f"(was {stray.currency}); the {exchange} row is the one in use"
+            )
         if row is None:
             row = Instrument(
-                symbol=spec["symbol"],
-                exchange=spec.get("exchange", ""),
+                symbol=symbol,
+                exchange=exchange,
                 asset_class=spec["asset_class"],
                 currency=spec.get("currency", "USD"),
             )
             session.add(row)
+        row.exchange = exchange
         row.asset_class = spec["asset_class"]
         row.currency = spec.get("currency", "USD")
         row.name = spec.get("name")
         row.constraints = spec.get("constraints", {}) or {}
-        ent = entity_by_ticker.get(spec["symbol"])
+        row.is_active = True
+        ent = entity_by_ticker.get(symbol)
         if ent is not None:
             row.entity_id = ent.id
         report.instruments += 1
+        session.flush()
 
 
 def seed_universes(session: Session, report: SeedReport) -> None:

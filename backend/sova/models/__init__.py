@@ -1,6 +1,7 @@
 """All ORM models. Importing this module registers every table on Base.metadata."""
 
 from sova.models.audit import AuditLog
+from sova.models.fundamentals import FundamentalsSnapshot
 from sova.models.intelligence import (
     Agent,
     AgentMessage,
@@ -51,6 +52,7 @@ __all__ = [
     "Event",
     "EventEntity",
     "Fill",
+    "FundamentalsSnapshot",
     "Instrument",
     "Lot",
     "Order",
