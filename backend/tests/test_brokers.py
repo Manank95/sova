@@ -633,3 +633,20 @@ def test_cli_broker_subcommands_run_against_the_simulator(capsys):
 
     assert main(["broker", "positions", "--broker", "sim"]) == 0
     assert "no open positions" in capsys.readouterr().out
+
+
+def test_nse_venue_fee_schedule_models_indian_transaction_taxes():
+    """Ledger B21: an NSE delivery fill pays STT/stamp/exchange charges (~11.5 bps + a DP
+    charge) even though plain 'equity' is commission-free; the venue key wins."""
+    from sova.providers.broker.sim import DEFAULT_FEES, FeeModel
+
+    fees = FeeModel()
+    us = fees.fee("equity", Decimal("10"), Decimal("100"))
+    nse = fees.fee("equity", Decimal("10"), Decimal("100"), exchange="nse")
+    assert us == Decimal("0")
+    assert nse == (Decimal("1000") * Decimal("11.5") / Decimal("10000") + Decimal("16")).quantize(
+        Decimal("0.01")
+    )
+    assert "equity@NSE" in DEFAULT_FEES and "equity@BSE" in DEFAULT_FEES
+    # an unknown venue falls back to the asset-class default
+    assert fees.fee("equity", Decimal("10"), Decimal("100"), exchange="LSE") == Decimal("0")

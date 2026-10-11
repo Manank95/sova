@@ -576,3 +576,50 @@ def test_scorer_uses_session_close_not_bar_stamp_for_us_daily_bars(db_session):
     score_matured(db_session, chain=None, now=datetime(2026, 9, 20, tzinfo=UTC))
     assert pred2.status == "scored" and pred2.outcome["hit"] is True
     assert pred2.outcome["p_start"] == 102.0 and pred2.outcome["p_end"] == 110.0
+
+
+def test_scorer_backfills_when_the_bars_table_ends_before_the_horizon(db_session):
+    """Live 2026-10-11: USO/BNO bars stopped at 09-18 while the horizon ran 09-19..09-23.
+    p0 and p1 both resolved to the 09-18 close, so the scorer skipped the backfill and
+    declared the prediction unscorable. A stale table must trigger the fetch."""
+    from sova.ingestion.marketdata.service import upsert_bars  # noqa: F401  (chain path)
+    from sova.providers.base import BarData
+
+    inst = _instrument(db_session)  # crypto: 24/7, close = ts + 24h
+    t0 = datetime(2026, 9, 10, tzinfo=UTC)
+    _bars(db_session, inst, [(t0 - timedelta(days=d), "100") for d in range(1, 4)])  # ends 09-09
+    ev = _event(db_session, "stale table event", occurred_at=t0)
+    pred = register_prediction(
+        db_session,
+        PredictionSpec(
+            claim="up over three days",
+            direction="up",
+            confidence=0.7,
+            horizon_start=t0,
+            horizon_end=t0 + timedelta(days=3),
+            instrument_symbol=inst.symbol,
+            evidence_event_ids=[ev.id],
+            mode="retrodiction",
+            as_of=t0,
+        ),
+    )
+
+    class Chain:
+        last_source = "fake"
+        calls = 0
+
+        def get_bars(self, symbol, timeframe, start, end, asset_class=None):
+            self.calls += 1
+            out = []
+            for d in range(0, 5):
+                ts = t0 + timedelta(days=d)
+                px = Decimal("100") + Decimal(d) * 2
+                out.append(
+                    BarData(ts=ts, open=px, high=px + 1, low=px - 1, close=px, volume=Decimal(1000))
+                )
+            return out
+
+    chain = Chain()
+    score_matured(db_session, chain=chain, now=t0 + timedelta(days=10))
+    assert chain.calls == 1
+    assert pred.status == "scored" and pred.outcome["hit"] is True, pred.outcome

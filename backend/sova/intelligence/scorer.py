@@ -90,7 +90,12 @@ def score_prediction(session: Session, pred: Prediction, chain=None) -> dict | N
     bars = _bars_with_close(session, pred.instrument_id, market, start_ts, end_ts)
     p0 = _close_on_or_before(bars, start_ts)
     p1 = _close_on_or_before(bars, end_ts)
-    if (p0 is None or p1 is None) and chain is not None:
+    # Backfill when the baseline/end close is missing OR when no bar closes inside the
+    # horizon: a stale table (last bar before horizon_start) makes p1 == p0 and would
+    # otherwise skip the fetch and declare the prediction unscorable (live run 2026-10-11:
+    # USO/BNO bars ended 09-18, horizons ran 09-19..09-23).
+    hi0, lo0 = _range_between(bars, start_ts, end_ts)
+    if (p0 is None or p1 is None or hi0 is None) and chain is not None:
         try:
             from sova.ingestion.marketdata.service import upsert_bars
 

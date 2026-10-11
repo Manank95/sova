@@ -248,3 +248,5 @@ bias (§7) applies in full.
   exit-all and "no longer eligible" closes now fire on any session; "left the top-N"
   stays a rebalance-day exit. The §6 numbers predate this change; a held name that lost
   its bars mid-week would now be closed days earlier, nothing else moves.
+
+- 2026-10-11 — India re-run with the NSE venue fee schedule (STT/stamp/exchange ≈ 11.5 bps per side + ₹16 per order, ledger R17) and TATAMOTORS.NS → TMPV.NS + TMCV.NS: `backtests` row 3eb7cd9b, 658 sessions, 233 fills, total +33.63% (CAGR 11.5%), Sharpe 0.703, max DD −23.75%, hit 0.52, fees ₹368,840 ≈ 4.6% of capital over the window; ^NSEI buy-and-hold +10.64%, random +16.72%. Promoted to paper on this evidence.

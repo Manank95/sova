@@ -96,6 +96,11 @@ DEFAULT_FEES: dict[str, FeeSchedule] = {
     "forex": FeeSchedule(),  # spread-based venues; slippage stands in for the spread
     "future": FeeSchedule(per_unit=Decimal("2.50")),  # ~retail commission + fees per contract
     "commodity": FeeSchedule(per_unit=Decimal("2.50")),
+    # NSE delivery equity (INR, zero-brokerage discount broker): STT 0.1% each side,
+    # stamp duty 0.015% on buys (amortised 0.75 bps/side), exchange + SEBI charges and
+    # GST ≈0.4 bps, DP charge ≈₹16 per sell scrip (modelled per order). ≈0.23% round trip.
+    "equity@NSE": FeeSchedule(bps=Decimal("11.5"), per_order=Decimal("16")),
+    "equity@BSE": FeeSchedule(bps=Decimal("11.5"), per_order=Decimal("16")),
 }
 
 
@@ -109,7 +114,15 @@ class FeeModel:
         """Phase 0 semantics: the same flat fee on every order regardless of asset class."""
         return cls(schedules={}, default=FeeSchedule(per_order=Decimal(per_order)))
 
-    def fee(self, asset_class: str, quantity: Decimal, price: Decimal) -> Decimal:
+    def fee(
+        self, asset_class: str, quantity: Decimal, price: Decimal, exchange: str | None = None
+    ) -> Decimal:
+        """Venue-specific schedule (`"<asset_class>@<EXCHANGE>"`) wins over the asset-class
+        default — Indian transaction taxes are the reason this exists (ledger B21)."""
+        if exchange:
+            venue = self.schedules.get(f"{asset_class}@{exchange.upper()}")
+            if venue is not None:
+                return venue.fee(quantity, price)
         return self.schedules.get(asset_class, self.default).fee(quantity, price)
 
 
@@ -183,12 +196,18 @@ class SimulatedPaperBroker(BrokerAdapter):
     def slippage_bps(self) -> Decimal:
         return self._slippage_bps
 
-    def estimate_fee(self, asset_class: str, quantity: Decimal, price: Decimal) -> Decimal:
+    def estimate_fee(
+        self,
+        asset_class: str,
+        quantity: Decimal,
+        price: Decimal,
+        exchange: str | None = None,
+    ) -> Decimal:
         """What a fill of `quantity` at `price` would be charged — the engine sizes
         buys so notional + slippage + fee never dips into the owner's reserve."""
         if quantity <= 0:
             return Decimal("0")
-        return self._fees.fee(asset_class, Decimal(quantity), Decimal(price))
+        return self._fees.fee(asset_class, Decimal(quantity), Decimal(price), exchange=exchange)
 
     # ------------------------------------------------------------------ orders
     def submit_order(self, request: OrderRequest) -> OrderResult:
@@ -242,7 +261,7 @@ class SimulatedPaperBroker(BrokerAdapter):
                     reason="partial fill model: nothing filled yet",
                 )
 
-        fee = self._fees.fee(asset_class, quantity, price)
+        fee = self._fees.fee(asset_class, quantity, price, exchange=exchange)
         notional = quantity * price
         signed = quantity if buy else -quantity
         new_qty = self._positions.get(request.symbol, Decimal("0")) + signed

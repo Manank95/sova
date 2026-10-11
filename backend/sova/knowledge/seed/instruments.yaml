@@ -147,7 +147,9 @@ instruments:
   - {symbol: SHRIRAMFIN.NS, exchange: NSE, asset_class: equity, currency: INR, name: Shriram Finance}
   - {symbol: SUNPHARMA.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Sun Pharmaceutical Industries}
   - {symbol: TATACONSUM.NS, exchange: NSE, asset_class: equity, currency: INR, name: Tata Consumer Products}
-  - {symbol: TATAMOTORS.NS, exchange: NSE, asset_class: equity, currency: INR, name: Tata Motors}
+  # Tata Motors demerged (2025-10): TATAMOTORS.NS is delisted; the two successors replace it (B23)
+  - {symbol: TMPV.NS, exchange: NSE, asset_class: equity, currency: INR, name: Tata Motors Passenger Vehicles}
+  - {symbol: TMCV.NS, exchange: NSE, asset_class: equity, currency: INR, name: Tata Motors Commercial Vehicles}
   - {symbol: TATASTEEL.NS,  exchange: NSE, asset_class: equity, currency: INR, name: Tata Steel}
   - {symbol: TECHM.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Tech Mahindra}
   - {symbol: TITAN.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Titan Company}

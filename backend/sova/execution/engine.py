@@ -469,13 +469,19 @@ class ExecutionEngine:
         return pf._money(equity * pct / 100), f"config.bucket_pct={pct}{note}"
 
     # -------------------------------------------------------------------- sizing
-    def _estimate_fee(self, asset_class: str, quantity: Decimal, price: Decimal) -> Decimal:
-        """What the broker would charge for this fill (sim: its FeeModel; Alpaca: 0;
-        brokers without an estimate: 0)."""
+    def _estimate_fee(
+        self, asset_class: str, quantity: Decimal, price: Decimal, exchange: str = ""
+    ) -> Decimal:
+        """What the broker would charge for this fill (sim: its FeeModel incl. venue
+        schedules such as NSE transaction taxes; Alpaca: 0; brokers without an estimate: 0)."""
         fn = getattr(self.broker, "estimate_fee", None)
         if fn is None or quantity <= 0:
             return Decimal(0)
         try:
+            if exchange and "exchange" in inspect.signature(fn).parameters:
+                return Decimal(
+                    str(fn(asset_class, Decimal(quantity), Decimal(price), exchange=exchange))
+                )
             return Decimal(str(fn(asset_class, Decimal(quantity), Decimal(price))))
         except Exception as exc:  # never let a fee lookup block sizing
             log.warning("fee estimate failed (%s): %s", type(self.broker).__name__, exc)
@@ -504,6 +510,7 @@ class ExecutionEngine:
         now: datetime,
         asset_class: str = "equity",
         sellable: Decimal | None = None,
+        exchange: str = "",
     ) -> _Sizing:
         checks: list[dict[str, Any]] = []
         if price is None or price <= 0:
@@ -540,7 +547,7 @@ class ExecutionEngine:
         slip = self._slippage_factor(cfg)
         fill_px = price * slip
         est_fee = (
-            self._estimate_fee(asset_class, cash_available / fill_px, fill_px)
+            self._estimate_fee(asset_class, cash_available / fill_px, fill_px, exchange)
             if cash_available > 0
             else Decimal(0)
         )
@@ -557,9 +564,9 @@ class ExecutionEngine:
         def affordable(q: Decimal) -> Decimal:
             """Trim until notional at the worst-case fill price plus its fee fits."""
             for _ in range(100):
-                if q <= 0 or q * fill_px + self._estimate_fee(asset_class, q, fill_px) <= (
-                    cash_available
-                ):
+                if q <= 0 or q * fill_px + self._estimate_fee(
+                    asset_class, q, fill_px, exchange
+                ) <= (cash_available):
                     return q
                 q -= step
             return max(q, Decimal(0))
@@ -1213,6 +1220,7 @@ class ExecutionEngine:
             now,
             asset_class=inst.asset_class or asset_class,
             sellable=sellable,
+            exchange=inst.exchange or "",
         )
         if fx_note:  # a failed fx_rate check makes sizing.ok False on its own
             sizing.checks.append(_check("fx_rate", price is not None, fx_note))
