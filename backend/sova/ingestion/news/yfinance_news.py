@@ -1,7 +1,7 @@
 """yfinance ticker-news adapter (no key) — ticker-specific headlines for the
 active equity / ETF / index watchlist.
 
-Uses `yfinance.Ticker(sym).get_news()` (unofficial Yahoo endpoint; owner-
+Uses `yfinance.Search(sym).news` (then `Ticker.get_news()`; unofficial Yahoo endpoint; owner-
 verified reliable). Yahoo has shipped two payload shapes and yfinance passes
 both through, so both are normalised:
   * current: {"id", "content": {"title", "summary", "pubDate" ISO,
@@ -40,10 +40,14 @@ class YFinanceTickerNewsSource(NewsSource):
         fetch_fn: FetchFn | None = None,
         budget: RateBudget | None = None,
         per_symbol: int = 10,
+        names: dict[str, str] | None = None,
     ):
         self._symbols = list(dict.fromkeys(s.strip() for s in symbols if s and s.strip()))
         self._per_symbol = max(1, per_symbol)
-        self._fetch_fn = fetch_fn or (lambda sym: _yahoo_news(sym, self._per_symbol))
+        self._names = dict(names or {})
+        self._fetch_fn = fetch_fn or (
+            lambda sym: _yahoo_news(sym, self._per_symbol, self._names.get(sym))
+        )
         self._budget = budget or RateBudget(self.name, per_minute=30)
 
     @property
@@ -145,14 +149,56 @@ def _nested(obj: dict, *keys: str) -> object:
     return obj
 
 
-def _yahoo_news(symbol: str, count: int) -> list[dict]:
+_NAME_CACHE: dict[str, str | None] = {}
+INDIAN_SUFFIXES = (".NS", ".BO")
+
+
+def resolve_name(symbol: str) -> str | None:
+    """Company name for a symbol from the instruments table (cached per process).
+    Yahoo's search endpoint returns nothing for Indian tickers but answers for the
+    company name ('RELIANCE.NS' -> 0 items, 'Reliance Industries' -> items; 2026-10-12)."""
+    if symbol in _NAME_CACHE:
+        return _NAME_CACHE[symbol]
+    name = None
+    try:
+        from sqlalchemy import select
+
+        from sova.db import session_scope
+        from sova.models import Instrument
+
+        with session_scope() as session:
+            name = session.execute(
+                select(Instrument.name).where(Instrument.symbol == symbol).limit(1)
+            ).scalar_one_or_none()
+    except Exception as exc:  # pragma: no cover - DB optional for this helper
+        log.info("yfinance.news: name lookup failed for %s: %s", symbol, exc)
+    _NAME_CACHE[symbol] = name
+    return name
+
+
+def _yahoo_news(symbol: str, count: int, name: str | None = None) -> list[dict]:
+    """Ticker headlines from Yahoo. `Ticker.get_news()` started returning an empty list
+    for every symbol from this host on yfinance 1.7.0 while the search endpoint kept
+    answering (verified 2026-10-12: HTTP 200 with items, so neither a block nor a
+    throttle). Order: Search(symbol) -> Search(company name; needed for NSE/BSE names,
+    which Yahoo does not index by ticker) -> legacy Ticker.get_news()."""
     import yfinance as yf
 
-    ticker = yf.Ticker(symbol)
-    try:
-        return ticker.get_news(count=count)
-    except TypeError:  # older yfinance without `count`
-        return ticker.news
+    def search(query: str) -> list[dict]:
+        try:
+            return list(yf.Search(query, news_count=count, max_results=0).news or [])
+        except Exception as exc:  # pragma: no cover - network-dependent
+            log.info("yfinance.news: search failed for %r: %s", query, exc)
+            return []
+
+    rows = search(symbol)
+    if not rows:
+        name = name or (resolve_name(symbol) if symbol.upper().endswith(INDIAN_SUFFIXES) else None)
+        if name:
+            rows = search(name)
+    if not rows:
+        rows = list(yf.Ticker(symbol).get_news(count=count) or [])
+    return rows
 
 
 def build_all(settings, session=None) -> list[NewsSource]:
@@ -164,14 +210,18 @@ def build_all(settings, session=None) -> list[NewsSource]:
         from sova.models import Instrument
 
         stmt = (
-            select(Instrument.symbol)
+            select(Instrument.symbol, Instrument.name)
             .where(
                 Instrument.is_active.is_(True),
                 Instrument.asset_class.in_(WATCHLIST_ASSET_CLASSES),
             )
             .order_by(Instrument.symbol)
         )
-        symbols = [s for s in session.execute(stmt).scalars().all() if s]
+        rows = session.execute(stmt).all()
+        symbols = [sym for sym, _ in rows if sym]
+        names = {sym: nm for sym, nm in rows if sym and nm}
+    else:
+        names = {}
     if not symbols:
         return []
-    return [YFinanceTickerNewsSource(symbols)]
+    return [YFinanceTickerNewsSource(symbols, names=names)]

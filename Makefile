@@ -105,3 +105,6 @@ list-intake:   ## intake files under docs/strategies/intake/ and whether a spec 
 .PHONY: cost
 cost:          ## LLM spend at list prices: make cost [PERIOD=today|month] [BY=agent|model|day]
 	cd backend && uv run sova cost $(or $(PERIOD),today) --by $(or $(BY),agent)
+
+promote:       ## promote a strategy to paper: make promote STRATEGY=<key> [FORCE=1] [TO=paper|paused|retired|backtest]
+	cd backend && uv run sova paper promote $(STRATEGY) --to $(or $(TO),paper) $(if $(FORCE),--force,)

@@ -167,6 +167,41 @@ These steps wait for you; the worker never triggers them.
   order expiry lands (ledger B18), run `sova paper status` first and cancel stale
   decisions by hand before `paper fill`.
 
+## Headless AWS credentials (least-privilege IAM user)
+
+SSO tokens expire and need a human; the worker does not have one. Give the worker its
+own identity that can do exactly one thing: call the two Bedrock models.
+
+1. **Policy** — personal account → IAM → Policies → Create → JSON: paste
+   `docs/ops/iam-bedrock-policy.json`, replace `ACCOUNT_ID` with your 12-digit account id
+   (the `us.anthropic...` inference-profile ARN is what the cross-region model id resolves
+   to). Name it `SovaBedrockInvoke`. Switching models later = adding their ARNs here, nothing else.
+2. **User** — IAM → Users → Create `sova-worker`, no console access, attach
+   `SovaBedrockInvoke` directly. Security credentials → Create access key (use case:
+   "application running outside AWS"). The secret is shown once.
+3. **Profile on the host** — append to `~/.aws/credentials`:
+   ```
+   [sova-worker]
+   aws_access_key_id = AKIA...
+   aws_secret_access_key = ...
+   ```
+   and to `~/.aws/config`:
+   ```
+   [profile sova-worker]
+   region = us-west-2
+   ```
+   then `chmod 600 ~/.aws/credentials`.
+4. **Point Sova at it** — in `.env` set `AWS_PROFILE=sova-worker` and leave
+   `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` blank (the profile wins). `make check-llm`
+   must print the chat + embed OK lines with no `aws sso login`. Keep SSO for your own
+   interactive work; only the worker uses this profile.
+5. **Hygiene** — rotate every 90 days (create the second key, update the credentials file,
+   delete the old key); never commit it; the worker host is the only place it lives. CloudTrail
+   shows every call the user makes; a leaked key can do nothing but run these two models.
+
+When the stack moves onto AWS (Phase 6) delete the user: the worker's EC2/ECS role carries
+the same policy and no long-lived key exists anywhere.
+
 ## Space
 
 Today: database 32 MB (events with 1024-dim embeddings are the largest table),
