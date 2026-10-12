@@ -1139,6 +1139,192 @@ def cmd_cost(args: argparse.Namespace) -> int:
     return 0
 
 
+def _decision_providers(args: argparse.Namespace, both: bool) -> list:
+    """Jev first when SOVA_TYPESAFE_API_KEY is set; the LLM adapter when `both` or as the
+    only option without a key. Tests monkeypatch this to stay off the network."""
+    from sova.providers.decision import JevDecisionProvider, LLMDecisionProvider
+
+    settings = get_settings()
+    out: list = []
+    if settings.typesafe_api_key:
+        out.append(JevDecisionProvider(settings.typesafe_api_key, model=settings.typesafe_model))
+    else:
+        print("jev: SOVA_TYPESAFE_API_KEY not set (repo-root .env); LLM adapter only")
+    if both or not out:
+        out.append(LLMDecisionProvider(_llm_for(args)))
+    return out
+
+
+def _print_decision(res) -> None:
+    usage = res.usage
+    print(
+        f"== {res.provider} ({res.model}; {res.latency_ms} ms; "
+        f"{usage.get('input', 0)} in / {usage.get('output', 0)} out tokens)"
+    )
+    for name, ans in res.answers.items():
+        top = sorted(ans.probabilities.items(), key=lambda kv: -kv[1])[:4]
+        dist = " ".join(f"{k}:{v:.2f}" for k, v in top)
+        if ans.type == "score":
+            print(
+                f"  {name:<20} score {float(ans.value):.2f}/{ans.top_level} -> {ans.unit:.2f}  "
+                f"conf {ans.confidence:.2f}  p[{dist}]"
+            )
+        elif ans.type == "choice":
+            print(f"  {name:<20} {ans.value}  conf {ans.confidence:.2f}  p[{dist}]")
+        else:
+            print(f"  {name:<20} {float(ans.value):.2f}")
+
+
+def _fmt(v, width: int) -> str:
+    return f"{(f'{float(v):.2f}' if v is not None else '-'):>{width}}"
+
+
+def cmd_decision(args: argparse.Namespace) -> int:
+    """Jev (TypeSafe) decision-model shadow trial: probe one text through Jev and the LLM
+    adapter, shadow-score triaged events now, or print the agreement / Brier comparison.
+    Nothing here changes triage's verdict (docs/research/jev-typesafe-2026-10.md)."""
+    import json
+    import uuid as _uuid
+
+    from sova.intelligence.decision_shadow import (
+        compare_shadow,
+        event_state,
+        pending_shadow_events,
+        shadow_score,
+        triage_questions,
+    )
+    from sova.models import Event
+    from sova.providers.decision import DecisionUnavailable
+
+    if args.action == "probe":
+        if not args.text and not args.event:
+            print("probe needs a text argument or --event <uuid>")
+            return 2
+        state = args.text or ""
+        triage_line = None
+        if args.event:
+            with session_scope() as session:
+                ev = session.get(Event, _uuid.UUID(args.event))
+                if ev is None:
+                    print(f"no event {args.event}")
+                    return 1
+                state = event_state(session, ev)
+                tri = ev.attrs.get("triage") or {}
+                triage_line = (
+                    f"triage verdict: importance={tri.get('importance')} type={ev.event_type} "
+                    f"injection={bool(ev.attrs.get('injection_flag'))} "
+                    f"why={str(tri.get('why', ''))[:120]}"
+                )
+        print(f"state ({len(state)} chars, public text only):\n{state}\n")
+        if triage_line:
+            print(triage_line + "\n")
+        questions = triage_questions()
+        rc = 0
+        for provider in _decision_providers(args, both=True):
+            try:
+                res = provider.decide(state, questions)
+            except DecisionUnavailable as exc:
+                print(f"== {provider.name}: unavailable: {exc}")
+                rc = 1
+                continue
+            if args.json:
+                print(json.dumps(res.as_dict(), indent=1, sort_keys=True))
+            else:
+                _print_decision(res)
+        return rc
+
+    if args.action == "shadow":
+        provider = _decision_providers(args, both=False)[0]
+        if provider.name != "jev":
+            print(
+                "shadow needs Jev (SOVA_TYPESAFE_API_KEY): shadowing Haiku with Haiku "
+                "measures nothing"
+            )
+            return 2
+        with session_scope() as session:
+            events = pending_shadow_events(session, provider.name, limit=args.limit)
+            rep = shadow_score(session, provider, events)
+            print(
+                f"provider={rep.provider} model={rep.model} considered={rep.considered} "
+                f"scored={rep.scored} skipped_cap={rep.skipped_cap} "
+                f"tokens={rep.tokens_in}/{rep.tokens_out} latency_mean_ms={rep.latency_ms_mean} "
+                f"errors={len(rep.errors)}" + (f" skipped={rep.skipped}" if rep.skipped else "")
+            )
+            for e in rep.errors[:3]:
+                print(f"  error: {e}")
+            if rep.rows:
+                by_id = {str(e.id): e for e in events}
+                print(
+                    f"{'haiku':>5} {'jev':>5}  {'haiku_type':<22} {'jev_type':<22} "
+                    f"{'rev':>4} {'rel':>4} {'ms':>5}  title"
+                )
+                for row in rep.rows:
+                    ev = by_id.get(row.event_id)
+                    tri = (ev.attrs.get("triage") if ev else None) or {}
+                    print(
+                        f"{_fmt(tri.get('importance'), 5)} {_fmt(row.importance_score, 5)}  "
+                        f"{(ev.event_type if ev else '?'):<22} {(row.event_type or '?'):<22} "
+                        f"{_fmt(row.needs_human_review, 4)} {_fmt(row.is_market_relevant, 4)} "
+                        f"{row.latency_ms:>5}  {(ev.title[:60] if ev else row.event_id)}"
+                    )
+        return 0
+
+    with session_scope() as session:  # compare
+        out = compare_shadow(session, days=args.days, band=args.band)
+    if args.json:
+        print(json.dumps(out, indent=1, sort_keys=True))
+        return 0
+    imp, bandx, et = out["importance"], out["band_agreement"], out["event_type"]
+    inj, lat, cost, brier = (
+        out["injection_flag"],
+        out["latency_ms"],
+        out["cost_per_event_usd"],
+        out["brier_by_band"],
+    )
+    print(
+        f"Jev shadow vs triage (Haiku), last {out['days']} day(s) since {out['since'][:10]}: "
+        f"{out['pairs']} paired event(s), models {', '.join(out['models']) or '-'}"
+    )
+    print(
+        f"importance: pearson={imp['pearson']} mean|diff|={imp['mean_abs_diff']} "
+        f"mean haiku={imp['mean_haiku']} jev={imp['mean_jev']}"
+    )
+    print(
+        f">= {out['band']} band: agreement={bandx['agreement']} precision={bandx['precision']} "
+        f"recall={bandx['recall']} (haiku high {bandx['haiku_high']}, jev high "
+        f"{bandx['jev_high']}, both {bandx['both_high']}, jev-only {bandx['jev_only_high']}, "
+        f"haiku-only {bandx['haiku_only_high']})"
+    )
+    print(
+        f"event_type: exact={et['exact_agreement']} family={et['family_agreement']} (n={et['n']})"
+    )
+    print(
+        f"injection flag: agreement={inj['agreement']} haiku={inj['haiku_flagged']} "
+        f"jev={inj['jev_flagged']} both={inj['both_flagged']}"
+    )
+    print(f"jev latency ms: mean={lat['mean']} p50={lat['p50']} p95={lat['p95']}")
+    print(
+        f"cost/event usd: jev={cost['jev']} haiku={cost['haiku']} "
+        f"haiku/jev={cost['ratio_haiku_over_jev']}"
+    )
+    print(
+        f"brier by band ({brier['n_events_with_scored_predictions']} event(s) with scored "
+        "predictions):"
+    )
+    for who in ("haiku", "jev"):
+        hi, lo = brier[who]["high"], brier[who]["low"]
+        print(
+            f"  {who:<6} high n={hi['n']} mean={hi['mean_brier']}  "
+            f"low n={lo['n']} mean={lo['mean_brier']}"
+        )
+    jo, ho = brier["jev_only_high"], brier["haiku_only_high"]
+    print(
+        f"  jev-only-high n={jo['n']} mean={jo['mean_brier']}  "
+        f"haiku-only-high n={ho['n']} mean={ho['mean_brier']}"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(
@@ -1361,6 +1547,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--by", choices=["agent", "model", "day"], default="agent")
     p.set_defaults(fn=cmd_cost)
 
+
+    p = sub.add_parser(
+        "decision",
+        help="Jev decision-model shadow trial: probe '<text>' [--event ID] | shadow [--limit N] "
+        "| compare [--days N] (docs/research/jev-typesafe-2026-10.md)",
+    )
+    p.add_argument("action", choices=["probe", "shadow", "compare"])
+    p.add_argument("text", nargs="?", help="probe: the state text to judge (public text only)")
+    p.add_argument(
+        "--event", default="", help="probe: use a stored event's triage block as the state"
+    )
+    p.add_argument("--limit", type=int, default=20, help="shadow: events to score now")
+    p.add_argument("--days", type=int, default=14, help="compare: UTC days to include")
+    p.add_argument("--band", type=float, default=0.6, help="compare: promotion band (triage 0.6)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--provider", default="", help="LLM adapter override (bedrock|ollama|echo)")
+    p.set_defaults(fn=cmd_decision)
 
     args = parser.parse_args(argv)
     return args.fn(args)

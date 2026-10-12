@@ -20,7 +20,9 @@ Rules of the ledger:
 - an unknown model id is priced at the configurable default (SOVA_LLM_DEFAULT_PRICE_*)
   and listed under `unknown_models` so the gap is visible;
 - embeddings (Titan, $0.02/M) are not recorded per run today: ~450 events/day cost
-  well under a cent, so they are omitted rather than estimated.
+  well under a cent, so they are omitted rather than estimated;
+- the Jev decision model (`decision.shadow` runs) is priced per input token at
+  SOVA_TYPESAFE_PRICE_IN_PER_M (list $0.042/M, output free) - see PRICE_TABLE["jev"].
 """
 
 from __future__ import annotations
@@ -48,6 +50,8 @@ _ALIASES = {
     "cache_write": ("cache_write", "cache_write_tokens", "cache_creation_input_tokens"),
 }
 GEO_PREFIXES = ("us.", "eu.", "apac.", "global.", "jp.", "au.", "us-gov.")
+# TypeSafe Jev model ids ("jev-latest", "jev-1.13.0"): priced from Settings, see price_for.
+JEV_PREFIX = "jev"
 
 
 @dataclass(frozen=True)
@@ -90,6 +94,11 @@ PRICE_TABLE: dict[str, ModelPrice] = {
     "anthropic.claude-opus-5-5": _claude("Claude Opus 5.5", 4.00, 20.00, 0.20, 5.00),
     # Embeddings
     "amazon.titan-embed": ModelPrice(0.02, 0.0, 0.0, 0.0, "Titan Text Embeddings v2"),
+    # TypeSafe Jev decision model (providers/decision/jev.py). List price per
+    # docs.typesafe.ai/models (2026-10-12): $0.042 per M INPUT tokens, output free, no prompt
+    # cache. `price_for` overrides this row with SOVA_TYPESAFE_PRICE_IN/OUT_PER_M so the rate
+    # the TypeSafe dashboard shows wins once the owner has read it.
+    "jev": ModelPrice(0.042, 0.0, 0.0, 0.0, "TypeSafe Jev (list price; verify on the dashboard)"),
     # Offline doubles used by tests and `--provider echo`: free.
     "echo": ModelPrice(0.0, 0.0, 0.0, 0.0, "echo provider (offline)"),
     "scripted": ModelPrice(0.0, 0.0, 0.0, 0.0, "scripted test double"),
@@ -125,6 +134,11 @@ def price_for(model: str | None, settings: Settings | None = None) -> tuple[Mode
         if mid.startswith(prefix) and (best is None or len(prefix) > len(best[0])):
             best = (prefix, price)
     if best is not None:
+        if best[0] == JEV_PREFIX:  # the settings knob wins over the table's list price
+            s = settings or get_settings()
+            inp = float(getattr(s, "typesafe_price_in_per_m", best[1].input))
+            out = float(getattr(s, "typesafe_price_out_per_m", best[1].output))
+            return ModelPrice(inp, out, 0.0, 0.0, best[1].label), True
         return best[1], True
     return default_price(settings), False
 

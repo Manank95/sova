@@ -368,3 +368,34 @@ def register_intelligence_jobs(scheduler: SchedulerPort, settings: Settings | No
     scheduler.add_cron_job("embed", s.cron_embed, job_embed)  # after triage (~5 min)
     scheduler.add_cron_job("swarm", s.cron_swarm, job_swarm_consumer)  # after embed; capped
     scheduler.add_cron_job("score", s.cron_score, job_score)  # after all closes
+
+
+# ------------------------------------------------------------ decision shadow
+def job_decision_shadow(limit: int | None = None) -> None:
+    """Jev shadow of triage (docs/research/jev-typesafe-2026-10.md): one decision-model
+    call per event triaged since yesterday that has no shadow row yet; the answers land in
+    `decision_shadow` NEXT TO triage's verdict, never instead of it. Skipped (recorded, not
+    failed) without a TypeSafe key, when disabled, over the daily shadow cap
+    (`decision_daily_cap`) or when the LLM budget is exhausted (`budget_guard` runs inside
+    `shadow_score`, which also commits every 25 rows - lessons/0013)."""
+    from sova.intelligence.decision_shadow import pending_shadow_events, shadow_score
+    from sova.providers.decision import get_decision_provider
+
+    def run(session):
+        settings = get_settings()
+        if not settings.decision_shadow_enabled:
+            return {"skipped": "decision shadow disabled (SOVA_DECISION_SHADOW_ENABLED=0)"}
+        if not settings.typesafe_api_key:
+            return {"skipped": "SOVA_TYPESAFE_API_KEY not set; nothing to shadow triage with"}
+        provider = get_decision_provider(settings)
+        events = pending_shadow_events(session, provider.name, limit=limit or settings.triage_limit)
+        return shadow_score(session, provider, events, settings=settings).as_dict()
+
+    _record_run("decision.shadow.job", "Decision shadow job", run)
+
+
+def register_decision_jobs(scheduler: SchedulerPort, settings: Settings | None = None) -> None:
+    """`decision.shadow` at :35 after each triage (:05) / embed (:20) pass
+    (SOVA_CRON_DECISION_SHADOW); a no-op run without a TypeSafe key."""
+    s = settings or get_settings()
+    scheduler.add_cron_job("decision.shadow", s.cron_decision_shadow, job_decision_shadow)

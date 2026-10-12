@@ -134,6 +134,23 @@ class Settings(BaseSettings):
     llm_default_price_out_per_m: float = 5.0
 
 
+    # --- Decision model (TypeSafe Jev) shadow trial; docs/research/jev-typesafe-2026-10.md ---
+    # Key set -> `get_decision_provider` returns Jev and the worker's `decision.shadow` job
+    # (at :35, right after each triage pass) asks it the triage pre-filter questions about
+    # every event triage scored, one call per event, and records the answers in
+    # `decision_shadow` NEXT TO triage's verdict (which it never changes). Blank key = the
+    # job records `skipped`; `sova decision probe` still works through the LLM adapter.
+    typesafe_api_key: str = ""
+    typesafe_model: str = "jev-latest"  # pin "jev-1.13.0" to freeze behaviour across releases
+    decision_shadow_enabled: bool = True
+    decision_daily_cap: int = 600  # events per UTC day sent to Jev in shadow mode
+    cron_decision_shadow: str = "35 2,11,22 * * *"  # after triage (:05) and embed (:20)
+    # Jev list price (docs.typesafe.ai/models, 2026-10-12): $0.042 per M INPUT tokens,
+    # output free. Override to match the TypeSafe dashboard; cost.price_for reads these.
+    typesafe_price_in_per_m: float = 0.042
+    typesafe_price_out_per_m: float = 0.0
+
+
 def _export_aws_env() -> None:
     """pydantic-settings only reads SOVA_* keys, so AWS_PROFILE / AWS_* set in the
     .env files never reach os.environ — and boto3's default chain silently falls

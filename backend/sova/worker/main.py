@@ -88,6 +88,9 @@ def main() -> None:
 
     register_long_term_jobs(scheduler)
 
+    from sova.worker.jobs import register_decision_jobs
+
+    register_decision_jobs(scheduler)
     scheduler.start()
     log.info("worker started; heartbeat every 5 minutes; ingestion jobs registered")
 

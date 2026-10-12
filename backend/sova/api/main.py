@@ -193,3 +193,16 @@ def cost(days: int = 30) -> dict:
     }
 
 
+@app.get("/api/v0/decision/compare")
+def decision_compare(days: int = 14, band: float = 0.6, provider: str = "jev") -> dict:
+    """Jev shadow trial vs triage (Haiku) over the last `days` UTC days: importance
+    correlation and mean absolute difference, agreement on the >= `band` promotion band
+    (precision / recall of Jev against Haiku), event-type and injection-flag agreement,
+    Jev latency and cost per event vs Haiku's, and Brier by importance band for the
+    predictions that followed (docs/research/jev-typesafe-2026-10.md)."""
+    from sova.intelligence.decision_shadow import compare_shadow
+
+    days = max(1, min(int(days), 366))
+    band = max(0.0, min(float(band), 1.0))
+    with session_scope() as session:
+        return compare_shadow(session, days=days, provider=provider[:20], band=band)

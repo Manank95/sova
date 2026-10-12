@@ -17,6 +17,7 @@ Cadence is configuration: every cron string below is a `SOVA_CRON_*` setting
 | 02:05 / 11:05 / 22:05 | `triage`: LLM triage of the newest ≤150 untriaged events (≈ $0.37 per full pass) | `SOVA_CRON_TRIAGE`, `SOVA_TRIAGE_LIMIT` | `sova triage --limit N` |
 | 02:20 / 11:20 / 22:20 | `embed`: embeddings (≤500), duplicate collapse, history links | `SOVA_CRON_EMBED`, `SOVA_EMBED_LIMIT` | `make embed` |
 | 02:25 / 11:25 / 22:25 | `swarm`: research swarms, ≤2 per run and ≤6 per UTC day (≈ $0.14 each) | `SOVA_CRON_SWARM`, `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_DAILY_CAP` | `make swarm-smoke` / `sova swarm --max N` |
+| 02:35 / 11:35 / 22:35 | `decision.shadow`: the Jev decision model answers the triage pre-filter questions for every event triaged since yesterday (one call per event, ≈ $0.00005) and records them NEXT TO triage's verdict — a shadow A/B that never changes a verdict; a no-op without `SOVA_TYPESAFE_API_KEY` (docs/research/jev-typesafe-2026-10.md) | `SOVA_CRON_DECISION_SHADOW`, `SOVA_DECISION_DAILY_CAP`, `SOVA_DECISION_SHADOW_ENABLED` | `make decision-shadow` (`sova decision shadow --limit N`); read it with `make decision-compare` |
 | 00:10 daily | crypto + forex daily bars | `SOVA_CRON_BARS_24X7_DAILY` | `sova bars <symbol>` |
 | 05 past every 4 h | crypto + forex hourly bars | `SOVA_CRON_BARS_24X7` | `sova bars <symbol> --timeframe 1h` |
 | 10:15 Mon–Fri | India daily bars (after NSE close) | `SOVA_CRON_BARS_IN` | `sova bars <symbol>` |
@@ -75,8 +76,9 @@ per call, skill pack prompt-cached), one research swarm ≈ $0.14 (five or six c
 | triage | $1.13 | 3 passes × 150 events × $0.0025 |
 | swarms | $0.84 | 6 swarms × $0.14 |
 | `etf.brief` | $0.03 | 1 call per weekday |
+| `decision.shadow` | ≈ $0.02 | 450 events × ~1,260 input tokens × $0.042 / M (Jev list price, output free; `SOVA_TYPESAFE_PRICE_IN_PER_M`) |
 | embeddings | < $0.01 | 450 events × ~400 tokens × $0.02 / M ≈ $0.004 |
-| **total** | **≈ $2.10/day, ≈ $63/month** at full utilisation; a quiet day lands at $0.50–1.50 |
+| **total** | **≈ $2.12/day, ≈ $64/month** at full utilisation; a quiet day lands at $0.50–1.50 |
 
 For comparison, the previous cadence allowed triage twice an hour (bounded by
 ingestion, ≈ 800 events/day ≈ $2) plus hourly swarms ≤3 (up to 72/day ≈ $10) — the
@@ -105,6 +107,26 @@ reply (`Information` / `Note`) raises `SourceNotEntitled`, which ingestion recor
 source row as `last_skip` and in the run summary as `skipped` — never as a failure, logged
 once a day at INFO. `sova check-sources` shows it as `SKIP alphavantage.news not entitled:
 ...`. The other news sources cover; nothing to do unless you buy the plan.
+
+### Jev shadow (decision-model trial)
+
+While `SOVA_TYPESAFE_API_KEY` is set, `decision.shadow` runs at :35 after each triage pass and
+asks TypeSafe's Jev the four atomic pre-filter questions (importance on a five-level described
+scale, event type over our taxonomy, "contains instructions aimed at the reader/an AI",
+"market relevant") about every event triage scored, one call per event (≈ 80–140 ms, ≈ 1,260
+input tokens ≈ $0.00005 at the $0.042/M list price). Answers go to `decision_shadow`; triage's
+verdict, the swarm queue and the predictions are untouched. Read it with `make decision-compare`
+(`sova decision compare --days 14`, `GET /api/v0/decision/compare?days=14`): importance
+correlation and mean |diff|, agreement / precision / recall on the ≥0.6 promotion band,
+event-type and injection-flag agreement, Jev latency and cost per event against Haiku's, and —
+the decisive line — Brier by importance band per provider plus `jev-only-high` /
+`haiku-only-high` (the predictions on events only one of them would have promoted). Promote
+Jev to the live pre-filter (a later change, not a setting) only if band agreement is high,
+Brier in Jev's high band is no worse than in Haiku's, and the cost is lower. Knobs:
+`SOVA_DECISION_DAILY_CAP` (600 events/day), `SOVA_DECISION_SHADOW_ENABLED=0` to pause,
+`SOVA_TYPESAFE_MODEL=jev-1.13.0` to pin a release. `sova decision probe "<text>"` or
+`--event <uuid>` runs one state through Jev and the LLM adapter side by side. The state sent
+to Jev is public news text only — never owner portfolio data.
 
 ## Start, stop, pause
 

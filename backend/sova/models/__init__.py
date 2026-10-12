@@ -1,6 +1,7 @@
 """All ORM models. Importing this module registers every table on Base.metadata."""
 
 from sova.models.audit import AuditLog
+from sova.models.decision import DecisionShadow
 from sova.models.fundamentals import FundamentalsSnapshot
 from sova.models.intelligence import (
     Agent,
@@ -46,6 +47,7 @@ __all__ = [
     "Bar",
     "Claim",
     "Decision",
+    "DecisionShadow",
     "Document",
     "Edge",
     "Entity",

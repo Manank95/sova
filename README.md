@@ -44,7 +44,7 @@ Two long-lived processes plus an optional UI. Everything else is ad-hoc.
 
 | Command | What it does |
 |---|---|
-| `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`) |
+| `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`, `/cost`, `/decision/compare`) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |
 
@@ -82,6 +82,7 @@ or `docker compose up -d worker`.
 | `sova intraday bars SPY,IWM --timeframe 5m [--sessions N]` | Fetch IEX 5-minute (or 1h) bars for the current/last session into `bars` | free; seconds |
 | `sova intraday run <key> [--now ISO] [--dry-run]` / `sova intraday flatten [<key>]` / `sova intraday backtest <key> --start --end` | Dispatch `on_bar` over today's intraday bars; force flat-by/leveraged-holding closes; 5-minute replay backtest | free (sim); seconds |
 | `sova cost today\|month [--by agent\|model\|day]` (`make cost [PERIOD=month] [BY=model]`) | LLM spend summed from `agent_runs` at list prices (tokens, cache reads/writes, USD) and today's position against the daily budget; also `GET /api/v0/cost?days=30` | free; instant |
+| `sova decision probe "<text>" \| --event <uuid>` / `sova decision shadow [--limit N]` / `sova decision compare [--days N] [--band 0.6]` (`make decision-probe TEXT=…`, `make decision-shadow`, `make decision-compare`) | Jev (TypeSafe) decision-model trial behind the `DecisionProvider` port: `probe` runs one state through Jev AND the LLM adapter; `shadow` answers the four triage pre-filter questions for triaged events and stores them next to triage's verdict (never changes it); `compare` prints importance correlation, ≥0.6-band precision/recall, type and injection-flag agreement, latency and cost per event, and Brier by importance band (docs/research/jev-typesafe-2026-10.md) | Jev ≈ $0.00005 and ~0.1 s per event (list price $0.042/M input tokens); probe's LLM side ≈ $0.002 |
 
 Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10) —
 list prices, verify against your bill. Daily ceiling at the default cadence and the budget
@@ -155,7 +156,8 @@ database (lessons/0008).
 Everything environment-dependent sits behind a port (hexagonal architecture):
 `LLMProvider` (Bedrock now, Ollama as local fallback, direct APIs later),
 `MarketDataSource` (fallback chain ending in yfinance), `NewsSource`,
-`BrokerAdapter` (paper only; live adapters gated), `SchedulerPort`.
+`BrokerAdapter` (paper only; live adapters gated), `SchedulerPort`,
+`DecisionProvider` (typed choice / score / noul judgments: TypeSafe Jev or the LLM).
 A single PostgreSQL instance stores the relational core, the event knowledge
 graph (typed edge tables), embeddings (pgvector), and market bars. The audit
 chain is `document → claim → event → prediction → signal → decision → order →

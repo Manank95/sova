@@ -108,3 +108,15 @@ cost:          ## LLM spend at list prices: make cost [PERIOD=today|month] [BY=a
 
 promote:       ## promote a strategy to paper: make promote STRATEGY=<key> [FORCE=1] [TO=paper|paused|retired|backtest]
 	cd backend && uv run sova paper promote $(STRATEGY) --to $(or $(TO),paper) $(if $(FORCE),--force,)
+
+# --- Jev (TypeSafe) decision-model shadow trial (docs/research/jev-typesafe-2026-10.md) ---
+.PHONY: decision-compare decision-shadow decision-probe
+
+decision-compare: ## agreement + Brier-by-band between Jev shadow answers and Haiku triage: make decision-compare [DAYS=14] [BAND=0.6]
+	cd backend && uv run sova decision compare --days $(or $(DAYS),14) --band $(or $(BAND),0.6)
+
+decision-shadow: ## shadow-score triaged events with Jev now (the worker does this at :35 after each triage pass): make decision-shadow [LIMIT=20]
+	cd backend && uv run sova decision shadow --limit $(or $(LIMIT),20)
+
+decision-probe: ## one text through Jev AND the LLM adapter: make decision-probe TEXT="..." | EVENT=<uuid>
+	cd backend && uv run sova decision probe $(if $(TEXT),"$(TEXT)",) $(if $(EVENT),--event $(EVENT),)
