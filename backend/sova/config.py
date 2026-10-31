@@ -27,7 +27,9 @@ class Settings(BaseSettings):
     # chain: AWS_PROFILE / AWS_ACCESS_KEY_ID in .env) — never work credentials.
     aws_region: str = "us-east-1"
     # Must be a model enabled under Bedrock "Model access" in that account.
-    bedrock_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    # Claude Haiku 5.5 (owner decision 2026-10-31); cross-region inference profile id.
+    # Explicit prompt caching: 512-token minimum per checkpoint, 4 checkpoints (AWS docs).
+    bedrock_model_id: str = "us.anthropic.claude-haiku-5-5"
     bedrock_embed_model_id: str = "amazon.titan-embed-text-v2:0"
     # Prompt caching (Converse cachePoint): the ~13k-token skill pack is a stable prefix
     # shared by every swarm role and triage batch; cache reads bill ~10% of full price.
@@ -98,7 +100,9 @@ class Settings(BaseSettings):
     backtest_min_sessions: int = 60
 
 
-    api_host: str = "0.0.0.0"
+    api_host: str = (
+        "127.0.0.1"  # host-venv `make api` binds localhost; compose passes its own --host
+    )
     api_port: int = 8000
     cors_origins: list[str] = ["http://localhost:5173"]
 
@@ -149,6 +153,37 @@ class Settings(BaseSettings):
     # output free. Override to match the TypeSafe dashboard; cost.price_for reads these.
     typesafe_price_in_per_m: float = 0.042
     typesafe_price_out_per_m: float = 0.0
+
+    # --- Forecast sidecar: TimesFM 2.5 in the `ml` compose profile (`make ml-up`; docs/research/
+    # deferred-for-host-limitations.md). Blank URL = the persistence null only. The worker job
+    # `forecast.daily` and `sova forecast run` register both agents' calls as predictions the
+    # scorer grades like any other agent - the calibration gate; nothing trades on them.
+    forecast_url: str = ""  # host: http://127.0.0.1:8100; from the worker container: http://ml:8000
+    forecast_horizon_sessions: int = 5
+    forecast_universe: str = "forecast_core"  # universes.yaml; only names with >= 300 daily bars
+    forecast_timeout_s: float = 120.0  # the first call after a cold start can take a while on CPU
+    cron_forecast: str = "40 22 * * 1-5"  # after bars.us (21:15) and the 22:05/:20/:25 LLM passes
+
+    # --- Worker supervision (sova.worker.heartbeat; docs/operations.md "Start, stop") ---
+    # Where the worker writes `worker-heartbeat.json`; blank = <repo>/data (gitignored). In
+    # the compose image the repo root is /app, so /app/data — bind-mounted from ./data.
+    data_dir: str = ""
+    # Startup: keep retrying `SELECT 1` this long before exiting (the compose restart policy
+    # or the cron watchdog starts the worker again); after a host reboot the db container
+    # may come up after the worker.
+    worker_db_wait_s: int = 300
+    worker_heartbeat_interval_s: int = 60
+
+    model_overrides: str = ""
+
+    @property
+    def model_override_map(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for item in str(self.model_overrides or "").split(","):
+            key, sep, value = item.partition("=")
+            if sep and key.strip() and value.strip():
+                out[key.strip()] = value.strip()
+        return out
 
 
 def _export_aws_env() -> None:

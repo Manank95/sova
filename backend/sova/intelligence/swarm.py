@@ -333,7 +333,11 @@ class _Swarm:
         }
         run = start_run(self.session, agent, "event", run_input, parent_run_id=self.parent.id)
         try:
-            res = call_structured(self.llm, schema, system, f"{self.pack}\n\n{task}")
+            from sova.intelligence.models import resolve_model
+
+            # each role may run on its own model (`sova agents set-model research.<role>`)
+            model = resolve_model(self.session, key)
+            res = call_structured(self.llm, schema, system, f"{self.pack}\n\n{task}", model=model)
         except Exception as exc:
             finish_run(run, error=f"{type(exc).__name__}: {exc}"[:2000])
             raise

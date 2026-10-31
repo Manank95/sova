@@ -56,8 +56,14 @@ class _AnswersOut(BaseModel):
 class LLMDecisionProvider(DecisionProvider):
     name = "llm"
 
+    AGENT_KEY = "decision.llm"  # `sova agents set-model decision.llm <id>` routes this adapter
+
     def __init__(self, llm: LLMProvider, model: str | None = None):
         self._llm = llm
+        if model is None:
+            from sova.intelligence.models import resolve_model_standalone
+
+            model = resolve_model_standalone(self.AGENT_KEY)
         self._model = model
 
     def decide(self, state: str, questions: dict[str, Question]) -> DecisionResult:

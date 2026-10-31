@@ -27,6 +27,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 
 from sova.config import Settings, get_settings
 from sova.db import session_scope
@@ -81,6 +82,18 @@ def _record_run(agent_key: str, agent_name: str, fn, _sleep=time.sleep) -> None:
         except _RetryJob:
             log.warning("job %s hit a deadlock; retrying once", agent_key)
             _sleep(DEADLOCK_RETRY_DELAY_S)
+        except OperationalError as exc:
+            # The run row itself could not be written (connection refused, db restarting):
+            # one line, no traceback, and the scheduler keeps running - the next fire of this
+            # job tries again. Deadlocks are handled above; everything else is a job failure
+            # already recorded by _record_run_once.
+            log.error(
+                "job %s skipped: database unreachable (%s: %s)",
+                agent_key,
+                type(exc).__name__,
+                str(exc).splitlines()[0][:200] if str(exc) else "",
+            )
+            return
 
 
 def _record_run_once(agent_key: str, agent_name: str, fn, attempt: int) -> None:

@@ -5,7 +5,7 @@ Only one thing must be up for any command to work: the Postgres container
 (`make db-up`; it now restarts itself after a host reboot). The API and the
 dashboard are optional viewers. All CLIs talk to the database directly.
 
-## What runs when (only if `make worker` is running)
+## What runs when (only while the worker is running — see "Start, stop, pause")
 
 Cadence is configuration: every cron string below is a `SOVA_CRON_*` setting
 (`backend/sova/config.py`, `.env.example`). The defaults are the owner's decision of
@@ -50,7 +50,7 @@ or multiple times?"):
 Old rhythm (news every 15 min, triage :10/:40, embed :20/:50, swarm hourly ≤3) in `.env`:
 `SOVA_CRON_NEWS_INGEST="*/15 * * * *"`, `SOVA_CRON_TRIAGE="10,40 * * * *"`,
 `SOVA_CRON_EMBED="20,50 * * * *"`, `SOVA_CRON_SWARM="25 * * * *"`, `SOVA_TRIAGE_LIMIT=60`,
-`SOVA_SWARM_MAX_PER_RUN=3`, `SOVA_SWARM_DAILY_CAP=72`; restart the worker.
+`SOVA_SWARM_MAX_PER_RUN=3`, `SOVA_SWARM_DAILY_CAP=72`; then `make worker-restart`.
 
 Phase 4 jobs (only tick strategies in `paper` status; everything is idle while a
 strategy sits in `backtest`):
@@ -60,7 +60,8 @@ strategy sits in `backtest`):
 | :20 past every 4 h | `crypto_momentum.tick` (after the 24x7 bars pull) | `sova paper run crypto_momentum` |
 | 19:45 / 20:45 Mon–Fri | `etf.flatten` (15:45 ET): flat-by + leveraged max-holding enforcement | `sova intraday flatten` |
 
-Nothing is installed in the OS crontab. If the worker is not running, nothing
+Nothing is installed in the OS crontab unless you chose the watchdog fallback
+(`make worker-watchdog-install`, below). If the worker is not running, nothing
 happens until you run a command.
 
 ## What it costs, and the cap
@@ -95,8 +96,9 @@ before `output._usage` existed are priced from `tokens_in`/`tokens_out` as if un
 
 Changing cadence or budget: edit `.env` (`SOVA_CRON_*`, `SOVA_TRIAGE_LIMIT`,
 `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_DAILY_CAP`, `SOVA_LLM_DAILY_BUDGET_USD`,
-`SOVA_LLM_BUDGET_HARD_STOP`) and restart the worker (`pkill -f sova.worker.main`, then
-`nohup make worker > worker.log 2>&1 &`). Cron strings are UTC crontab syntax.
+`SOVA_LLM_BUDGET_HARD_STOP`) and restart the worker: `make worker-restart` (compose re-reads
+`.env`); for a host-venv worker `pkill -f sova.worker.main` and let the watchdog restart it.
+Cron strings are UTC crontab syntax.
 
 ### News sources that decline
 
@@ -130,12 +132,78 @@ to Jev is public news text only — never owner portfolio data.
 
 ## Start, stop, pause
 
-- Start the worker in the background: `nohup make worker > worker.log 2>&1 &`
-  (or in tmux, or `docker compose up -d worker`).
-- Stop it: `pkill -f sova.worker.main` (or `docker compose stop worker`). Pausing
-  for days = just this. Leave the database running; nothing else is scheduled.
-- Stop everything: `make down` (data persists in the Docker volume).
-- Check what is running: `ps -ef | grep sova.worker`, `docker ps`.
+What went wrong once (2026-10-14): the worker had been started with `nohup make worker &`,
+the host rebooted, the `db` container came back on its own (`restart: unless-stopped`) and
+the worker did not — nothing ran for two weeks. A background process is not a supervisor.
+This host has no systemd user services (no D-Bus session, linger off), so the supervisor is
+Docker, with cron as the fallback.
+
+### Primary: the compose `worker` service
+
+```bash
+make worker-up        # docker compose up -d --build worker  (DOCKER_BUILDKIT=0 on this host)
+make worker-status    # heartbeat age, next scheduled jobs, last run per job (exit 1 when stale)
+make worker-logs      # docker compose logs -f --tail 200 worker
+make worker-restart   # after editing .env (cadence, budget, model id): recreate, no rebuild
+make worker-down      # docker compose stop worker — stays stopped across reboots until worker-up
+```
+
+What the service does (compose.yaml): `restart: unless-stopped`, so Docker restarts it
+after a crash or a host reboot (a deliberate `stop` sticks); `env_file: .env` (the owner's
+keys and `AWS_PROFILE`; the repo-root file must exist) with `SOVA_DATABASE_URL` overridden
+to the in-network `db:5432`; `~/.aws` mounted read-only at `/root/.aws` so the headless
+`sova-worker` profile works unchanged; `./data` mounted at `/app/data` so
+`data/reports/*` and `data/worker-heartbeat.json` persist on the host; a healthcheck
+(`python -m sova.worker.heartbeat`: heartbeat younger than 3 min); `json-file` logs
+rotated at 5 x 20 MB; `TZ=UTC`. Rebuild after a code change (`make worker-up` builds);
+`.env` changes only need `make worker-restart`.
+
+Inside the container the repo root is `/app` (`backend/Dockerfile` puts the code in
+`/app/backend`), so every `<repo>/data/...` default lands in the bind mount. Files the
+container writes there are owned by root (the container user); you can read them, and
+`sudo chown -R $USER data` if you ever need to delete them from the host.
+
+Resilience built into `sova.worker.main`: it waits up to 5 min for Postgres at startup
+(`SOVA_WORKER_DB_WAIT_S`) instead of dying on the reboot race, exits 1 only when that wait
+runs out (Docker starts it again), and while running a database outage is one log line
+per skipped job — the scheduler keeps ticking and the next fire retries. The heartbeat
+file is written every minute from the main thread (`SOVA_WORKER_HEARTBEAT_INTERVAL_S`);
+`sova worker health` is the same check the compose healthcheck runs.
+
+Build note for this host: Docker Compose v5 wants buildx >= 0.17 and the host has 0.12, so
+the Make targets set `DOCKER_BUILDKIT=0` (classic builder). If you run `docker compose
+build` by hand and see "compose build requires buildx 0.17.0 or later", prefix it with
+`DOCKER_BUILDKIT=0`.
+
+### Fallback: host venv + cron watchdog
+
+If you would rather run the worker from the host virtualenv (`make worker`), install the
+watchdog so it survives reboots:
+
+```bash
+make worker-watchdog-install   # crontab: */5 * * * * and @reboot -> scripts/worker-watchdog.sh
+make worker-status             # same command; the host worker writes the same heartbeat file
+tail -f data/worker.log        # the watchdog appends `make worker` output here
+make worker-watchdog-remove    # uninstall the cron entries (does not stop a running worker)
+pkill -f sova.worker.main      # stop the host worker (the watchdog restarts it within 5 min
+                               #   unless you removed the entries first)
+```
+
+`scripts/worker-watchdog.sh` starts `make worker` under `nohup`/`setsid` only when no
+`sova.worker.main` process is alive **and** the compose `worker` service is not running —
+so installing it while the container runs is harmless, and there is never a second
+worker. Do not run both paths on purpose: two workers double every LLM job and fight over
+the same rows (lessons/0013).
+
+### Checking what is running
+
+- `make worker-status` (`sova worker status`): heartbeat age and verdict, pid/host, the
+  database as the worker sees it, the next scheduled jobs, and the last `agent_runs` row per
+  job with its status and error — works for either path, and with the database down.
+- `docker compose ps worker` (health column), `docker compose logs --tail 50 worker`.
+- `pgrep -af sova.worker.main` for a host-venv worker; `crontab -l` for the watchdog.
+- Stop everything: `make down` (data persists in the Docker volume). Pausing for days =
+  `make worker-down`; leave the database running, nothing else is scheduled.
 
 ## A manual day (if you do not run the worker)
 
@@ -233,3 +301,85 @@ images are the real consumer (20 GB, 8 GB reclaimable: `docker image prune`).
 Alarm points: database above 5 GB or root disk above 85 % → apply a retention
 rule (drop `documents.text` older than 6 months; keep claims/events/predictions).
 Check: `docker exec fin-claude-db-1 psql -U sova -c "select pg_size_pretty(pg_database_size('sova'))"` and `df -h /`.
+
+## Changing the model per agent (2026-10-31)
+
+```
+
+`sova agents list` prints, per agent, the DB override (`agents.default_model`), the model the agent
+would call right now and where that comes from, runs and priced spend over the window. `sova agents
+set-model <agent_key> <model_id|default>` writes `agents.default_model` and audits
+`agent.model_changed`; the next run of that agent uses it (no restart). Precedence, first hit wins:
+
+1. `agents.default_model` (DB; `sova agents set-model`)
+4. `strategies.config.llm_model` (per-strategy config, where the strategy has one)
+5. the provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_OLLAMA_CHAT_MODEL` on ollama
+
+Before switching: the IAM user may only invoke the ARNs in `docs/ops/iam-bedrock-policy.json`
+(today: `anthropic.claude-haiku-4-5-20251001-v1:0`, `anthropic.claude-haiku-5-5` as foundation
+model plus the `us.` and `global.` inference profiles, and Titan embeddings) — a new model id means
+adding its foundation-model and inference-profile ARNs there first, then `make check-llm`. And the
+cost ledger must know its price: `sova agents set-model` warns when the id has no
+`cost.PRICE_TABLE` row (it is then priced at `SOVA_LLM_DEFAULT_PRICE_*`). **Haiku 5.5 is priced as a
+placeholder at the Haiku 4.5 rates ($1 / $5 per M, cache read $0.10, write $1.25)**: the Bedrock
+pricing page renders the Anthropic table client-side and the AWS model card only documents the tiered
+structure (standard rates up to 100K-token prompts, higher above), so the Bedrock number could not be
+read on 2026-10-31. Anthropic's first-party list for `claude-haiku-5-5` is $0.10 / $0.50 per M; if the
+Bedrock bill matches that, lower the row in `backend/sova/intelligence/cost.py` (`anthropic.claude-haiku-5-5`)
+— until then `sova cost` over-estimates Haiku 5.5 spend by up to 10x, which is the safe direction for
+the budget guard.
+
+## Forecast sidecar (TimesFM 2.5; optional, $0)
+
+What it is: a CPU-only container (`compose.yaml` profile `ml`; `docker/ml.Dockerfile`,
+`docker/ml/app.py`) serving Google's TimesFM 2.5 (200M parameters, Apache-2.0) on
+`127.0.0.1:8100` — loopback only, never widen it; from the worker container the address is
+`http://ml:8000`. It exists because this host's glibc 2.26 cannot run current torch
+(docs/research/deferred-for-host-limitations.md). No API, no key, no per-call cost: the
+weights (925 MB) sit in the `timesfm_weights` volume.
+
+Start, stop, enable:
+- `make ml-up` builds the image (plain `docker build`: this host's buildx is older than the
+  0.17 that `compose up --build` needs) and starts the service. The first start downloads the
+  weights (4 s on this network, minutes elsewhere) and loads the model (~11 s). `make ml-health`
+  (`sova forecast health`) prints `OK … model …` when it is ready; `make ml-logs` shows the load
+  and one timing line per request. Restart policy `unless-stopped`: it comes back after a
+  reboot like the db.
+- `make ml-down` stops it; the weights stay. `docker compose --profile ml down -v` would delete
+  them too (they re-download on the next start).
+- Point Sova at it: `SOVA_FORECAST_URL=http://127.0.0.1:8100` in `.env` for the host venv. The
+  compose worker needs `http://ml:8000` instead and the `ml` service running
+  (`docker compose --profile ml up -d ml worker`). A blank URL means every run records TimesFM
+  as `skipped` and only the persistence null runs.
+
+Footprint (measured 2026-10-31, 16-core host): image 970 MB; RSS ≈ 1.3 GiB idle and after
+inference, memory limit 4 GiB, 4 torch threads; 9 daily series × 5 steps in 1.5 s (≈ 170 ms per
+series), 2 series in 0.85 s; cold start 10.7 s with cached weights.
+
+What runs: `forecast.daily` at 22:40 UTC Mon–Fri (`SOVA_CRON_FORECAST`), after `bars.us`. It
+takes the `forecast_core` universe (`universes.yaml`: SPY, QQQ, IWM, XLE, GLD, TLT, BTC-USD,
+^NSEI, RELIANCE.NS, CL=F — only names with ≥ 300 stored daily bars; CL=F is skipped until its
+history is backfilled), hands the last 1,024 closes of each to every provider and registers one
+prediction per name per agent: `forecast.persistence` (always — the null: flat median, bands from
+60-day realized vol) and `forecast.timesfm` (when the URL is set). A prediction is a `live`
+claim `SOVA_FORECAST_HORIZON_SESSIONS` (5) sessions out on the instrument's own calendar:
+direction `up`/`down` when the median move is at least 0.5 % (the scorer's neutral band),
+`neutral` otherwise; confidence = the model's own probability of that graded outcome read from
+its decile paths at the horizon (so a directional call is always ≥ 0.5 and a wider band lowers
+it); the 10–90 % band and the full decile paths in `attrs`; a `market.forecast_run` event as the
+cited evidence (model-only, no news). Names whose last close is more than 4 days old are skipped
+rather than forecast from a stale anchor; a second run on the same session is a no-op
+(`duplicates`). If the URL is set and the sidecar does not answer, the run is marked `failed`
+with the null's predictions kept. No LLM is involved, so the budget guard does not apply.
+
+How to read it: `sova forecast show SPY` lists both agents' calls with outcomes once scored.
+`make score` (`sova score --by agent`) grades them with every other agent after the horizon
+ends and the daily bar exists; the calibration table (`GET /api/v0/calibration`) then carries
+`forecast.timesfm` and `forecast.persistence` rows. That is the gate: TimesFM gets a reader
+(risk overlay, swarm input) only when its Brier and reliability beat the persistence null over a
+meaningful sample — the null is the climatology baseline, always `neutral` with confidence =
+P(stays inside the band). Nothing reads these forecasts yet.
+
+Manual: `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [PROVIDER=timesfm|persistence|both]
+[REFRESH=1] [DRY=1]` (`sova forecast run …`); `REFRESH=1` pulls the last 60 days of 1d bars
+through the market-data chain first so the forecast anchors on today's close.

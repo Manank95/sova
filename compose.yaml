@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: sova
       POSTGRES_DB: sova
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"  # localhost only (loopback-only exposure rule)
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
@@ -24,18 +24,42 @@ services:
       SOVA_DATABASE_URL: postgresql+psycopg://sova:sova@db:5432/sova
       SOVA_OLLAMA_HOST: http://ollama:11434
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"  # localhost only; the dashboard proxies same-host
     depends_on:
       db:
         condition: service_healthy
 
+  # The supported way to run the scheduler: `docker compose up -d worker` (make worker-up).
+  # Docker restarts it after a host reboot or a crash (`docker compose stop worker` sticks);
+  # the host-venv fallback is scripts/worker-watchdog.sh. docs/operations.md "Start, stop".
   worker:
     restart: unless-stopped  # survive host reboots; `docker compose stop` still sticks
     build: ./backend
     command: ["python", "-m", "sova.worker.main"]
-    environment:
+    env_file: .env  # the owner's keys + AWS_PROFILE (repo root, gitignored); must exist
+    environment:  # overrides the host values in .env
       SOVA_DATABASE_URL: postgresql+psycopg://sova:sova@db:5432/sova
       SOVA_OLLAMA_HOST: http://ollama:11434
+      TZ: UTC
+    volumes:
+      # Headless `sova-worker` profile (docs/operations.md "Headless AWS credentials");
+      # AWS_PROFILE comes from .env. Read-only; the container runs as root so file modes
+      # on the host are irrelevant.
+      - ${HOME}/.aws:/root/.aws:ro
+      # Reports (data/reports/*) and worker-heartbeat.json persist on the host; the repo
+      # root inside the image is /app (backend/Dockerfile), so this is <repo>/data there.
+      - ./data:/app/data
+    healthcheck:  # fresh heartbeat file (< 3 min); `sova worker status` reads the same file
+      test: ["CMD", "python", "-m", "sova.worker.heartbeat"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     depends_on:
       db:
         condition: service_healthy
@@ -46,10 +70,49 @@ services:
     image: ollama/ollama:latest
     profiles: ["llm"]
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"  # localhost only
     volumes:
       - ollamadata:/root/.ollama
+
+  # TimesFM 2.5 forecast sidecar (docker/ml.Dockerfile, docker/ml/app.py; docs/research/
+  # deferred-for-host-limitations.md). The host's glibc 2.26 cannot run current torch, so
+  # inference lives here, CPU only. Weights (~925 MB, Apache-2.0) download into the
+  # timesfm_weights volume on first start (minutes) and load once per process.
+  # Start: make ml-up (docker compose --profile ml up -d --build ml). Published on the
+  # loopback interface ONLY - never widen this. Host clients use http://127.0.0.1:8100;
+  # the worker container reaches it as http://ml:8000 on the compose network.
+  ml:
+    build:
+      context: ./docker
+      dockerfile: ml.Dockerfile
+    profiles: ["ml"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8100:8000"
+    volumes:
+      - timesfm_weights:/weights
+    environment:
+      SOVA_FORECAST_URL: http://ml:8000  # TimesFM sidecar (compose profile ml); blank = persistence only
+      HF_HOME: /weights
+      TORCH_NUM_THREADS: "4"
+      TIMESFM_BATCH: "8"
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+    healthcheck:  # 503 while loading -> urlopen raises -> unhealthy until the weights are in
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 900s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   dbdata:
   ollamadata:
+  timesfm_weights:

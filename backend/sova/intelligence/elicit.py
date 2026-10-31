@@ -602,6 +602,10 @@ def elicit_strategy(
     key = derive_key(source_name, key)
     digest = _sha256(text)
     agent = ensure_agent(session, ELICITOR_AGENT_KEY, "Strategy elicitor", "strategy")
+    if model is None:
+        from sova.intelligence.models import resolve_model
+
+        model = resolve_model(session, ELICITOR_AGENT_KEY)
 
     if getattr(llm, "name", "") == "echo":
         run = start_run(

@@ -106,6 +106,10 @@ def triage_pending(
     model: str | None = None,
 ) -> TriageReport:
     report = TriageReport()
+    if model is None:
+        from sova.intelligence.models import resolve_model
+
+        model = resolve_model(session, TRIAGE_AGENT_KEY)
     events = (
         session.execute(
             select(Event)

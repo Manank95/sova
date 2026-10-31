@@ -1325,6 +1325,244 @@ def cmd_decision(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_worker(args: argparse.Namespace) -> int:
+    """Worker supervision (docs/operations.md "Start, stop, pause").
+
+    status  the heartbeat file the worker rewrites every minute (age, pid/host, db as the
+            worker sees it, next scheduled jobs) plus the last agent_runs row per scheduled
+            job; exit 1 when the heartbeat is missing or stale (> 3 min).
+    health  one line + exit 0/1 on the heartbeat alone (what the compose healthcheck runs).
+    """
+    from sova.worker import heartbeat as hb
+    from sova.worker import status as ws
+
+    path = hb.heartbeat_path()
+    if args.action == "health":
+        return hb.check(path, max_age_s=args.max_age)
+    beat = hb.read_heartbeat(path)
+    last_runs: list[dict] | None = None
+    db_error = None
+    try:
+        with session_scope() as session:
+            last_runs = ws.last_runs_per_job(session, limit=args.limit)
+    except Exception as exc:
+        db_error = f"{type(exc).__name__}: {str(exc).splitlines()[0][:160]}"
+    text, healthy = ws.render(beat, path, last_runs, db_error=db_error, max_age_s=args.max_age)
+    print(text)
+    return 0 if healthy else 1
+
+
+def cmd_forecast(args: argparse.Namespace) -> int:
+    """`sova forecast run|show|health`: model-only forecasts (TimesFM 2.5 sidecar + the
+    persistence null) registered as predictions the scorer grades; `show <symbol>` lists them
+    with outcomes; `health` probes the sidecar (intelligence/forecast_agent.py)."""
+    import json
+
+    from sova.intelligence.forecast_agent import run_forecast, show_forecasts, universe_symbols
+    from sova.providers.forecast import (
+        ForecastUnavailable,
+        PersistenceProvider,
+        TimesFMHTTPProvider,
+    )
+    from sova.providers.forecast.timesfm_http import DEFAULT_URL
+
+    settings = get_settings()
+    if args.action == "health":
+        prov = TimesFMHTTPProvider(args.url or settings.forecast_url or DEFAULT_URL, timeout=10.0)
+        try:
+            body = prov.health()
+        except ForecastUnavailable as exc:
+            print(f"FAIL {exc}")
+            return 1
+        if args.json:
+            print(json.dumps(body, indent=2, default=str))
+        else:
+            print(
+                f"OK {prov.url}: {body.get('model')} (timesfm {body.get('timesfm')}, torch "
+                f"{body.get('torch')}, {body.get('threads')} threads); "
+                f"load {body.get('load_seconds')}s, {body.get('forecasts_served')} forecasts served"
+            )
+        return 0
+
+    if args.action == "show":
+        if not args.symbol:
+            print("show needs a symbol: sova forecast show SPY")
+            return 2
+        with session_scope() as session:
+            rows = show_forecasts(session, args.symbol, limit=args.limit)
+        if args.json:
+            print(json.dumps(rows, indent=2, default=str))
+            return 0
+        if not rows:
+            print(f"no forecast predictions for {args.symbol}")
+            return 0
+        print(f"{args.symbol}: {len(rows)} forecast prediction(s), newest first")
+        for r in rows:
+            q = (
+                f" q10 {r['q10']:.2f} q90 {r['q90']:.2f}"
+                if r.get("q10") is not None and r.get("q90") is not None
+                else ""
+            )
+            outcome = ""
+            if r["status"] == "scored":
+                verdict = "HIT" if r["hit"] else "miss"
+                outcome = f" -> {verdict} ret {r['return_pct']:+.2f}% brier {r['brier']:.3f}"
+            elif r["status"] != "open":
+                outcome = f" -> {r['status']}"
+            print(
+                f"  {r['registered_at'][:16]} {r['agent']:<20} {r['direction']:<7} "
+                f"conf {r['confidence']:.2f} last {float(r['last_close'] or 0):.2f} -> "
+                f"median {float(r['median'] or 0):.2f} ({float(r['median_move_pct'] or 0):+.2f}%)"
+                f"{q} until {r['horizon_end'][:16]}{outcome}"
+            )
+        return 0
+
+    # run
+    symbols = [s.strip() for s in (args.symbols or "").split(",") if s.strip()]
+    if not symbols:
+        symbols = universe_symbols(settings.forecast_universe)
+    horizon = args.horizon or settings.forecast_horizon_sessions
+    which = args.provider or ("both" if settings.forecast_url else "persistence")
+    providers = []
+    if which in ("both", "persistence"):
+        providers.append(PersistenceProvider())
+    if which in ("both", "timesfm"):
+        url = args.url or settings.forecast_url
+        if not url:
+            print(
+                "SOVA_FORECAST_URL is not set (or pass --url); start the sidecar with `make ml-up`"
+            )
+            return 2
+        providers.append(TimesFMHTTPProvider(url, timeout=settings.forecast_timeout_s))
+    rc = 0
+    with session_scope() as session:
+        if args.refresh:
+            _refresh_daily_bars(session, symbols, settings)
+        for prov in providers:
+            try:
+                rep = run_forecast(
+                    session,
+                    prov,
+                    symbols=symbols,
+                    horizon=horizon,
+                    trigger="manual",
+                    dry_run=args.dry_run,
+                )
+            except ForecastUnavailable as exc:
+                print(f"forecast.{prov.name}: UNAVAILABLE - {exc}")
+                rc = 1
+                continue
+            if args.json:
+                print(json.dumps(rep.as_dict(), indent=2, default=str))
+                continue
+            c = rep.as_dict()["counts"]
+            print(
+                f"{rep.agent_key}  model={rep.model}  horizon={rep.horizon}  "
+                f"registered={c['registered']} skipped={c['skipped']} duplicates={c['duplicates']} "
+                f"errors={c['errors']}  inference={rep.inference_ms}ms total={rep.seconds:.1f}s"
+                + ("  [dry run]" if rep.dry_run else "")
+            )
+            for r in rep.registered:
+                qh = r["quantiles_at_h"]
+                band = (
+                    f"[{r['magnitude_min_pct'] if r['magnitude_min_pct'] is not None else '-'}, "
+                    f"{r['magnitude_max_pct']:.2f}%]"
+                )
+                print(
+                    f"  {r['symbol']:<12} {r['direction']:<7} conf {r['confidence']:.2f}  "
+                    f"last {r['last_close']:.2f} -> median {r['median']:.2f} "
+                    f"({r['median_move_pct']:+.2f}%)  q10 {qh['0.1']:.2f} q90 {qh['0.9']:.2f}  "
+                    f"band {band}  until {r['horizon_end'][:16]}  {r['prediction_id'] or ''}"
+                )
+            for sym, why in rep.skipped.items():
+                print(f"  skipped {sym}: {why}")
+            for sym, pid in rep.duplicates.items():
+                print(f"  duplicate {sym}: already registered as {pid}")
+            for sym, err in rep.errors.items():
+                print(f"  error {sym}: {err}")
+    return rc
+
+
+def _refresh_daily_bars(session, symbols: list[str], settings, days: int = 60) -> None:
+    """`sova forecast run --refresh`: pull the last `days` of 1d bars for `symbols` through
+    the market-data chain so the forecast anchors on today's close."""
+    from sova.ingestion.marketdata.service import resolve_instrument, upsert_bars
+    from sova.ingestion.registry import build_market_data
+
+    chain = build_market_data(settings)
+    end = datetime.now(UTC)
+    start = end - timedelta(days=days)
+    for sym in symbols:
+        inst = resolve_instrument(session, sym, create=False)
+        if inst is None:
+            print(f"  refresh {sym}: no instrument row")
+            continue
+        try:
+            bars = chain.get_bars(sym, "1d", start, end, asset_class=inst.asset_class)
+            n = upsert_bars(session, inst, "1d", bars, chain.last_source or "unknown")
+            print(f"  refresh {sym}: {n} bars via {chain.last_source}")
+        except Exception as exc:
+            print(f"  refresh {sym}: failed ({type(exc).__name__}: {exc})")
+    session.flush()
+
+
+def cmd_agents(args: argparse.Namespace) -> int:
+    """Model routing for every model-calling agent (intelligence/models.py).
+
+"""
+    from sova.intelligence.models import AGENT_REGISTRY, list_agents, set_agent_model
+
+    settings = get_settings()
+    if args.action == "list":
+        with session_scope() as session:
+            rows = list_agents(session, settings, days=args.days, include_all=args.all)
+        width = max([len(r["key"]) for r in rows] + [len("agent")])
+        mw = max([len(r["effective_model"] or "-") for r in rows] + [len("effective model")])
+        print(
+            f"{'agent':<{width}}  {'kind':<12} {'db default_model':<40} {'effective model':<{mw}} "
+            f"{'source':<16} {'runs':>5} {f'${args.days}d':>9}"
+        )
+        for r in rows:
+            print(
+                f"{r['key']:<{width}}  {r['kind']:<12} {(r['default_model'] or '-'):<40} "
+                f"{(r['effective_model'] or '-'):<{mw}} {r['source']:<16} {r['runs']:>5} "
+                f"{r['spend_usd']:>9.4f}"
+            )
+        from sova.intelligence.models import provider_default_model
+
+        default_model = provider_default_model(settings) or "-"
+        print(
+            f"provider {settings.llm_provider}, default model {default_model}; "
+            f"SOVA_MODEL_OVERRIDES={settings.model_overrides or '-'}; change one agent with "
+            "`sova agents set-model <agent_key> <model_id|default>`"
+            + ("" if args.all else "; --all lists every agents row")
+        )
+        return 0
+    if not args.agent_key or not args.model:
+        print("usage: sova agents set-model <agent_key> <model_id|default>")
+        print("model-calling agents: " + ", ".join(sorted(AGENT_REGISTRY)))
+        return 2
+    with session_scope() as session:
+        try:
+            res = set_agent_model(
+                session, args.agent_key, args.model, actor_id="owner:cli", settings=settings
+            )
+        except KeyError as exc:
+            print(f"error: {exc.args[0]}")
+            return 2
+    eff = res["effective"]
+    print(
+        f"{res['key']}: default_model {res['before'] or '-'} -> {res['after'] or '- (cleared)'}; "
+        f"effective now {eff['model'] or '-'} ({eff['source']}); audited agent.model_changed"
+    )
+    if not res["price_known"]:
+        print(
+            f"note: {res['after']!r} is not in cost.PRICE_TABLE; the ledger prices it at "
+            "SOVA_LLM_DEFAULT_PRICE_IN/OUT_PER_M until a row is added"
+        )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(
@@ -1564,6 +1802,59 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.add_argument("--provider", default="", help="LLM adapter override (bedrock|ollama|echo)")
     p.set_defaults(fn=cmd_decision)
+
+    p = sub.add_parser(
+        "worker",
+        help="supervision: status (heartbeat age, next jobs, last run per job; exit 1 when "
+        "stale) | health (heartbeat only, exit 0/1; the compose healthcheck)",
+    )
+    p.add_argument("action", choices=["status", "health"])
+    p.add_argument(
+        "--max-age", type=int, default=180, help="seconds before a heartbeat counts as stale"
+    )
+    p.add_argument("--limit", type=int, default=60, help="status: jobs to list")
+    p.set_defaults(fn=cmd_worker)
+
+    p = sub.add_parser(
+        "forecast",
+        help="model-only forecasts: run [--symbols A,B] [--horizon N] [--provider timesfm|"
+        "persistence|both] [--refresh] [--dry-run] | show <symbol> | health",
+    )
+    p.add_argument("action", choices=["run", "show", "health"])
+    p.add_argument("symbol", nargs="?", help="show: the symbol to list")
+    p.add_argument(
+        "--symbols", default="", help="run: comma-separated; default the forecast universe"
+    )
+    p.add_argument("--horizon", type=int, default=0, help="run: sessions ahead (default setting)")
+    p.add_argument(
+        "--provider",
+        default="",
+        choices=["", "timesfm", "persistence", "both"],
+        help="run: which agent(s); default both when SOVA_FORECAST_URL is set, else persistence",
+    )
+    p.add_argument("--url", default="", help="sidecar URL override (default SOVA_FORECAST_URL)")
+    p.add_argument(
+        "--refresh", action="store_true", help="run: pull the last 60 days of 1d bars first"
+    )
+    p.add_argument(
+        "--dry-run", action="store_true", help="run: compute the calls, register nothing"
+    )
+    p.add_argument("--limit", type=int, default=20, help="show: rows")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(fn=cmd_forecast)
+
+    p = sub.add_parser(
+        "agents",
+        help="model routing: list [--all] [--days N] | set-model <agent_key> <model_id|default>",
+    )
+    p.add_argument("action", choices=["list", "set-model"])
+    p.add_argument("agent_key", nargs="?", help="set-model: agent key (see `agents list`)")
+    p.add_argument(
+        "model", nargs="?", help="set-model: model id, or 'default' to clear the DB override"
+    )
+    p.add_argument("--all", action="store_true", help="list: every agents row")
+    p.add_argument("--days", type=int, default=30, help="list: runs/spend window (days)")
+    p.set_defaults(fn=cmd_agents)
 
     args = parser.parse_args(argv)
     return args.fn(args)

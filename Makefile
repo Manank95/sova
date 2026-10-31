@@ -120,3 +120,63 @@ decision-shadow: ## shadow-score triaged events with Jev now (the worker does th
 
 decision-probe: ## one text through Jev AND the LLM adapter: make decision-probe TEXT="..." | EVENT=<uuid>
 	cd backend && uv run sova decision probe $(if $(TEXT),"$(TEXT)",) $(if $(EVENT),--event $(EVENT),)
+
+# --- Worker supervision (docs/operations.md "Start, stop, pause"): compose is primary ---
+.PHONY: worker-up worker-down worker-restart worker-logs worker-status worker-watchdog-install worker-watchdog-remove
+
+worker-up:      ## build + start the worker container (restart: unless-stopped; .env + ~/.aws mounted)
+	docker compose up -d --build worker
+
+worker-down:    ## stop the worker container (stays stopped across reboots until worker-up)
+	docker compose stop worker
+
+worker-restart: ## pick up .env changes (cadence, budget, model id) without a rebuild
+	docker compose up -d --force-recreate worker
+
+worker-logs:    ## follow the worker container log (json-file, 5 x 20 MB rotation)
+	docker compose logs -f --tail 200 worker
+
+worker-status:  ## heartbeat age, next scheduled jobs, last run per job (works for container or host worker)
+	cd backend && uv run sova worker status
+
+worker-watchdog-install: ## FALLBACK (host venv): cron */5 + @reboot starts `make worker` if no worker is alive; log data/worker.log
+	@( crontab -l 2>/dev/null | grep -v 'scripts/worker-watchdog.sh' ; \
+	   echo "*/5 * * * * $(CURDIR)/scripts/worker-watchdog.sh" ; \
+	   echo "@reboot $(CURDIR)/scripts/worker-watchdog.sh" ) | crontab -
+	@echo "installed; crontab now:" && crontab -l | grep 'worker-watchdog.sh'
+
+worker-watchdog-remove: ## remove the cron watchdog entries (does not stop a running worker)
+	@crontab -l 2>/dev/null | grep -v 'scripts/worker-watchdog.sh' | crontab - || true
+	@echo "removed; stop a host worker with: pkill -f sova.worker.main"
+
+# This host's buildx (0.12) is older than Compose v5 requires (0.17); the classic builder
+# works. Override with `make DOCKER_BUILDKIT=1 ...` on a host with a current buildx.
+DOCKER_BUILDKIT ?= 0
+export DOCKER_BUILDKIT
+
+# --- Forecast sidecar: TimesFM 2.5 in Docker (docs/research/deferred-for-host-limitations.md) ---
+.PHONY: ml-up ml-down ml-logs ml-health forecast-run forecast-show
+
+ml-up:         ## build + start the TimesFM sidecar on 127.0.0.1:8100 (first start downloads ~925 MB of weights; wait for `make ml-health`)
+	# plain `docker build` first: `compose up --build` needs buildx >= 0.17 and this host's Docker 25 ships an older one
+	docker build -t fin-claude-ml -f docker/ml.Dockerfile docker
+	docker compose --profile ml up -d --no-build ml
+
+ml-down:       ## stop the sidecar (weights stay in the timesfm_weights volume)
+	docker compose --profile ml stop ml
+
+ml-logs:       ## follow the sidecar log (load time, per-request timings)
+	docker compose --profile ml logs -f --tail 100 ml
+
+ml-health:     ## sidecar /health (exit 1 while loading or down)
+	cd backend && uv run sova forecast health
+
+forecast-run:  ## register TimesFM + persistence forecasts as predictions: make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [PROVIDER=timesfm|persistence|both] [REFRESH=1] [DRY=1]
+	cd backend && uv run sova forecast run $(if $(SYMBOLS),--symbols $(SYMBOLS),) $(if $(HORIZON),--horizon $(HORIZON),) $(if $(PROVIDER),--provider $(PROVIDER),) $(if $(REFRESH),--refresh,) $(if $(DRY),--dry-run,)
+
+forecast-show: ## recent forecast predictions and outcomes for one symbol: make forecast-show SYMBOL=SPY
+	cd backend && uv run sova forecast show $(SYMBOL)
+
+# --- Model routing (docs/operations.md "Changing the model per agent") ---
+agents-list:    ## which model each agent calls right now, where it comes from, runs + spend 30d: make agents-list [ALL=1] [DAYS=30]
+	cd backend && uv run sova agents list $(if $(ALL),--all,) $(if $(DAYS),--days $(DAYS),)

@@ -14,7 +14,8 @@ backend/     Python 3.12 (uv) — FastAPI API, worker, domain models, providers,
 dashboard/   React 19 + Vite + TypeScript + Tailwind (pnpm) — operating picture UI
 docs/        Plan, architecture, data model, ADRs, design, research reports, blockers ledger
 lessons/     Project memory: one lesson per file (see lessons/README.md)
-compose.yaml Postgres 16 + pgvector, API, worker, optional Ollama
+compose.yaml Postgres 16 + pgvector, API, worker, optional Ollama, optional TimesFM forecast sidecar (`ml` profile)
+docker/      ml.Dockerfile + ml/app.py — TimesFM 2.5 forecast sidecar (CPU, loopback-only, $0)
 ```
 
 ## First-time setup
@@ -47,14 +48,18 @@ Two long-lived processes plus an optional UI. Everything else is ad-hoc.
 | `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`, `/cost`, `/decision/compare`) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |
+| `make ml-up` / `make ml-down` / `make ml-health` | Optional TimesFM 2.5 forecast sidecar (Docker, CPU only, `127.0.0.1:8100`, $0, ≈1.3 GiB RSS); the worker's `forecast.daily` (22:40 UTC Mon–Fri) registers `forecast.timesfm` + `forecast.persistence` predictions for the scorer to grade — nothing trades on them (docs/operations.md "Forecast sidecar") |
 
 If the worker is running, nothing needs to be triggered by hand: predictions are
 scored automatically once their horizon ends and the daily bar exists (a 60 h grace
 period protects against weekends and late bars). Without the worker, run the
 ad-hoc commands below yourself — `sova score` backfills missing bars on demand.
 
-Run the worker detached, e.g. `nohup make worker > worker.log 2>&1 &` or in tmux,
-or `docker compose up -d worker`.
+Run the worker as the compose service (`make worker-up`; `restart: unless-stopped`, so it
+survives reboots), check it with `make worker-status`, follow it with `make worker-logs`.
+Prefer the host venv? `make worker-watchdog-install` adds a cron watchdog that restarts
+`make worker` when it is not running. Both paths: docs/operations.md "Start, stop, pause".
+A bare `nohup make worker &` dies with the host and nothing restarts it.
 
 ## Ad-hoc commands (all `cd backend && uv run sova <cmd>`; Make wrappers noted)
 
@@ -83,6 +88,7 @@ or `docker compose up -d worker`.
 | `sova intraday run <key> [--now ISO] [--dry-run]` / `sova intraday flatten [<key>]` / `sova intraday backtest <key> --start --end` | Dispatch `on_bar` over today's intraday bars; force flat-by/leveraged-holding closes; 5-minute replay backtest | free (sim); seconds |
 | `sova cost today\|month [--by agent\|model\|day]` (`make cost [PERIOD=month] [BY=model]`) | LLM spend summed from `agent_runs` at list prices (tokens, cache reads/writes, USD) and today's position against the daily budget; also `GET /api/v0/cost?days=30` | free; instant |
 | `sova decision probe "<text>" \| --event <uuid>` / `sova decision shadow [--limit N]` / `sova decision compare [--days N] [--band 0.6]` (`make decision-probe TEXT=…`, `make decision-shadow`, `make decision-compare`) | Jev (TypeSafe) decision-model trial behind the `DecisionProvider` port: `probe` runs one state through Jev AND the LLM adapter; `shadow` answers the four triage pre-filter questions for triaged events and stores them next to triage's verdict (never changes it); `compare` prints importance correlation, ≥0.6-band precision/recall, type and injection-flag agreement, latency and cost per event, and Brier by importance band (docs/research/jev-typesafe-2026-10.md) | Jev ≈ $0.00005 and ~0.1 s per event (list price $0.042/M input tokens); probe's LLM side ≈ $0.002 |
+| `sova forecast run [--symbols A,B] [--horizon 5] [--provider timesfm\|persistence\|both] [--refresh] [--dry-run]` / `sova forecast show <symbol>` / `sova forecast health` (`make forecast-run`, `make forecast-show SYMBOL=…`, `make ml-health`) | Model-only forecasts behind the `ForecastProvider` port: TimesFM 2.5 in the `ml` sidecar and the persistence null each register one 5-session prediction per `forecast_core` name (direction from the median move vs a 0.5 % band, confidence = the model's probability of that outcome from its decile paths, 10–90 % band in attrs); `show` lists calls and outcomes; `health` probes the sidecar | $0; ≈ 0.2 s per series on CPU (9 names ≈ 1.5 s), bars refresh ≈ 5 s |
 
 Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10) —
 list prices, verify against your bill. Daily ceiling at the default cadence and the budget
@@ -157,7 +163,8 @@ Everything environment-dependent sits behind a port (hexagonal architecture):
 `LLMProvider` (Bedrock now, Ollama as local fallback, direct APIs later),
 `MarketDataSource` (fallback chain ending in yfinance), `NewsSource`,
 `BrokerAdapter` (paper only; live adapters gated), `SchedulerPort`,
-`DecisionProvider` (typed choice / score / noul judgments: TypeSafe Jev or the LLM).
+`DecisionProvider` (typed choice / score / noul judgments: TypeSafe Jev or the LLM),
+`ForecastProvider` (quantile-path forecasts: the TimesFM 2.5 sidecar or the persistence null).
 A single PostgreSQL instance stores the relational core, the event knowledge
 graph (typed edge tables), embeddings (pgvector), and market bars. The audit
 chain is `document → claim → event → prediction → signal → decision → order →

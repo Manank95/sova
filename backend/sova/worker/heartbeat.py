@@ -1,0 +1,124 @@
+"""Worker liveness file (`data/worker-heartbeat.json`).
+
+The worker's main thread rewrites this small JSON document every minute (`sova.worker.main`):
+when it was written, the process and host, when the process started, whether the database
+answered `SELECT 1`, and the next fire time of every scheduled job. Two readers:
+
+- the compose healthcheck: `python -m sova.worker.heartbeat` exits 0 while the file is
+  younger than `DEFAULT_MAX_AGE_S` (three missed beats), 1 otherwise;
+- `sova worker status` (sova.worker.status), which also joins the last `agent_runs` row per job.
+
+A file, not a DB row, so a database outage never makes the worker look dead and the host
+can read the container's heartbeat through the `./data` bind mount. The write is atomic
+(temp file + rename) so a reader never sees a half-written document.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+HEARTBEAT_FILENAME = "worker-heartbeat.json"
+DEFAULT_INTERVAL_S = 60
+DEFAULT_MAX_AGE_S = 180  # three missed beats -> unhealthy
+
+
+def data_dir(settings=None) -> Path:
+    """`SOVA_DATA_DIR`, else `<repo>/data` (gitignored). Inside the compose image the repo
+    root is /app, so this is /app/data — bind-mounted from ./data on the host."""
+    from sova.config import REPO_ROOT, get_settings
+
+    s = settings or get_settings()
+    configured = getattr(s, "data_dir", "") or ""
+    return Path(configured) if configured else REPO_ROOT / "data"
+
+
+def heartbeat_path(settings=None) -> Path:
+    return data_dir(settings) / HEARTBEAT_FILENAME
+
+
+def write_heartbeat(
+    path: Path,
+    *,
+    now: datetime | None = None,
+    started_at: datetime | None = None,
+    db_status: str = "unknown",
+    next_runs=(),
+    scheduler_running: bool | None = None,
+) -> dict:
+    """Atomically write the liveness document and return it."""
+    now = now or datetime.now(UTC)
+    payload = {
+        "ts": now.isoformat(timespec="seconds"),
+        "pid": os.getpid(),
+        "host": socket.gethostname(),
+        "started_at": started_at.isoformat(timespec="seconds") if started_at else None,
+        "uptime_s": int((now - started_at).total_seconds()) if started_at else None,
+        "db": db_status,
+        "scheduler_running": scheduler_running,
+        "next_runs": [
+            {"job": key, "at": at.isoformat(timespec="seconds") if at else None}
+            for key, at in next_runs
+        ],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)  # works even when a previous beat was written by another uid
+    return payload
+
+
+def read_heartbeat(path: Path) -> dict | None:
+    """The last beat, or None when the file is missing or unreadable."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and "ts" in data else None
+
+
+def heartbeat_time(beat: dict | None) -> datetime | None:
+    if not beat:
+        return None
+    try:
+        ts = datetime.fromisoformat(str(beat["ts"]))
+    except (KeyError, ValueError):
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def heartbeat_age(beat: dict | None, now: datetime | None = None) -> timedelta | None:
+    ts = heartbeat_time(beat)
+    if ts is None:
+        return None
+    return (now or datetime.now(UTC)) - ts
+
+
+def is_fresh(
+    beat: dict | None, max_age_s: int = DEFAULT_MAX_AGE_S, now: datetime | None = None
+) -> bool:
+    age = heartbeat_age(beat, now)
+    return age is not None and timedelta(0) <= age <= timedelta(seconds=max_age_s)
+
+
+def check(path: Path | None = None, max_age_s: int = DEFAULT_MAX_AGE_S) -> int:
+    """Healthcheck entry point: 0 when the heartbeat is fresh, 1 otherwise (one line out)."""
+    path = path or heartbeat_path()
+    beat = read_heartbeat(path)
+    age = heartbeat_age(beat)
+    if beat is None:
+        print(f"UNHEALTHY no heartbeat at {path}")
+        return 1
+    if not is_fresh(beat, max_age_s):
+        print(f"UNHEALTHY heartbeat {int(age.total_seconds())}s old (> {max_age_s}s) at {path}")
+        return 1
+    print(f"OK heartbeat {int(age.total_seconds())}s old, db={beat.get('db')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(check())

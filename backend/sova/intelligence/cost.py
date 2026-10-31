@@ -76,6 +76,21 @@ PRICE_TABLE: dict[str, ModelPrice] = {
     # Haiku
     "anthropic.claude-haiku-4-5": _claude("Claude Haiku 4.5", 1.00, 5.00, 0.10, 1.25),
     "anthropic.claude-haiku-5": _claude("Claude Haiku 5.x", 0.10, 0.50, 0.01, 0.125),
+    # Claude Haiku 5.5 (the default model since 2026-10-31). PLACEHOLDER: the Bedrock
+    # pricing page renders the Anthropic table client-side and the AWS model card only says
+    # "tiered: standard rates up to 100K-token prompts, higher above" (docs.aws.amazon.com
+    # /bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html), so the Bedrock
+    # number could not be read on 2026-10-31. Charged at the Haiku 4.5 rates until verified
+    # (a deliberate OVER-estimate: the budget guard errs towards stopping early). Anthropic's
+    # first-party list for claude-haiku-5-5 is $0.10 / $0.50 per M (<= 100K prompts); if
+    # the Bedrock bill matches that, lower this row. VERIFY ON THE BEDROCK PRICING PAGE.
+    "anthropic.claude-haiku-5-5": _claude(
+        "Claude Haiku 5.5 (placeholder at Haiku 4.5 rates; verify on the Bedrock pricing page)",
+        1.00,
+        5.00,
+        0.10,
+        1.25,
+    ),
     "anthropic.claude-3-5-haiku": _claude("Claude 3.5 Haiku", 0.80, 4.00, 0.08, 1.00),
     # Sonnet
     "anthropic.claude-sonnet-4": _claude("Claude Sonnet 4 / 4.x", 3.00, 15.00, 0.30, 3.75),
@@ -103,6 +118,11 @@ PRICE_TABLE: dict[str, ModelPrice] = {
     "echo": ModelPrice(0.0, 0.0, 0.0, 0.0, "echo provider (offline)"),
     "scripted": ModelPrice(0.0, 0.0, 0.0, 0.0, "scripted test double"),
 }
+
+
+# Substring fallbacks for ids the prefix rules miss (an ARN, a provisioned-throughput alias,
+# a Mantle id): any id containing the substring is priced as the named PRICE_TABLE row.
+CONTAINS_TABLE: tuple[tuple[str, str], ...] = (("haiku-5-5", "anthropic.claude-haiku-5-5"),)
 
 
 def normalize_model_id(model: str | None) -> str:
@@ -140,6 +160,9 @@ def price_for(model: str | None, settings: Settings | None = None) -> tuple[Mode
             out = float(getattr(s, "typesafe_price_out_per_m", best[1].output))
             return ModelPrice(inp, out, 0.0, 0.0, best[1].label), True
         return best[1], True
+    for needle, row_key in CONTAINS_TABLE:
+        if mid and needle in mid:
+            return PRICE_TABLE[row_key], True
     return default_price(settings), False
 
 
