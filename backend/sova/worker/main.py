@@ -11,9 +11,14 @@ Supervision (docs/operations.md "Start, stop, pause"): the process is meant to r
   and the scheduler keeps ticking, the next fire of each job tries again;
 - writes `data/worker-heartbeat.json` every minute from the main thread
   (sova.worker.heartbeat) for the compose healthcheck and `sova worker status`, and one
-  `system.heartbeat` agent run every 5 minutes for the dashboard's freshness view.
+  `system.heartbeat` agent run every 5 minutes for the dashboard's freshness view. Each
+  beat carries the worker's own health verdict (`health_problems`): `unhealthy` when the
+  scheduler has a job overdue by more than 5 minutes (stalled thread) or an `agent_runs`
+  row has been `running` for over 3 hours (wedged job); the compose healthcheck then fails
+  and the watchdog restarts the container.
 
-Every job registers the same way, at frequencies from Settings (`SOVA_CRON_*`).
+Every job registers the same way, at frequencies from Settings (`SOVA_CRON_*`; standard
+crontab syntax incl. weekday numbering 0/7 = Sunday - providers/scheduler/local.py).
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
@@ -35,7 +40,12 @@ from sova.models import Agent, AgentRun
 from sova.providers.base import SchedulerPort
 from sova.providers.scheduler.local import LocalScheduler
 from sova.services import audit
-from sova.worker.heartbeat import heartbeat_path, write_heartbeat
+from sova.worker.heartbeat import (
+    STALL_GRACE_S,
+    STUCK_RUN_S,
+    heartbeat_path,
+    write_heartbeat,
+)
 
 log = logging.getLogger("sova.worker")
 
@@ -174,21 +184,101 @@ def register_jobs(scheduler: SchedulerPort) -> None:
     register_decision_jobs(scheduler)
 
 
-def beat(path, started_at: datetime, scheduler: LocalScheduler, *, ping=ping_db) -> dict | None:
-    """Write one heartbeat (never raises: a full disk or a permissions problem is logged)."""
+def stuck_runs(session, now: datetime, max_age_s: int = STUCK_RUN_S) -> list[tuple[str, datetime]]:
+    """(agent key, started_at) of every `agent_runs` row still `running` after `max_age_s`
+    - a wedged job (a crashed process also leaves these behind; the next worker start sees
+    them and reports unhealthy until they are cleaned up or finish)."""
+    cutoff = now - timedelta(seconds=max_age_s)
+    stmt = (
+        select(Agent.key, AgentRun.started_at)
+        .join(AgentRun, AgentRun.agent_id == Agent.id)
+        .where(AgentRun.status == "running", AgentRun.started_at < cutoff)
+        .order_by(AgentRun.started_at)
+    )
+    return [(key, started) for key, started in session.execute(stmt)]
+
+
+def stuck_runs_db(now: datetime) -> list[tuple[str, datetime]]:
+    with session_scope() as session:
+        return stuck_runs(session, now)
+
+
+def health_problems(
+    now: datetime,
+    next_runs: list[tuple[str, datetime | None]],
+    scheduler_running: bool,
+    stuck: list[tuple[str, datetime]],
+    *,
+    stall_grace_s: int = STALL_GRACE_S,
+) -> list[str]:
+    """The worker's verdict on itself (pure). Empty = healthy.
+
+    - scheduler stalled: the soonest `next_run_time` is more than `stall_grace_s` in the
+      past. APScheduler advances a job's next fire as soon as it is due (even when the
+      previous instance is still running), so a due time that stays in the past means the
+      scheduler thread is no longer ticking.
+    - wedged job: an `agent_runs` row `running` for more than STUCK_RUN_S (3 h).
+    - scheduler not running at all (shutdown while the beat loop lives on).
+    """
+    problems: list[str] = []
+    if not scheduler_running:
+        problems.append("scheduler not running")
+    due = [(at, key) for key, at in next_runs if at is not None]
+    if due:
+        soonest_at, soonest_key = min(due)
+        overdue = (now - soonest_at).total_seconds()
+        if overdue > stall_grace_s:
+            problems.append(
+                f"scheduler stalled: {soonest_key} was due {int(overdue // 60)} min ago "
+                f"({soonest_at.isoformat(timespec='seconds')})"
+            )
+    for key, started in stuck:
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=UTC)
+        hours = (now - started).total_seconds() / 3600
+        problems.append(
+            f"job {key} running for {hours:.1f} h since {started.isoformat(timespec='seconds')}"
+        )
+    return problems
+
+
+def beat(
+    path,
+    started_at: datetime,
+    scheduler: LocalScheduler,
+    *,
+    ping=ping_db,
+    stuck=stuck_runs_db,
+    now: datetime | None = None,
+) -> dict | None:
+    """Write one heartbeat with the worker's own health verdict (never raises: a full disk
+    or a permissions problem is logged). With the database down the wedged-job check is
+    skipped (the beat already says `db: down`); the stall check needs no database."""
+    now = now or datetime.now(UTC)
+    stuck_rows: list[tuple[str, datetime]] = []
     try:
         ping()
         db_status = "up"
+        try:
+            stuck_rows = stuck(now)
+        except Exception as exc:
+            log.warning("heartbeat: wedged-job check skipped: %s", _one_line(exc))
     except Exception as exc:
         db_status = f"down: {_one_line(exc, 120)}"
         log.warning("heartbeat: database unreachable: %s", _one_line(exc))
+    next_runs = scheduler.next_runs()
+    problems = health_problems(now, next_runs, scheduler.running, stuck_rows)
+    for problem in problems:
+        log.error("heartbeat: UNHEALTHY - %s", problem)
     try:
         return write_heartbeat(
             path,
+            now=now,
             started_at=started_at,
             db_status=db_status,
-            next_runs=scheduler.next_runs(),
+            next_runs=next_runs,
             scheduler_running=scheduler.running,
+            problems=problems,
         )
     except Exception as exc:
         log.error("heartbeat file %s not written: %s", path, _one_line(exc))

@@ -75,7 +75,17 @@ def _claude(label: str, inp: float, out: float, read: float, write: float) -> Mo
 PRICE_TABLE: dict[str, ModelPrice] = {
     # Haiku
     "anthropic.claude-haiku-4-5": _claude("Claude Haiku 4.5", 1.00, 5.00, 0.10, 1.25),
-    "anthropic.claude-haiku-5": _claude("Claude Haiku 5.x", 0.10, 0.50, 0.01, 0.125),
+    # UNVERIFIED: a generic "Haiku 5.x" row at Anthropic's first-party list ($0.10 / $0.50)
+    # that was never checked against a Bedrock bill. It only prices ids that start with
+    # "claude-haiku-5" but NOT "claude-haiku-5-5" (e.g. a future "claude-haiku-5-0"):
+    # longest prefix wins, so every Haiku 5.5 id lands on the -5-5 placeholder row below.
+    "anthropic.claude-haiku-5": _claude(
+        "Claude Haiku 5.x (UNVERIFIED first-party list; 5.5 ids use the -5-5 placeholder row)",
+        0.10,
+        0.50,
+        0.01,
+        0.125,
+    ),
     # Claude Haiku 5.5 (the default model since 2026-10-31). PLACEHOLDER: the Bedrock
     # pricing page renders the Anthropic table client-side and the AWS model card only says
     # "tiered: standard rates up to 100K-token prompts, higher above" (docs.aws.amazon.com

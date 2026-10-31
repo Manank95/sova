@@ -100,13 +100,17 @@ class Settings(BaseSettings):
     backtest_min_sessions: int = 60
 
 
-    api_host: str = (
-        "127.0.0.1"  # host-venv `make api` binds localhost; compose passes its own --host
-    )
+    # `sova api` (= `make api`) binds uvicorn here; loopback only (loopback-only exposure
+    # rule). The compose `api` service passes its own --host and publishes on 127.0.0.1.
+    api_host: str = "127.0.0.1"
     api_port: int = 8000
     cors_origins: list[str] = ["http://localhost:5173"]
 
     # --- Worker cadence (cron strings, UTC; docs/operations.md "What runs when") ---
+    # Standard crontab syntax INCLUDING weekday numbering: 0 or 7 = Sunday, 1 = Monday ...
+    # 6 = Saturday ("1-5" = Mon-Fri; names like "mon-fri" work too). The scheduler
+    # (providers/scheduler/local.py) translates to APScheduler's 0 = Monday itself
+    # (lessons/0015) - write crontab numbers here, never pre-shifted ones.
     # News strategies are latency-tolerant by design (hours-months horizons), so the
     # LLM-touching jobs run three times a day instead of twice an hour (owner decision
     # 2026-10-11). The old rhythm is one .env change away: SOVA_CRON_NEWS_INGEST="*/15 * * * *",
@@ -158,7 +162,10 @@ class Settings(BaseSettings):
     # deferred-for-host-limitations.md). Blank URL = the persistence null only. The worker job
     # `forecast.daily` and `sova forecast run` register both agents' calls as predictions the
     # scorer grades like any other agent - the calibration gate; nothing trades on them.
-    forecast_url: str = ""  # host: http://127.0.0.1:8100; from the worker container: http://ml:8000
+    # Host CLI: http://127.0.0.1:8100 in .env. The compose worker gets http://ml:8000 from
+    # compose.yaml's worker `environment:` (overrides .env), so .env never needs the
+    # container address.
+    forecast_url: str = ""
     forecast_horizon_sessions: int = 5
     forecast_universe: str = "forecast_core"  # universes.yaml; only names with >= 300 daily bars
     forecast_timeout_s: float = 120.0  # the first call after a cold start can take a while on CPU

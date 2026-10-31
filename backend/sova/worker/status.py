@@ -10,7 +10,13 @@ from pathlib import Path
 from sqlalchemy import and_, func, select
 
 from sova.models import Agent, AgentRun
-from sova.worker.heartbeat import DEFAULT_MAX_AGE_S, heartbeat_age, heartbeat_time, is_fresh
+from sova.worker.heartbeat import (
+    DEFAULT_MAX_AGE_S,
+    heartbeat_age,
+    heartbeat_time,
+    is_fresh,
+    problems_of,
+)
 
 
 def last_runs_per_job(session, limit: int = 60) -> list[dict]:
@@ -90,8 +96,9 @@ def render(
     max_age_s: int = DEFAULT_MAX_AGE_S,
     next_limit: int = 12,
 ) -> tuple[str, bool]:
-    """(text, healthy). `healthy` is the heartbeat verdict only — a failed job is visible
-    in the table but does not make the worker unhealthy."""
+    """(text, healthy). `healthy` = the heartbeat is fresh AND the worker's own verdict in it
+    is `ok` (no stalled scheduler, no job running > 3 h). A failed job is visible in the
+    table but does not make the worker unhealthy."""
     now = now or datetime.now(UTC)
     out: list[str] = [f"worker status  (now {_fmt_ts(now)} UTC)", f"heartbeat   {path}"]
     healthy = False
@@ -103,8 +110,15 @@ def render(
         )
     else:
         age = heartbeat_age(beat, now)
-        healthy = is_fresh(beat, max_age_s, now)
-        verdict = "FRESH" if healthy else f"STALE (> {max_age_s} s): the worker is probably down"
+        fresh = is_fresh(beat, max_age_s, now)
+        problems = problems_of(beat)
+        healthy = fresh and not problems
+        if not fresh:
+            verdict = f"STALE (> {max_age_s} s): the worker is probably down"
+        elif problems:
+            verdict = "FRESH but UNHEALTHY (the worker reports a problem, see below)"
+        else:
+            verdict = "FRESH"
         out.append(
             f"  last beat  {_fmt_ts(heartbeat_time(beat))} UTC"
             f"  ({_fmt_age(age.total_seconds() if age else None)} ago)  {verdict}"
@@ -115,10 +129,13 @@ def render(
             f", scheduler {'running' if beat.get('scheduler_running') else 'NOT running'}"
         )
         out.append(f"  database   {beat.get('db', 'unknown')} (as seen by the worker)")
+        for problem in problems:
+            out.append(f"  PROBLEM    {problem}")
         if not healthy:
             out.append(
                 "  check: `docker compose ps worker` / `docker compose logs --tail 50 worker`,"
-                " or `pgrep -af sova.worker.main` for a host-venv worker"
+                " or `pgrep -af sova.worker.main` for a host-venv worker; the watchdog restarts"
+                " an unhealthy compose worker (`make worker-restart` does it by hand)"
             )
         next_runs = [r for r in beat.get("next_runs", []) if r.get("at")]
         out.append("")

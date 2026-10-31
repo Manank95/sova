@@ -420,3 +420,29 @@ def test_cost_endpoint_shape():
         assert {"key", "runs", "input", "output", "cache_read", "cache_write", "cost_usd"} <= set(
             row
         )
+
+
+# ------------------------------------------------------------------ Haiku 5.x rows
+def test_haiku_5_5_ids_price_at_the_placeholder_not_the_unverified_5x_row():
+    """Longest prefix wins: every Haiku 5.5 id lands on the `-5-5` placeholder (Haiku 4.5
+    rates, a deliberate over-estimate) even though the shorter `anthropic.claude-haiku-5`
+    row exists; that shorter row is explicitly unverified and only catches other 5.x ids."""
+    for mid in (
+        "us.anthropic.claude-haiku-5-5",
+        "anthropic.claude-haiku-5-5",
+        "global.anthropic.claude-haiku-5-5-20260401-v1:0",
+        "claude-haiku-5-5",
+    ):
+        price, known = cost.price_for(mid)
+        assert known, mid
+        assert (price.input, price.output, price.cache_read, price.cache_write) == (
+            1.00,
+            5.00,
+            0.10,
+            1.25,
+        ), mid
+        assert "placeholder" in price.label.lower(), mid
+    generic, known = cost.price_for("anthropic.claude-haiku-5-0")
+    assert known and (generic.input, generic.output) == (0.10, 0.50)
+    assert "unverified" in generic.label.lower() and "5-5" in generic.label
+    assert cost.estimate_cost_usd({"tokens_in": 1_000_000}, "us.anthropic.claude-haiku-5-5") == 1.0

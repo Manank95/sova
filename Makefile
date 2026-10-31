@@ -14,8 +14,8 @@ db-up:         ## start only Postgres (pgvector) on :5433
 migrate:
 	cd backend && uv run alembic upgrade head
 
-api:           ## dev API with reload on :8000
-	cd backend && uv run uvicorn sova.api.main:app --reload --port 8000
+api:           ## dev API with reload, bound to SOVA_API_HOST:SOVA_API_PORT (default 127.0.0.1:8000)
+	cd backend && uv run sova api --reload
 
 worker:
 	cd backend && uv run python -m sova.worker.main
@@ -122,13 +122,30 @@ decision-probe: ## one text through Jev AND the LLM adapter: make decision-probe
 	cd backend && uv run sova decision probe $(if $(TEXT),"$(TEXT)",) $(if $(EVENT),--event $(EVENT),)
 
 # --- Worker supervision (docs/operations.md "Start, stop, pause"): compose is primary ---
-.PHONY: worker-up worker-down worker-restart worker-logs worker-status worker-watchdog-install worker-watchdog-remove
+.PHONY: worker-up worker-down worker-restart worker-pause worker-resume worker-logs worker-status worker-watchdog-install worker-watchdog-remove
 
-worker-up:      ## build + start the worker container (restart: unless-stopped; .env + ~/.aws mounted)
+# The compose worker runs as YOUR uid:gid (compose.yaml `user:`), so files it writes into
+# ./data are yours, not root's. Exported for every docker compose call made through make.
+export SOVA_UID ?= $(shell id -u)
+export SOVA_GID ?= $(shell id -g)
+
+# data/worker.paused tells the cron watchdog (scripts/worker-watchdog.sh) to start/restart
+# nothing. worker-down creates it (a stop is deliberate); worker-up removes it.
+WORKER_PAUSE_FILE := data/worker.paused
+
+worker-up:      ## build + start the worker container as $$(id -u):$$(id -g) (restart: unless-stopped; .env + ~/.aws:ro mounted); clears the pause sentinel
+	@rm -f $(WORKER_PAUSE_FILE)
 	docker compose up -d --build worker
 
-worker-down:    ## stop the worker container (stays stopped across reboots until worker-up)
+worker-down:    ## stop the worker container (stays stopped across reboots until worker-up) and pause the watchdog
 	docker compose stop worker
+	@mkdir -p data && touch $(WORKER_PAUSE_FILE) && echo "watchdog paused ($(WORKER_PAUSE_FILE)); make worker-up resumes"
+
+worker-pause:   ## create data/worker.paused: the cron watchdog starts/restarts nothing until worker-resume (does not stop a running worker)
+	@mkdir -p data && touch $(WORKER_PAUSE_FILE) && echo "watchdog paused ($(WORKER_PAUSE_FILE))"
+
+worker-resume:  ## remove data/worker.paused so the cron watchdog supervises again
+	@rm -f $(WORKER_PAUSE_FILE) && echo "watchdog resumed"
 
 worker-restart: ## pick up .env changes (cadence, budget, model id) without a rebuild
 	docker compose up -d --force-recreate worker
@@ -139,7 +156,7 @@ worker-logs:    ## follow the worker container log (json-file, 5 x 20 MB rotatio
 worker-status:  ## heartbeat age, next scheduled jobs, last run per job (works for container or host worker)
 	cd backend && uv run sova worker status
 
-worker-watchdog-install: ## FALLBACK (host venv): cron */5 + @reboot starts `make worker` if no worker is alive; log data/worker.log
+worker-watchdog-install: ## cron */5 + @reboot: restarts an `unhealthy` compose worker, else starts `make worker` (host venv) if nothing is alive; honours data/worker.paused; log data/worker.log
 	@( crontab -l 2>/dev/null | grep -v 'scripts/worker-watchdog.sh' ; \
 	   echo "*/5 * * * * $(CURDIR)/scripts/worker-watchdog.sh" ; \
 	   echo "@reboot $(CURDIR)/scripts/worker-watchdog.sh" ) | crontab -

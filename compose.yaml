@@ -36,20 +36,34 @@ services:
     restart: unless-stopped  # survive host reboots; `docker compose stop` still sticks
     build: ./backend
     command: ["python", "-m", "sova.worker.main"]
+    # Run as the HOST user so everything it writes into ./data (reports, heartbeat) is owned
+    # by you, not root. The Makefile exports SOVA_UID/SOVA_GID from `id -u` / `id -g`; the
+    # 1000 defaults only apply when compose is invoked without make.
+    user: "${SOVA_UID:-1000}:${SOVA_GID:-1000}"
     env_file: .env  # the owner's keys + AWS_PROFILE (repo root, gitignored); must exist
     environment:  # overrides the host values in .env
       SOVA_DATABASE_URL: postgresql+psycopg://sova:sova@db:5432/sova
       SOVA_OLLAMA_HOST: http://ollama:11434
+      # TimesFM sidecar on the compose network (profile ml, `make ml-up`). The host CLI
+      # uses .env's http://127.0.0.1:8100; this entry overrides it inside the container.
+      # With the ml service down the forecast job records `failed` (null predictions kept).
+      SOVA_FORECAST_URL: http://ml:8000
       TZ: UTC
+      # A non-root uid has no passwd entry in the image, so give libraries a writable HOME
+      # (yfinance's cache, botocore) and point boto3 at the read-only ~/.aws mount below
+      # (AWS_PROFILE itself comes from .env; docs/operations.md "Headless AWS credentials").
+      HOME: /tmp/home
+      AWS_SHARED_CREDENTIALS_FILE: /aws/credentials
+      AWS_CONFIG_FILE: /aws/config
     volumes:
-      # Headless `sova-worker` profile (docs/operations.md "Headless AWS credentials");
-      # AWS_PROFILE comes from .env. Read-only; the container runs as root so file modes
-      # on the host are irrelevant.
-      - ${HOME}/.aws:/root/.aws:ro
+      # Headless `sova-worker` profile, read-only. Mounted at /aws (not /root/.aws) because
+      # the container no longer runs as root; AWS_*_FILE above tell boto3 where it is.
+      - ${HOME}/.aws:/aws:ro
       # Reports (data/reports/*) and worker-heartbeat.json persist on the host; the repo
       # root inside the image is /app (backend/Dockerfile), so this is <repo>/data there.
       - ./data:/app/data
-    healthcheck:  # fresh heartbeat file (< 3 min); `sova worker status` reads the same file
+    # No `ports:` on purpose - the worker serves nothing.
+    healthcheck:  # fresh heartbeat (< 3 min) AND health=ok (scheduler ticking, no job running > 3 h)
       test: ["CMD", "python", "-m", "sova.worker.heartbeat"]
       interval: 60s
       timeout: 10s
@@ -91,8 +105,7 @@ services:
       - "127.0.0.1:8100:8000"
     volumes:
       - timesfm_weights:/weights
-    environment:
-      SOVA_FORECAST_URL: http://ml:8000  # TimesFM sidecar (compose profile ml); blank = persistence only
+    environment:  # SOVA_FORECAST_URL belongs on the WORKER service (above), not here
       HF_HOME: /weights
       TORCH_NUM_THREADS: "4"
       TIMESFM_BATCH: "8"

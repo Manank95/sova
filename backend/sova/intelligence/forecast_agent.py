@@ -27,6 +27,17 @@ Skips (never a failure): no instrument row, < 300 daily bars, last close older t
 4 days (the bars job did not run; a forecast anchored on a stale close would be graded
 against a window the model never saw), or an identical open prediction (same agent,
 instrument and horizon_end) - the job is idempotent per session.
+
+Judging TimesFM against the null (ledger B36): the scorer's binary Brier on `confidence`
+is structurally biased TOWARD the always-neutral persistence agent. The null's confidence
+is P(stays inside the +-0.5 % band), typically 0.1-0.2, so its Brier when the band breaks
+is ~p^2 and when it holds ~(1-p)^2 - averaging near p(1-p) ~ 0.1-0.2 - while a calibrated
+directional call at 0.56 scores ~0.25 on the same metric. A lower Brier for persistence
+therefore does not mean it forecasts better. Compare the two on a THREE-WAY Brier built from
+each model's P(up) / P(neutral) / P(down) (all three are readable from the stored decile
+paths in `attrs`, F(last*1.005) and F(last*0.995)), or on CRPS from the stored quantile
+paths, before deciding the gate. `confidence` stays as defined above so the existing
+scorer / calibration table keep working; the 3-way comparison is a reporting change.
 """
 
 from __future__ import annotations

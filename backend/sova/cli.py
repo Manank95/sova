@@ -1325,6 +1325,27 @@ def cmd_decision(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_api(args: argparse.Namespace) -> int:
+    """`sova api [--reload] [--host H] [--port N]`: uvicorn on `Settings.api_host:api_port`
+    (SOVA_API_HOST / SOVA_API_PORT; default 127.0.0.1:8000 - loopback only, the
+    loopback-only exposure rule). `make api` calls this; compose passes its own --host
+    because inside the container the published port is bound to 127.0.0.1 on the host."""
+    import uvicorn
+
+    settings = get_settings()
+    host = args.host or settings.api_host
+    port = int(args.port or settings.api_port)
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"WARNING: binding the API to {host} exposes it beyond this machine; keep "
+            "SOVA_API_HOST=127.0.0.1 unless you have put authentication in front of it",
+            file=sys.stderr,
+        )
+    print(f"sova api: http://{host}:{port} (reload={'on' if args.reload else 'off'})")
+    uvicorn.run("sova.api.main:app", host=host, port=port, reload=bool(args.reload))
+    return 0
+
+
 def cmd_worker(args: argparse.Namespace) -> int:
     """Worker supervision (docs/operations.md "Start, stop, pause").
 
@@ -1855,6 +1876,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="list: every agents row")
     p.add_argument("--days", type=int, default=30, help="list: runs/spend window (days)")
     p.set_defaults(fn=cmd_agents)
+
+    p = sub.add_parser(
+        "api",
+        help="serve the FastAPI app with uvicorn on SOVA_API_HOST:SOVA_API_PORT "
+        "(default 127.0.0.1:8000); `make api` adds --reload",
+    )
+    p.add_argument("--host", default="", help="override SOVA_API_HOST (default 127.0.0.1)")
+    p.add_argument("--port", type=int, default=0, help="override SOVA_API_PORT (default 8000)")
+    p.add_argument("--reload", action="store_true", help="uvicorn auto-reload (development)")
+    p.set_defaults(fn=cmd_api)
 
     args = parser.parse_args(argv)
     return args.fn(args)

@@ -5,7 +5,11 @@ when it was written, the process and host, when the process started, whether the
 answered `SELECT 1`, and the next fire time of every scheduled job. Two readers:
 
 - the compose healthcheck: `python -m sova.worker.heartbeat` exits 0 while the file is
-  younger than `DEFAULT_MAX_AGE_S` (three missed beats), 1 otherwise;
+  younger than `DEFAULT_MAX_AGE_S` (three missed beats) AND its `health` is `ok`; 1 when
+  the beat is missing/stale or the worker itself reported `unhealthy` (`problems` says why:
+  the scheduler has a job overdue by more than `STALL_GRACE_S`, or an `agent_runs` row has
+  been `running` for longer than `STUCK_RUN_S` - a wedged job). The watchdog
+  (scripts/worker-watchdog.sh) restarts an `unhealthy` compose worker;
 - `sova worker status` (sova.worker.status), which also joins the last `agent_runs` row per job.
 
 A file, not a DB row, so a database outage never makes the worker look dead and the host
@@ -25,6 +29,8 @@ from pathlib import Path
 HEARTBEAT_FILENAME = "worker-heartbeat.json"
 DEFAULT_INTERVAL_S = 60
 DEFAULT_MAX_AGE_S = 180  # three missed beats -> unhealthy
+STALL_GRACE_S = 300  # a job overdue by more than this -> the scheduler thread is stalled
+STUCK_RUN_S = 3 * 3600  # an agent_runs row `running` longer than this -> a wedged job
 
 
 def data_dir(settings=None) -> Path:
@@ -49,8 +55,10 @@ def write_heartbeat(
     db_status: str = "unknown",
     next_runs=(),
     scheduler_running: bool | None = None,
+    problems: list[str] | tuple[str, ...] = (),
 ) -> dict:
-    """Atomically write the liveness document and return it."""
+    """Atomically write the liveness document and return it. `problems` is the worker's
+    own verdict on itself (stalled scheduler, wedged job); non-empty -> `health: unhealthy`."""
     now = now or datetime.now(UTC)
     payload = {
         "ts": now.isoformat(timespec="seconds"),
@@ -60,6 +68,8 @@ def write_heartbeat(
         "uptime_s": int((now - started_at).total_seconds()) if started_at else None,
         "db": db_status,
         "scheduler_running": scheduler_running,
+        "health": "unhealthy" if problems else "ok",
+        "problems": [str(p) for p in problems],
         "next_runs": [
             {"job": key, "at": at.isoformat(timespec="seconds") if at else None}
             for key, at in next_runs
@@ -105,8 +115,19 @@ def is_fresh(
     return age is not None and timedelta(0) <= age <= timedelta(seconds=max_age_s)
 
 
+def problems_of(beat: dict | None) -> list[str]:
+    """The worker's self-reported problems (empty for a healthy beat or a pre-health beat)."""
+    if not beat:
+        return []
+    listed = beat.get("problems") or []
+    if beat.get("health") == "unhealthy" and not listed:
+        listed = ["worker reported unhealthy without detail"]
+    return [str(p) for p in listed]
+
+
 def check(path: Path | None = None, max_age_s: int = DEFAULT_MAX_AGE_S) -> int:
-    """Healthcheck entry point: 0 when the heartbeat is fresh, 1 otherwise (one line out)."""
+    """Healthcheck entry point: 0 when the heartbeat is fresh and the worker reports
+    `health: ok`, 1 otherwise (one line out: stale/missing, or the worker's own problems)."""
     path = path or heartbeat_path()
     beat = read_heartbeat(path)
     age = heartbeat_age(beat)
@@ -115,6 +136,11 @@ def check(path: Path | None = None, max_age_s: int = DEFAULT_MAX_AGE_S) -> int:
         return 1
     if not is_fresh(beat, max_age_s):
         print(f"UNHEALTHY heartbeat {int(age.total_seconds())}s old (> {max_age_s}s) at {path}")
+        return 1
+    problems = problems_of(beat)
+    if problems:
+        age_s = int(age.total_seconds())
+        print(f"UNHEALTHY worker reports: {'; '.join(problems)} (beat {age_s}s old)")
         return 1
     print(f"OK heartbeat {int(age.total_seconds())}s old, db={beat.get('db')}")
     return 0

@@ -614,6 +614,17 @@ def test_compose_ml_service_is_profiled_loopback_only_and_pinned():
     assert "timesfm_weights:/weights" in ml["volumes"] and "timesfm_weights" in compose["volumes"]
     assert ml["deploy"]["resources"]["limits"]["memory"] == "4g"
     assert ml["environment"]["HF_HOME"] == "/weights" and "healthcheck" in ml
+    # the sidecar URL is the WORKER's setting (M2): on the worker service, not on ml itself
+    assert "SOVA_FORECAST_URL" not in ml["environment"]
+    worker = compose["services"]["worker"]
+    assert worker["environment"]["SOVA_FORECAST_URL"] == "http://ml:8000"
+    assert "ports" not in worker  # the worker serves nothing
+    # every published port in the stack is bound to the loopback interface
+    for name in ("db", "api", "ollama", "ml"):
+        ports = compose["services"][name]["ports"]
+        assert ports and all(str(p).startswith("127.0.0.1:") for p in ports), (name, ports)
+    env_example = (REPO / ".env.example").read_text()
+    assert "http://127.0.0.1:8100" in env_example and "http://ml:8000" in env_example
     dockerfile = (REPO / "docker/ml.Dockerfile").read_text()
     assert "timesfm[torch]==2.0.2" in dockerfile and "download.pytorch.org/whl/cpu" in dockerfile
     assert "timesfm==3" not in dockerfile and "timesfm[torch]==3" not in dockerfile

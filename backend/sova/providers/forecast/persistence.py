@@ -8,6 +8,9 @@ That makes the null honestly probabilistic: when the market is calm its bands ar
 when it is wild they are wide, and the scorer can tell whether TimesFM's bands are
 better calibrated than "no information beyond recent vol".
 
+Registered under agent `forecast.persistence` by `intelligence/forecast_agent.py`.
+Since its median move is always 0 %, its direction call is always `neutral` with
+confidence = P(|move| <= band) under its own distribution - the climatology baseline.
 """
 
 from __future__ import annotations
@@ -32,7 +35,9 @@ _NORMAL = statistics.NormalDist()
 
 
 def realized_vol(values: Sequence[float], lookback: int = DEFAULT_VOL_LOOKBACK) -> float:
-    """Sample std of log returns over the last `lookback` returns (needs >= 3 points)."""
+    """Sample std of log returns over the last `lookback` returns. Non-positive points
+    (zero / negative prices, bad ticks) are DROPPED before the logs are taken, so the series
+    must keep >= 3 positive points; a constant series returns `SIGMA_FLOOR`."""
     xs = [float(v) for v in values if float(v) > 0]
     if len(xs) < 3:
         raise ForecastUnavailable("persistence: need >= 3 positive points for realized vol")

@@ -10,6 +10,12 @@ dashboard are optional viewers. All CLIs talk to the database directly.
 Cadence is configuration: every cron string below is a `SOVA_CRON_*` setting
 (`backend/sova/config.py`, `.env.example`). The defaults are the owner's decision of
 2026-10-11 to run the LLM-touching jobs three times a day instead of twice an hour.
+Cron strings use standard crontab weekday numbering: **0 or 7 = Sunday, 1 = Monday**
+(`1-5` = Mon–Fri; names like `mon-fri` work too). APScheduler counts 0 = Monday and
+`CronTrigger.from_crontab` does not translate — the scheduler adapter does
+(`providers/scheduler/local.py`), after every weekday-only job had fired Tue–Sat for three
+weeks (lessons/0015). Every "Mon–Fri" / "Sunday" below was re-checked against a next-fire
+computation from Saturday 2026-10-31 in `tests/test_scheduler_cron.py`.
 
 | UTC | Job | Setting | Manual equivalent |
 |---|---|---|---|
@@ -24,6 +30,7 @@ Cadence is configuration: every cron string below is a `SOVA_CRON_*` setting
 | 14:35 Mon–Fri | `paper.fill`: reconcile broker fills, submit deferred orders at the open | — | `sova paper fill` |
 | 21:15 Mon–Fri | US daily bars | `SOVA_CRON_BARS_US` | `sova bars <symbol>` (paper run/score also backfill on demand) |
 | 21:30 Mon–Fri | `paper.run`: one strategy tick for every strategy in `paper` status | — | `make paper-run STRATEGY=<key>` |
+| 22:40 Mon–Fri | `forecast.daily`: TimesFM 2.5 (when the `ml` sidecar is up) + persistence-null forecasts for the `forecast_core` universe, registered as scoreable predictions; no LLM, $0 (see "Forecast sidecar") | `SOVA_CRON_FORECAST`, `SOVA_FORECAST_URL` | `make forecast-run` (`sova forecast run`) |
 | 23:00 daily | score matured predictions, calibration | `SOVA_CRON_SCORE` | `make score` |
 
 Why three passes a day and not forty-eight (owner question: "at $3–10/day, once a day
@@ -98,7 +105,8 @@ Changing cadence or budget: edit `.env` (`SOVA_CRON_*`, `SOVA_TRIAGE_LIMIT`,
 `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_DAILY_CAP`, `SOVA_LLM_DAILY_BUDGET_USD`,
 `SOVA_LLM_BUDGET_HARD_STOP`) and restart the worker: `make worker-restart` (compose re-reads
 `.env`); for a host-venv worker `pkill -f sova.worker.main` and let the watchdog restart it.
-Cron strings are UTC crontab syntax.
+Cron strings are UTC crontab syntax, weekday numbering included (0 or 7 = Sunday, 1 =
+Monday): write `1-5` for Mon–Fri exactly as you would in a crontab, never pre-shifted.
 
 ### News sources that decline
 
@@ -149,58 +157,80 @@ make worker-down      # docker compose stop worker — stays stopped across rebo
 ```
 
 What the service does (compose.yaml): `restart: unless-stopped`, so Docker restarts it
-after a crash or a host reboot (a deliberate `stop` sticks); `env_file: .env` (the owner's
-keys and `AWS_PROFILE`; the repo-root file must exist) with `SOVA_DATABASE_URL` overridden
-to the in-network `db:5432`; `~/.aws` mounted read-only at `/root/.aws` so the headless
-`sova-worker` profile works unchanged; `./data` mounted at `/app/data` so
-`data/reports/*` and `data/worker-heartbeat.json` persist on the host; a healthcheck
-(`python -m sova.worker.heartbeat`: heartbeat younger than 3 min); `json-file` logs
-rotated at 5 x 20 MB; `TZ=UTC`. Rebuild after a code change (`make worker-up` builds);
-`.env` changes only need `make worker-restart`.
+after a crash or a host reboot (a deliberate `stop` sticks); runs as **your uid:gid**
+(`user: "${SOVA_UID}:${SOVA_GID}"`, exported by the Makefile from `id -u` / `id -g`) so
+everything it writes into `./data` is yours; `env_file: .env` (the owner's keys and
+`AWS_PROFILE`; the repo-root file must exist) with `SOVA_DATABASE_URL` overridden to the
+in-network `db:5432` and `SOVA_FORECAST_URL=http://ml:8000` (the sidecar's compose-network
+name); `~/.aws` mounted read-only at `/aws` with `AWS_SHARED_CREDENTIALS_FILE=/aws/credentials`
+and `AWS_CONFIG_FILE=/aws/config` so boto3 finds the headless `sova-worker` profile without
+a home directory (`HOME=/tmp/home` gives yfinance/botocore a writable cache dir); `./data`
+mounted at `/app/data` so `data/reports/*` and `data/worker-heartbeat.json` persist on the
+host; no published ports (it serves nothing); a healthcheck (`python -m sova.worker.heartbeat`:
+heartbeat younger than 3 min **and** the worker's own `health: ok`); `json-file` logs rotated
+at 5 x 20 MB; `TZ=UTC`. Rebuild after a code change (`make worker-up` builds); `.env` changes
+only need `make worker-restart`.
 
-Inside the container the repo root is `/app` (`backend/Dockerfile` puts the code in
-`/app/backend`), so every `<repo>/data/...` default lands in the bind mount. Files the
-container writes there are owned by root (the container user); you can read them, and
-`sudo chown -R $USER data` if you ever need to delete them from the host.
+```bash
+sudo chown -R "$(id -u):$(id -g)" data        # reclaim files the root-running worker left
+make worker-up                                 # rebuild + recreate as your uid (clears data/worker.paused)
+```
+
+Always start the worker through `make` (or export `SOVA_UID=$(id -u) SOVA_GID=$(id -g)`
+first): a bare `docker compose up worker` falls back to uid 1000, which is not you on this
+host and cannot write into `./data`.
 
 Resilience built into `sova.worker.main`: it waits up to 5 min for Postgres at startup
 (`SOVA_WORKER_DB_WAIT_S`) instead of dying on the reboot race, exits 1 only when that wait
 runs out (Docker starts it again), and while running a database outage is one log line
 per skipped job — the scheduler keeps ticking and the next fire retries. The heartbeat
-file is written every minute from the main thread (`SOVA_WORKER_HEARTBEAT_INTERVAL_S`);
-`sova worker health` is the same check the compose healthcheck runs.
+file is written every minute from the main thread (`SOVA_WORKER_HEARTBEAT_INTERVAL_S`) and
+carries the worker's verdict on itself: `health: unhealthy` with a `problems` list when the
+scheduler has a job overdue by more than 5 minutes (the APScheduler thread stalled) or an
+`agent_runs` row has been `running` for more than 3 hours (a wedged job). The compose
+healthcheck fails on either, Docker marks the container `unhealthy`, and the cron watchdog
+(below) runs `docker compose restart worker`; `make worker-status` prints the problems.
+`sova worker health` is the same check the compose healthcheck runs (exit 1 when stale or
+unhealthy).
 
 Build note for this host: Docker Compose v5 wants buildx >= 0.17 and the host has 0.12, so
 the Make targets set `DOCKER_BUILDKIT=0` (classic builder). If you run `docker compose
 build` by hand and see "compose build requires buildx 0.17.0 or later", prefix it with
 `DOCKER_BUILDKIT=0`.
 
-### Fallback: host venv + cron watchdog
+### The cron watchdog (restarts an unhealthy container; fallback starter for the host venv)
 
-If you would rather run the worker from the host virtualenv (`make worker`), install the
-watchdog so it survives reboots:
+Docker only *marks* a container unhealthy, it never restarts one, so the watchdog is worth
+installing even when the compose service is the primary path:
 
 ```bash
 make worker-watchdog-install   # crontab: */5 * * * * and @reboot -> scripts/worker-watchdog.sh
-make worker-status             # same command; the host worker writes the same heartbeat file
-tail -f data/worker.log        # the watchdog appends `make worker` output here
+make worker-status             # heartbeat + the worker's own problems; works for either path
+tail -f data/worker.log        # the watchdog logs restarts and `make worker` output here
+make worker-pause              # data/worker.paused: the watchdog starts/restarts NOTHING
+make worker-resume             # remove the sentinel
 make worker-watchdog-remove    # uninstall the cron entries (does not stop a running worker)
-pkill -f sova.worker.main      # stop the host worker (the watchdog restarts it within 5 min
-                               #   unless you removed the entries first)
+pkill -f sova.worker.main      # stop a host worker (the watchdog restarts it within 5 min
+                               #   unless you paused it or removed the entries first)
 ```
 
-`scripts/worker-watchdog.sh` starts `make worker` under `nohup`/`setsid` only when no
-`sova.worker.main` process is alive **and** the compose `worker` service is not running —
-so installing it while the container runs is harmless, and there is never a second
-worker. Do not run both paths on purpose: two workers double every LLM job and fight over
-the same rows (lessons/0013).
+`scripts/worker-watchdog.sh`, every five minutes: (0) exits at once while
+`data/worker.paused` exists — `make worker-down` creates that sentinel because a stop is
+deliberate, `make worker-up` removes it; (1) if the compose `worker` service exists in **any**
+state (created, restarting, running, exited, paused) compose owns the job and the script
+never starts a host worker; if `docker inspect` reports the container `unhealthy` it runs
+`docker compose restart worker` and logs it; (2) otherwise, if no `sova.worker.main` process
+is alive, it starts `make worker` (host venv) under `nohup`/`setsid`. So installing it while
+the container runs is harmless, and there is never a second worker. Do not run both paths on
+purpose: two workers double every LLM job and fight over the same rows (lessons/0013).
 
 ### Checking what is running
 
 - `make worker-status` (`sova worker status`): heartbeat age and verdict, pid/host, the
   database as the worker sees it, the next scheduled jobs, and the last `agent_runs` row per
   job with its status and error — works for either path, and with the database down.
-- `docker compose ps worker` (health column), `docker compose logs --tail 50 worker`.
+- `docker compose ps worker` (health column: `unhealthy` = stale heartbeat, stalled scheduler
+  or a job wedged > 3 h; the watchdog restarts it), `docker compose logs --tail 50 worker`.
 - `pgrep -af sova.worker.main` for a host-venv worker; `crontab -l` for the watchdog.
 - Stop everything: `make down` (data persists in the Docker volume). Pausing for days =
   `make worker-down`; leave the database running, nothing else is scheduled.
@@ -347,10 +377,16 @@ Start, stop, enable:
   reboot like the db.
 - `make ml-down` stops it; the weights stay. `docker compose --profile ml down -v` would delete
   them too (they re-download on the next start).
-- Point Sova at it: `SOVA_FORECAST_URL=http://127.0.0.1:8100` in `.env` for the host venv. The
-  compose worker needs `http://ml:8000` instead and the `ml` service running
-  (`docker compose --profile ml up -d ml worker`). A blank URL means every run records TimesFM
-  as `skipped` and only the persistence null runs.
+- Point Sova at it — two readers, two addresses, set in two different places:
+  - the **host CLI** (`make forecast-run`, `sova forecast run|health`) reads `.env`: set
+    `SOVA_FORECAST_URL=http://127.0.0.1:8100` (the sidecar's loopback port);
+  - the **compose worker** does not use that line at all: `compose.yaml` sets
+    `SOVA_FORECAST_URL=http://ml:8000` in the worker service's `environment:` (which overrides
+    `env_file`), the sidecar's name on the compose network. It needs the `ml` service running
+    (`make ml-up`; both come back after a reboot). With `ml` down the 22:40 `forecast.daily`
+    run is recorded **failed** with the persistence null's predictions kept; with the worker
+    env unset (it never is in compose) TimesFM would be recorded `skipped`.
+  A blank host URL means `sova forecast run` registers only the persistence null.
 
 Footprint (measured 2026-10-31, 16-core host): image 970 MB; RSS ≈ 1.3 GiB idle and after
 inference, memory limit 4 GiB, 4 torch threads; 9 daily series × 5 steps in 1.5 s (≈ 170 ms per

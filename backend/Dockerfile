@@ -14,6 +14,10 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY . .
 RUN uv sync --frozen --no-dev
 
+# compose runs the worker as the HOST uid:gid (no passwd entry in the image) with
+# HOME=/tmp/home so libraries that cache under ~ (yfinance, botocore) have a writable home.
+RUN mkdir -p /tmp/home && chmod 1777 /tmp/home
+
 ENV PATH="/app/backend/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     TZ=UTC

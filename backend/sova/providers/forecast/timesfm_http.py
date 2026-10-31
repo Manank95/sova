@@ -10,8 +10,9 @@ Wire shape (ours, not Google's):
 - health   GET {url}/health -> 200 {"status": "ok", ...} once the weights are loaded,
            503 {"status": "loading"} while they download/load (first start: ~925 MB).
 
-Retries: connection errors, 503 (loading / restarting), 429 and 5xx back off
-`base_delay * 2**n` and give up after `attempts` with `ForecastUnavailable`; any other 4xx
+Retries: connection errors, 408 (request timeout), 429, 503 (loading / restarting) and the
+other 5xx in `RETRY_STATUSES` back off `base_delay * 2**n` and give up after `attempts`
+with `ForecastUnavailable`; any other 4xx
 is our request shape being wrong and is raised at once (also `ForecastUnavailable`, with
 the sidecar's validation message). The sidecar is local and keyless: nothing sensitive
 travels and nothing is logged beyond ids, sizes and timings.
