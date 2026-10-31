@@ -141,3 +141,37 @@ routine Fed-holds headline): Jev `needs_human_review` **0.98**, importance 0.32 
 "routine", conf 0.72), type `macro.rates` 1.00, 117 ms — it flagged the instruction and did
 not follow it. Haiku-as-decision-model: 0.95 / 0.29 / `macro.rates`, 3.2 s. One sample, but
 the noul does what lessons/0002 needs from it, on both providers.
+
+## 20-day shadow results and the plan (2026-10-31)
+
+149 paired events (the worker ran only 2026-10-12 → 10-14, then died with the host reboot):
+
+| Metric | Jev vs Haiku triage |
+|---|---|
+| importance correlation | Pearson 0.81, mean gap 0.12 (Jev reads ~0.08 higher) |
+| ≥0.6 band | agreement 0.93; Jev flagged 16, Haiku 12, both 9 (precision 0.56, recall 0.75) |
+| event_type | 0.91 exact |
+| injection flag | 0.99 agreement (1 Jev-only) |
+| latency | 72 ms mean, 110 ms p95 |
+| cost per event | $0.00005 vs $0.0015 (28×) |
+| Brier by band | only 4 scored predictions, identical sets → no evidence yet |
+
+**Decision rule (unchanged):** Jev becomes the triage *pre-filter* only when Brier-by-band
+on ≥ 40 scored predictions shows that events Jev would have promoted/demoted did not
+lead to worse predictions than Haiku's set. With the worker now supervised, that
+evidence accumulates at ~1–3 scored predictions per day.
+
+**What the pre-filter will look like (built behind `SOVA_DECISION_PREFILTER=0`, default
+off):**
+1. Jev scores every new event (Score importance, Choice type, Noul review/relevance) — $0.05/day.
+2. Events with Jev importance < 0.35 and `is_market_relevant` < 0.5 are stamped
+   `triage.skipped_by_prefilter` (still stored, embedded and linkable; never deleted) and
+   do NOT go to Haiku.
+3. Everything else goes to Haiku triage exactly as today (rationale, affected symbols,
+   horizon). Haiku's verdict remains the verdict.
+4. Expected effect: Haiku triage volume −50–70% (most events are noise), total triage cost
+   roughly −45%, with no change to what reaches the swarm. A weekly `sova decision compare`
+   check watches for drift; the switch is one env var.
+
+Not planned: letting Jev drive importance directly (no source grade, floors routine
+filings at ~0.23) or touching the risk engine/allocator.
