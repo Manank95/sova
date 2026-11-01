@@ -326,18 +326,37 @@ def run_backtest(
     totals = {"signals": 0, "approved": 0, "rejected": 0, "filled": 0, "unfilled": 0, "noops": 0}
     skipped_no_bar = 0
     flattened = 0
+    # Opt-in per strategy (`config.backtest_conditional_fills`): a buy with `target_price`
+    # is a buy-stop (filled at max(open, level) only on a session whose high reaches it),
+    # a sell/close with `stop_price` a resting stop (filled at min(open, level) only when
+    # the low reaches it); either expires otherwise. Off: every signal fills at the open.
+    conditional = bool(cfg.get("backtest_conditional_fills"))
+    cond_filled = cond_expired = 0
 
     for day in sessions:
         day_bars = {sym: history.by_date.get(sym, {}).get(day) for sym in load_symbols}
         # (a) execute yesterday's signals at today's open, sized at yesterday's close
         if pending:
             opens = {sym: Decimal(b.open) for sym, b in day_bars.items() if b is not None}
-            executable = [s for s in pending if s.symbol in opens]
-            skipped_no_bar += len(pending) - len(executable)
+            prices = dict(opens)
+            executable = []
+            for s in pending:
+                if s.symbol not in opens:
+                    skipped_no_bar += 1
+                    continue
+                if conditional:
+                    level, is_conditional = _conditional_fill(s, day_bars[s.symbol])
+                    if level is None:
+                        cond_expired += 1
+                        continue
+                    if is_conditional:
+                        cond_filled += 1
+                        prices[s.symbol] = level
+                executable.append(s)
             if executable:
                 open_ts = _session_open_ts(market, day, day_bars)
                 broker = SimulatedPaperBroker(
-                    price_fn=lambda sym, at=None, _o=opens: _o.get(sym),
+                    price_fn=lambda sym, at=None, _o=prices: _o.get(sym),
                     slippage_bps=Decimal(str(slippage_bps)),
                     fee_per_order=Decimal(str(fee_per_order)),
                     allow_closed=True,
@@ -438,6 +457,11 @@ def run_backtest(
         notes.append(f"{len(pending)} signals emitted after the last session were not executed")
     if skipped_no_bar:
         notes.append(f"{skipped_no_bar} signals skipped: no bar on the execution day")
+    if conditional:
+        notes.append(
+            f"conditional fills: {cond_filled} stop-entry/resting-stop fills, "
+            f"{cond_expired} expired"
+        )
 
     # ---- metrics (computed before the savepoint decision so persist=False still reports)
     fills = session.execute(
@@ -477,6 +501,9 @@ def run_backtest(
             "slippage_bps": float(slippage_bps),
         }
     )
+    if conditional:
+        metrics["conditional_fills"] = {"filled": cond_filled, "expired": cond_expired}
+        metrics["execution"] += " (buy-stop entries / resting stops: conditional fills)"
     metrics["baselines"] = _baseline_metrics(history, benchmark, sessions, initial, seed)
     bh, rnd = metrics["baselines"].get("buy_hold"), metrics["baselines"].get("random")
     if bh:
@@ -556,6 +583,24 @@ def run_backtest(
         persisted=persist,
         status=status,
     )
+
+
+def _conditional_fill(spec: SignalSpec, bar: Bar) -> tuple[Decimal | None, bool]:
+    """(fill price, conditional) for `spec` on `bar`'s session under conditional semantics.
+    Price is None when the order would not have triggered (expired). Plain signals fill at
+    the open with conditional=False; stop-entries / resting stops report conditional=True."""
+    open_px = Decimal(bar.open)
+    if spec.action == "buy" and spec.target_price is not None:
+        level = Decimal(spec.target_price)
+        if Decimal(bar.high) < level:
+            return None, True
+        return max(open_px, level), True
+    if spec.action in ("sell", "close") and spec.stop_price is not None:
+        level = Decimal(spec.stop_price)
+        if Decimal(bar.low) > level:
+            return None, True
+        return min(open_px, level), True
+    return open_px, False
 
 
 def _session_open_ts(market: str, day: date, day_bars: dict[str, Bar | None]) -> datetime:

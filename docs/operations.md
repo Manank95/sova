@@ -419,3 +419,83 @@ P(stays inside the band). Nothing reads these forecasts yet.
 Manual: `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [PROVIDER=timesfm|persistence|both]
 [REFRESH=1] [DRY=1]` (`sova forecast run …`); `REFRESH=1` pulls the last 60 days of 1d bars
 through the market-data chain first so the forecast anchors on today's close.
+
+## Two ways to run (gateway in a terminal, or the compose worker) - never both
+
+Both run the SAME scheduler code (`sova.worker.main.register_jobs`), write the same
+heartbeat (`data/worker-heartbeat.json`) and are seen by the same `make worker-status` /
+`sova doctor`. Pick one per machine:
+
+| | `sova gateway` (interactive) | compose `worker` (headless / server) |
+|---|---|---|
+| Start | `sova gateway` in a tmux pane (`make gateway`) | `make worker-up` (+ `make api` / `sova gateway --no-worker` if you want the UI) |
+| What runs | scheduler + API + built dashboard in ONE process on `http://127.0.0.1:8000` | the scheduler only; the API/dashboard are optional viewers |
+| Stop | Ctrl-C (or SIGTERM): API and scheduler stop together, a last heartbeat records `scheduler_running: false` | `make worker-down` (sticks across reboots until `make worker-up`) |
+| Survives a reboot / crash | no - it lives as long as the terminal (tmux keeps it across SSH drops, not reboots) | yes - `restart: unless-stopped` + the cron watchdog restarts an `unhealthy` container |
+| Best for | a laptop, development, watching it work, the first weeks | the dev host that must keep running unattended (lessons/0014) |
+
+`sova gateway` refuses to start its in-process worker while another worker owns the
+schedule - the compose `worker` container is running, a `python -m sova.worker.main` process
+is alive, another gateway's `data/gateway.json` points at a live pid, or a FRESH heartbeat from
+another process says its scheduler is running - and prints the matching hint (`make
+worker-down`, `pkill -f sova.worker.main`, ...). `sova gateway --no-worker` keeps the compose
+worker and only serves the API + dashboard; `--force` overrides the check (two schedulers
+double every LLM job and contend for the same rows, lessons/0013). The cron watchdog knows
+about the gateway too: while `data/gateway.json` names a live pid with `"worker": true` it
+starts no host worker.
+
+```
+sova gateway [--port 8000] [--no-dashboard] [--no-worker] [--dev] [--force] [--db-wait S]
+```
+
+Options: `--port` (default `SOVA_API_PORT`, 8000), `--no-dashboard` (API only),
+`--no-worker` (no scheduler in this process), `--dev` (do not serve `dashboard/dist`; prints
+the `VITE_API_PROXY=http://127.0.0.1:<port> pnpm dev` line for the Vite dev server on :5173),
+`--force`, `--db-wait` (seconds to wait for Postgres at start; default `SOVA_WORKER_DB_WAIT_S`).
+On start it prints one screen: URL, mode (paper), the model each agent would call (`sova
+agents list` logic), the daily budget and today's spend, the dashboard build date (or `make
+dash-build` when missing), the number of jobs registered and the next five fires, and how to
+stop. While it runs: `make worker-status` shows the heartbeat with the gateway's pid;
+`data/gateway.json` records pid, port and whether it owns the schedule (removed on exit).
+
+Changing `.env` (cadence, budget, model) while the gateway runs: stop it (Ctrl-C) and start it
+again - like `make worker-restart` for the compose worker.
+
+### `sova setup` (first run; safe to repeat)
+
+`sova setup [--non-interactive] [--skip-llm] [--skip-dashboard]` checks docker + compose, uv,
+node + pnpm; creates `.env` from `.env.example` when missing (never overwrites; lists the blank
+keys grouped by what they unlock, names only) and, interactively, waits for you to fill it;
+runs `docker compose up -d db` and waits for Postgres; `alembic upgrade head`; `sova seed`;
+`sova check-llm` (reported, never fatal - fill AWS and re-run `sova doctor --llm`); builds the
+dashboard when pnpm is present; prints the next steps. Exit 1 only when a required tool, the
+database, the schema or the seed fails. `make setup` is the same.
+
+### `sova doctor` (verify the install, exit 1 on any FAIL)
+
+`sova doctor [--llm]` prints one OK / WARN / FAIL / SKIP row per check with a fix hint: python
+and uv; docker, compose and buildx (the `DOCKER_BUILDKIT=0` caveat on this host); the db /
+worker / ml / api containers with their port bindings (anything published beyond `127.0.0.1`
+is a FAIL - loopback-only exposure rule); the database and `alembic` head vs current;
+`.env` present, AWS credentials + Bedrock model/region set, optional keys summarised; the
+Bedrock call (only with `--llm`: one tiny chat + embed, the `check-llm` probe; otherwise
+SKIP so the doctor is free and offline); a live gateway and the heartbeat (fresh + `health:
+ok` = OK, fresh but unhealthy = FAIL, stale/missing = WARN "nothing runs the schedule");
+`data/` writable and owned by you; disk free; the last run per job (WARN lists jobs whose last
+run failed); today's spend against the budget (WARN at 80 %, FAIL once the hard stop is
+skipping jobs); strategies by status; the dashboard build; the `sova` launcher on PATH.
+No network except the database (and the optional LLM call). `make doctor [LLM=1]`.
+
+### The `sova` command from any directory
+
+`make install-cli` symlinks `scripts/sova` (POSIX sh) into `~/.local/bin/sova`; it resolves
+the repo from its own location and execs `uv run --project <repo>/backend sova "$@"`, so
+`cd /tmp && sova doctor` works. If `~/.local/bin` is not on your PATH the target says so.
+
+Bind address: the gateway (like `sova api`) binds `SOVA_API_HOST` (default `127.0.0.1`). A
+non-loopback host (`0.0.0.0`, a LAN address) with `SOVA_API_AUTH=none` is **refused** (exit 2),
+not warned about - it would expose the API and the dashboard to anyone who can reach the
+machine (loopback-only exposure rule). Reach a remote gateway with `ssh -L
+8000:127.0.0.1:8000 <host>`, or put the token gate in front (`SOVA_API_AUTH=token` +
+`SOVA_API_TOKEN`; the bundle and `/health` stay public even then). `sova doctor` reports the
+configured bind as `api bind` (FAIL when non-loopback and ungated). `make api` still only warns.

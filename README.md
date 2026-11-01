@@ -18,11 +18,25 @@ compose.yaml Postgres 16 + pgvector, API, worker, optional Ollama, optional Time
 docker/      ml.Dockerfile + ml/app.py — TimesFM 2.5 forecast sidecar (CPU, loopback-only, $0)
 ```
 
-## First-time setup
+## Quick start (one terminal runs everything)
 
 Requirements: Docker (compose v2), Python 3.12 via `uv`, Node 22 (pnpm via corepack),
 an AWS profile on your **personal** account with Bedrock model access
-(Claude Haiku 4.5 + Titan Embed v2) in `SOVA_AWS_REGION`.
+(the chat model in `SOVA_BEDROCK_MODEL_ID` + Titan Embed v2) in `SOVA_AWS_REGION`.
+
+```bash
+make install-cli         # ~/.local/bin/sova -> scripts/sova; `sova <cmd>` from any directory
+sova setup               # tools, .env from .env.example, db up, schema, seed, check-llm, dashboard build
+sova doctor              # OK / WARN / FAIL table with fix hints (add --llm for a real Bedrock call)
+sova gateway             # scheduler + API + dashboard in THIS terminal -> http://127.0.0.1:8000
+```
+
+`sova gateway` is the whole app in one foreground process (run it in a tmux pane): every job
+runs on schedule while it runs, Ctrl-C stops everything, and the only URL you need is
+`http://127.0.0.1:8000` (dashboard; `/health`, `/api/v0/...`, `/docs` on the same port).
+Everything else is monitored and configured from the UI and `.env`. `sova setup` is
+idempotent and never overwrites `.env`; fill in the blank keys it lists (names only, grouped by
+what they unlock), then `sova doctor --llm`. The manual equivalent of `sova setup`:
 
 ```bash
 cp .env.example .env     # fill in keys; blank keys just disable that source
@@ -31,20 +45,29 @@ make migrate             # apply schema (alembic)
 make seed                # sources, instruments, entities, versioned skills
 make check-sources       # probe every configured data/news source
 make check-llm           # one tiny Bedrock chat + embedding call
+make dash-build          # dashboard/dist, what `sova gateway` serves
 ```
 
 `.env` lives at the repo root and is gitignored. `AWS_PROFILE` / `AWS_*` set there
 are exported for boto3 at startup (lessons/0010). If `make check-llm` fails with an
 expired token: `aws sso login --profile <your-profile>`.
 
+**Headless / server instead?** Run the compose `worker` service (`make worker-up`: survives
+reboots and crashes) and, if you want the UI, `sova gateway --no-worker`. Never run the
+gateway's in-process worker and the compose worker together - the gateway refuses to start
+while the compose worker owns the schedule (docs/operations.md "Two ways to run"). Hosted
+shape (API on a host, dashboard on S3 behind a login): docs/design/deployment-shapes.md.
+
 ## Running it
 
 Owner runbook (schedule, pausing, manual day, downtime effects, space): `docs/operations.md`.
 
-Two long-lived processes plus an optional UI. Everything else is ad-hoc.
+`sova gateway` runs all of the below in one process; the rows are the pieces (and the
+headless way to run each). Everything else is ad-hoc.
 
 | Command | What it does |
 |---|---|
+| `sova gateway` (`make gateway`) | Scheduler worker (in process) + API + built dashboard on `http://127.0.0.1:8000`; banner with model, budget, next fires; Ctrl-C stops all; `--no-worker` (API + UI next to the compose worker), `--dev` (Vite dev server on :5173 proxies here), `--port N`. Refuses while another worker owns the schedule |
 | `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`, `/cost`, `/decision/compare`) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |
@@ -89,6 +112,7 @@ A bare `nohup make worker &` dies with the host and nothing restarts it.
 | `sova cost today\|month [--by agent\|model\|day]` (`make cost [PERIOD=month] [BY=model]`) | LLM spend summed from `agent_runs` at list prices (tokens, cache reads/writes, USD) and today's position against the daily budget; also `GET /api/v0/cost?days=30` | free; instant |
 | `sova decision probe "<text>" \| --event <uuid>` / `sova decision shadow [--limit N]` / `sova decision compare [--days N] [--band 0.6]` (`make decision-probe TEXT=…`, `make decision-shadow`, `make decision-compare`) | Jev (TypeSafe) decision-model trial behind the `DecisionProvider` port: `probe` runs one state through Jev AND the LLM adapter; `shadow` answers the four triage pre-filter questions for triaged events and stores them next to triage's verdict (never changes it); `compare` prints importance correlation, ≥0.6-band precision/recall, type and injection-flag agreement, latency and cost per event, and Brier by importance band (docs/research/jev-typesafe-2026-10.md) | Jev ≈ $0.00005 and ~0.1 s per event (list price $0.042/M input tokens); probe's LLM side ≈ $0.002 |
 | `sova forecast run [--symbols A,B] [--horizon 5] [--provider timesfm\|persistence\|both] [--refresh] [--dry-run]` / `sova forecast show <symbol>` / `sova forecast health` (`make forecast-run`, `make forecast-show SYMBOL=…`, `make ml-health`) | Model-only forecasts behind the `ForecastProvider` port: TimesFM 2.5 in the `ml` sidecar and the persistence null each register one 5-session prediction per `forecast_core` name (direction from the median move vs a 0.5 % band, confidence = the model's probability of that outcome from its decile paths, 10–90 % band in attrs); `show` lists calls and outcomes; `health` probes the sidecar | $0; ≈ 0.2 s per series on CPU (9 names ≈ 1.5 s), bars refresh ≈ 5 s |
+| `sova forecast compare [--days N] [--symbols A,B] [--json]` (`make forecast-compare [DAYS=…] [SYMBOLS=…]`); also `GET /api/v0/forecast/compare?days=` and `GET /api/v0/forecast/gate` | The TimesFM-vs-null gate, like for like (ledger B36): per agent and per symbol over scored rows a **3-way Brier** from P(up/neutral/down) read off each model's stored decile paths, **CRPS** of the quantile path at the horizon (in % of the last close), 10–90 % band coverage and directional hit rate; the paired TimesFM − persistence difference with a bootstrap 90 % CI; the verdict `NOT_READY` (< 40 scored per agent) / `PASS` (both metrics better, CI excludes 0) / `FAIL`. With no scored rows yet it says so and lists the open predictions' standing labelled *unscored*. Computed on read, nothing stored; `sova forecast show <symbol>` prints each row's context, deciles at h, derived probabilities and the registered call (docs/research/forecast-timesfm-2026-10.md) | $0; instant |
 
 Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10) —
 list prices, verify against your bill. Daily ceiling at the default cadence and the budget

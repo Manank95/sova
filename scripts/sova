@@ -1,0 +1,32 @@
+#!/bin/sh
+# Sova launcher: `sova <command>` from any directory.
+#
+# `make install-cli` symlinks this file into ~/.local/bin/sova. It resolves the repository
+# from its own real location (following the symlink), then execs the CLI inside the backend
+# uv project - the same thing `cd backend && uv run sova ...` does, minus the cd. Settings
+# still read <repo>/.env (sova.config.REPO_ROOT is derived from the package path, not cwd).
+#
+# POSIX sh on purpose: no bash-isms, no `readlink -f` (absent on macOS).
+set -eu
+
+self="$0"
+# Follow symlinks by hand until we reach the real file.
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in
+    /*) self="$target" ;;
+    *) self="$(dirname "$self")/$target" ;;
+  esac
+done
+repo="$(cd "$(dirname "$self")/.." && pwd -P)"
+
+if ! command -v uv >/dev/null 2>&1; then
+  echo "sova: 'uv' is not on PATH (install: https://docs.astral.sh/uv/ ; then re-run)" >&2
+  exit 127
+fi
+if [ ! -f "$repo/backend/pyproject.toml" ]; then
+  echo "sova: cannot find the backend project at $repo/backend (is the symlink pointing into a Sova checkout?)" >&2
+  exit 1
+fi
+
+exec uv run --project "$repo/backend" sova "$@"

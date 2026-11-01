@@ -28,16 +28,24 @@ Skips (never a failure): no instrument row, < 300 daily bars, last close older t
 against a window the model never saw), or an identical open prediction (same agent,
 instrument and horizon_end) - the job is idempotent per session.
 
-Judging TimesFM against the null (ledger B36): the scorer's binary Brier on `confidence`
-is structurally biased TOWARD the always-neutral persistence agent. The null's confidence
-is P(stays inside the +-0.5 % band), typically 0.1-0.2, so its Brier when the band breaks
-is ~p^2 and when it holds ~(1-p)^2 - averaging near p(1-p) ~ 0.1-0.2 - while a calibrated
-directional call at 0.56 scores ~0.25 on the same metric. A lower Brier for persistence
-therefore does not mean it forecasts better. Compare the two on a THREE-WAY Brier built from
-each model's P(up) / P(neutral) / P(down) (all three are readable from the stored decile
-paths in `attrs`, F(last*1.005) and F(last*0.995)), or on CRPS from the stored quantile
-paths, before deciding the gate. `confidence` stays as defined above so the existing
-scorer / calibration table keep working; the 3-way comparison is a reporting change.
+Judging TimesFM against the null (ledger B36, resolved 2026-11-01): the scorer's binary
+Brier on `confidence` is structurally biased TOWARD the always-neutral persistence agent.
+The null's confidence is P(stays inside the +-0.5 % band), typically 0.1-0.2, so its Brier
+when the band breaks is ~p^2 and when it holds ~(1-p)^2 - averaging near p(1-p) ~ 0.1-0.2 -
+while a calibrated directional call at 0.56 scores ~0.25 on the same metric. A lower Brier
+for persistence therefore does not mean it forecasts better. The gate is therefore defined
+in `intelligence/forecast_eval.py` on like-for-like metrics computed on read from `attrs`:
+a THREE-WAY Brier from each model's P(up) / P(neutral) / P(down) (`three_way_probs`, the
+same CDF reading as `confidence` but unclamped and for all three classes) and the CRPS of
+the stored quantile path at h (`sova forecast compare`, `GET /api/v0/forecast/compare`).
+`confidence` stays as defined above so the existing scorer / calibration table keep
+working. Nothing reads the forecasts until `forecast_eval.gate_status` says PASS.
+
+Self-describing rows: every prediction's `attrs` carries what the evaluator needs - model
+id, `context_bars` (closes actually fed; `context_requested` is the cap), `quantiles_at_h`
+as {level: price}, `quantile_paths`, `last_close`, `horizon_sessions`, `neutral_band_pct`
+and (since 2026-11-01) `p_up` / `p_neutral` / `p_down`, `band_lo` / `band_hi` prices and
+`attrs_schema`. `forecast_eval` tolerates the older rows (it recomputes the probabilities).
 """
 
 from __future__ import annotations
@@ -83,6 +91,7 @@ CONTEXT_BARS = 1024  # TimesFM 2.5 context compiled in the sidecar; the null use
 MAX_STALE = timedelta(days=4)  # Friday close is still fresh on a Monday-evening run
 MIN_CONFIDENCE, MAX_CONFIDENCE = 0.05, 0.95
 BAND_PCT = NEUTRAL_BAND_PCT
+ATTRS_SCHEMA = "forecast/2"  # attrs layout version; forecast_eval tolerates rows without it
 
 
 def agent_key_for(provider_name: str) -> str:
@@ -129,6 +138,24 @@ def quantile_cdf(points: Mapping[float, float], x: float) -> float:
     return levels[j] + (x - values[j]) / (values[j + 1] - values[j]) * (levels[j + 1] - levels[j])
 
 
+def three_way_probs(
+    q_at_h: Mapping[float | str, float], last: float, band_pct: float = BAND_PCT
+) -> dict[str, float]:
+    """P(up), P(neutral), P(down) of the close at the horizon step relative to `last` and
+    the +-`band_pct` band, read off the quantile CDF (`quantile_cdf`): down = F(last*(1-b)),
+    up = 1 - F(last*(1+b)), neutral = the rest. Unclamped (unlike `confidence`), sums to 1.
+    Accepts string levels ("0.1") as stored in prediction attrs."""
+    if last <= 0:
+        raise ValueError("last close must be positive")
+    levels = {round(float(q), 4): float(v) for q, v in q_at_h.items()}
+    if not levels:
+        raise ValueError("three_way_probs needs at least one quantile point")
+    hi, lo = last * (1 + band_pct / 100.0), last * (1 - band_pct / 100.0)
+    f_hi = quantile_cdf(levels, hi)
+    f_lo = min(quantile_cdf(levels, lo), f_hi)
+    return {"up": 1.0 - f_hi, "neutral": f_hi - f_lo, "down": f_lo}
+
+
 @dataclass
 class Call:
     """One series' prediction-shaped reading of a forecast at the horizon step."""
@@ -143,6 +170,8 @@ class Call:
     magnitude_max_pct: float | None
     quantiles_at_h: dict[float, float]
     cdf_at_last: float
+    probs: dict[str, float] = field(default_factory=dict)  # up / neutral / down, unclamped
+    band_pct: float = BAND_PCT
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -156,6 +185,10 @@ class Call:
             "magnitude_max_pct": self.magnitude_max_pct,
             "quantiles_at_h": {f"{q:g}": round(v, 6) for q, v in self.quantiles_at_h.items()},
             "cdf_at_last": round(self.cdf_at_last, 4),
+            "p_up": round(self.probs.get("up", 0.0), 4),
+            "p_neutral": round(self.probs.get("neutral", 0.0), 4),
+            "p_down": round(self.probs.get("down", 0.0), 4),
+            "band_pct": self.band_pct,
         }
 
 
@@ -196,6 +229,8 @@ def call_from_quantiles(
         magnitude_max_pct=band[1],
         quantiles_at_h=dict(sorted(levels.items())),
         cdf_at_last=quantile_cdf(levels, last),
+        probs=three_way_probs(levels, last, band_pct),
+        band_pct=band_pct,
     )
 
 
@@ -514,6 +549,16 @@ def run_forecast(
                 },
                 "cdf_at_last": round(call.cdf_at_last, 4),
                 "neutral_band_pct": BAND_PCT,
+                # --- self-describing extras (forecast_eval reads these; older rows lack them)
+                "attrs_schema": ATTRS_SCHEMA,
+                "quantile_levels": [f"{q:g}" for q in sorted(call.quantiles_at_h)],
+                "context_requested": CONTEXT_BARS,
+                "horizon_step": horizon,
+                "band_lo": round(call.last_close * (1 - BAND_PCT / 100.0), 6),
+                "band_hi": round(call.last_close * (1 + BAND_PCT / 100.0), 6),
+                "p_up": round(call.probs["up"], 4),
+                "p_neutral": round(call.probs["neutral"], 4),
+                "p_down": round(call.probs["down"], 4),
                 "agent_run_id": str(run.id),
                 "run_event_id": str(event.id) if event is not None else None,
             },
@@ -532,7 +577,12 @@ def run_forecast(
 
 # -------------------------------------------------------------------------- read
 def show_forecasts(session: Session, symbol: str, limit: int = 20) -> list[dict[str, Any]]:
-    """Recent forecast predictions for `symbol` (both agents), newest first, with outcome."""
+    """Recent forecast predictions for `symbol` (both agents), newest first, with outcome and
+    the evaluator's reading of the stored row (`forecast_eval.evaluate_prediction`): context
+    length, last close, median / q10 / q90 at h, derived P(up / neutral / down), the registered
+    call and - once scored - the like-for-like metrics. Tolerates older attrs layouts."""
+    from sova.intelligence.forecast_eval import evaluate_prediction  # avoids an import cycle
+
     rows = session.execute(
         select(Prediction, Agent.key)
         .join(Agent, Agent.id == Prediction.agent_id)
@@ -545,24 +595,50 @@ def show_forecasts(session: Session, symbol: str, limit: int = 20) -> list[dict[
     for pred, agent_key in rows:
         attrs = pred.attrs or {}
         outcome = pred.outcome or {}
+        ev = evaluate_prediction(pred, agent_key, symbol)
         out.append(
             {
                 "id": str(pred.id),
                 "agent": agent_key,
                 "model": attrs.get("model"),
                 "registered_at": pred.registered_at.isoformat(timespec="minutes"),
+                "horizon_start": pred.horizon_start.isoformat(timespec="minutes")
+                if pred.horizon_start
+                else None,
                 "horizon_end": pred.horizon_end.isoformat(timespec="minutes"),
+                "horizon_sessions": ev.horizon_sessions,
+                "context_bars": ev.context_bars,
+                "context_requested": attrs.get("context_requested"),
+                "band_pct": ev.band_pct,
                 "direction": pred.direction,
                 "confidence": float(pred.confidence),
-                "last_close": attrs.get("last_close"),
-                "median": attrs.get("median"),
-                "median_move_pct": attrs.get("median_move_pct"),
-                "q10": (attrs.get("quantiles_at_h") or {}).get("0.1"),
-                "q90": (attrs.get("quantiles_at_h") or {}).get("0.9"),
+                "claim": pred.claim,
+                "magnitude_pct": [
+                    float(pred.magnitude_min_pct) if pred.magnitude_min_pct is not None else None,
+                    float(pred.magnitude_max_pct) if pred.magnitude_max_pct is not None else None,
+                ],
+                "last_close": ev.last_close
+                if ev.last_close is not None
+                else attrs.get("last_close"),
+                "median": ev.median if ev.median is not None else attrs.get("median"),
+                "median_move_pct": ev.median_move_pct
+                if ev.median_move_pct is not None
+                else attrs.get("median_move_pct"),
+                "q10": ev.q10,
+                "q90": ev.q90,
+                "p_up": ev.p_up,
+                "p_neutral": ev.p_neutral,
+                "p_down": ev.p_down,
                 "status": pred.status,
                 "hit": outcome.get("hit"),
                 "return_pct": outcome.get("return_pct"),
+                "realized_close": ev.realized_close,
+                "realized_class": ev.realized_class,
                 "brier": float(pred.brier) if pred.brier is not None else None,
+                "brier3": ev.brier3,
+                "crps_pct": ev.crps_pct,
+                "covered_10_90": ev.covered_10_90,
+                "eval_error": ev.error,
             }
         )
     return out

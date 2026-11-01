@@ -14,6 +14,8 @@ def get_llm_provider(settings: Settings) -> LLMProvider:
                 embed_model=settings.bedrock_embed_model_id,
                 embedding_dim=settings.embedding_dim,
                 prompt_cache=settings.bedrock_prompt_cache,
+                fallback_model=settings.bedrock_fallback_model_id or None,
+                fallback_cooldown_s=settings.bedrock_fallback_cooldown_s,
             )
         case "ollama":
             return OllamaLLM(

@@ -159,3 +159,110 @@ instruments:
   - {symbol: ES=F,  exchange: CME, asset_class: future, currency: USD, name: E-mini S&P 500 Futures}
   - {symbol: NQ=F,  exchange: CME, asset_class: future, currency: USD, name: E-mini Nasdaq-100 Futures}
   - {symbol: RTY=F, exchange: CME, asset_class: future, currency: USD, name: E-mini Russell 2000 Futures}
+  - {symbol: MU,   exchange: NASDAQ, asset_class: equity, currency: USD, name: Micron Technology}
+  - {symbol: QCOM, exchange: NASDAQ, asset_class: equity, currency: USD, name: Qualcomm}
+  - {symbol: TXN,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Texas Instruments}
+  - {symbol: INTC, exchange: NASDAQ, asset_class: equity, currency: USD, name: Intel}
+  - {symbol: AMAT, exchange: NASDAQ, asset_class: equity, currency: USD, name: Applied Materials}
+  - {symbol: LRCX, exchange: NASDAQ, asset_class: equity, currency: USD, name: Lam Research}
+  - {symbol: KLAC, exchange: NASDAQ, asset_class: equity, currency: USD, name: KLA}
+  - {symbol: MRVL, exchange: NASDAQ, asset_class: equity, currency: USD, name: Marvell Technology}
+  - {symbol: ARM,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Arm Holdings ADR}
+  - {symbol: TSM,  exchange: NYSE,   asset_class: equity, currency: USD, name: Taiwan Semiconductor ADR}
+  - {symbol: ASML, exchange: NASDAQ, asset_class: equity, currency: USD, name: ASML Holding ADR}
+  - {symbol: ANET, exchange: NYSE,   asset_class: equity, currency: USD, name: Arista Networks}
+  - {symbol: SMCI, exchange: NASDAQ, asset_class: equity, currency: USD, name: Super Micro Computer}
+  - {symbol: PLTR, exchange: NASDAQ, asset_class: equity, currency: USD, name: Palantir Technologies}
+  - {symbol: APP,  exchange: NASDAQ, asset_class: equity, currency: USD, name: AppLovin}
+  - {symbol: CRWD, exchange: NASDAQ, asset_class: equity, currency: USD, name: CrowdStrike}
+  - {symbol: PANW, exchange: NASDAQ, asset_class: equity, currency: USD, name: Palo Alto Networks}
+  - {symbol: NOW,  exchange: NYSE,   asset_class: equity, currency: USD, name: ServiceNow}
+  - {symbol: SNOW, exchange: NYSE,   asset_class: equity, currency: USD, name: Snowflake}
+  - {symbol: DDOG, exchange: NASDAQ, asset_class: equity, currency: USD, name: Datadog}
+  - {symbol: NET,  exchange: NYSE,   asset_class: equity, currency: USD, name: Cloudflare}
+  - {symbol: ZS,   exchange: NASDAQ, asset_class: equity, currency: USD, name: Zscaler}
+  - {symbol: SHOP, exchange: NASDAQ, asset_class: equity, currency: USD, name: Shopify}
+  - {symbol: UBER, exchange: NYSE,   asset_class: equity, currency: USD, name: Uber Technologies}
+  - {symbol: ABNB, exchange: NASDAQ, asset_class: equity, currency: USD, name: Airbnb}
+  - {symbol: DASH, exchange: NASDAQ, asset_class: equity, currency: USD, name: DoorDash}
+  - {symbol: SPOT, exchange: NYSE,   asset_class: equity, currency: USD, name: Spotify Technology}
+  - {symbol: RBLX, exchange: NYSE,   asset_class: equity, currency: USD, name: Roblox}
+  - {symbol: TTD,  exchange: NASDAQ, asset_class: equity, currency: USD, name: The Trade Desk}
+  - {symbol: INTU, exchange: NASDAQ, asset_class: equity, currency: USD, name: Intuit}
+  - {symbol: WDAY, exchange: NASDAQ, asset_class: equity, currency: USD, name: Workday}
+  - {symbol: TEAM, exchange: NASDAQ, asset_class: equity, currency: USD, name: Atlassian}
+  - {symbol: MDB,  exchange: NASDAQ, asset_class: equity, currency: USD, name: MongoDB}
+  - {symbol: PINS, exchange: NYSE,   asset_class: equity, currency: USD, name: Pinterest}
+  - {symbol: SNAP, exchange: NYSE,   asset_class: equity, currency: USD, name: Snap}
+  - {symbol: RDDT, exchange: NYSE,   asset_class: equity, currency: USD, name: Reddit}
+  - {symbol: DUOL, exchange: NASDAQ, asset_class: equity, currency: USD, name: Duolingo}
+  - {symbol: HUBS, exchange: NYSE,   asset_class: equity, currency: USD, name: HubSpot}
+  - {symbol: SNPS, exchange: NASDAQ, asset_class: equity, currency: USD, name: Synopsys}
+  - {symbol: PDD,  exchange: NASDAQ, asset_class: equity, currency: USD, name: PDD Holdings ADR}
+  - {symbol: BABA, exchange: NYSE,   asset_class: equity, currency: USD, name: Alibaba Group ADR}
+  - {symbol: SE,   exchange: NYSE,   asset_class: equity, currency: USD, name: Sea Limited ADR}
+  - {symbol: MELI, exchange: NASDAQ, asset_class: equity, currency: USD, name: MercadoLibre}
+  - {symbol: NU,   exchange: NYSE,   asset_class: equity, currency: USD, name: Nu Holdings}
+  - {symbol: HOOD, exchange: NASDAQ, asset_class: equity, currency: USD, name: Robinhood Markets}
+  - {symbol: COIN, exchange: NASDAQ, asset_class: equity, currency: USD, name: Coinbase Global}
+  - {symbol: MSTR, exchange: NASDAQ, asset_class: equity, currency: USD, name: Strategy (MicroStrategy)}
+  - {symbol: SOFI, exchange: NASDAQ, asset_class: equity, currency: USD, name: SoFi Technologies}
+  - {symbol: PYPL, exchange: NASDAQ, asset_class: equity, currency: USD, name: PayPal Holdings}
+  - {symbol: AXP,  exchange: NYSE,   asset_class: equity, currency: USD, name: American Express}
+  - {symbol: GS,   exchange: NYSE,   asset_class: equity, currency: USD, name: Goldman Sachs}
+  - {symbol: MS,   exchange: NYSE,   asset_class: equity, currency: USD, name: Morgan Stanley}
+  - {symbol: WFC,  exchange: NYSE,   asset_class: equity, currency: USD, name: Wells Fargo}
+  - {symbol: BLK,  exchange: NYSE,   asset_class: equity, currency: USD, name: BlackRock}
+  - {symbol: KKR,  exchange: NYSE,   asset_class: equity, currency: USD, name: KKR & Co}
+  - {symbol: BX,   exchange: NYSE,   asset_class: equity, currency: USD, name: Blackstone}
+  - {symbol: CEG,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Constellation Energy}
+  - {symbol: VST,  exchange: NYSE,   asset_class: equity, currency: USD, name: Vistra}
+  - {symbol: NRG,  exchange: NYSE,   asset_class: equity, currency: USD, name: NRG Energy}
+  - {symbol: GEV,  exchange: NYSE,   asset_class: equity, currency: USD, name: GE Vernova}
+  - {symbol: OKLO, exchange: NYSE,   asset_class: equity, currency: USD, name: Oklo}
+  - {symbol: FSLR, exchange: NASDAQ, asset_class: equity, currency: USD, name: First Solar}
+  - {symbol: ENPH, exchange: NASDAQ, asset_class: equity, currency: USD, name: Enphase Energy}
+  - {symbol: OXY,  exchange: NYSE,   asset_class: equity, currency: USD, name: Occidental Petroleum}
+  - {symbol: COP,  exchange: NYSE,   asset_class: equity, currency: USD, name: ConocoPhillips}
+  - {symbol: SLB,  exchange: NYSE,   asset_class: equity, currency: USD, name: SLB (Schlumberger)}
+  - {symbol: GE,   exchange: NYSE,   asset_class: equity, currency: USD, name: GE Aerospace}
+  - {symbol: CAT,  exchange: NYSE,   asset_class: equity, currency: USD, name: Caterpillar}
+  - {symbol: DE,   exchange: NYSE,   asset_class: equity, currency: USD, name: Deere & Co}
+  - {symbol: BA,   exchange: NYSE,   asset_class: equity, currency: USD, name: Boeing}
+  - {symbol: RTX,  exchange: NYSE,   asset_class: equity, currency: USD, name: RTX Corp}
+  - {symbol: HON,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Honeywell}
+  - {symbol: UNP,  exchange: NYSE,   asset_class: equity, currency: USD, name: Union Pacific}
+  - {symbol: ETN,  exchange: NYSE,   asset_class: equity, currency: USD, name: Eaton}
+  - {symbol: PWR,  exchange: NYSE,   asset_class: equity, currency: USD, name: Quanta Services}
+  - {symbol: VRT,  exchange: NYSE,   asset_class: equity, currency: USD, name: Vertiv Holdings}
+  - {symbol: URI,  exchange: NYSE,   asset_class: equity, currency: USD, name: United Rentals}
+  - {symbol: AXON, exchange: NASDAQ, asset_class: equity, currency: USD, name: Axon Enterprise}
+  - {symbol: NKE,  exchange: NYSE,   asset_class: equity, currency: USD, name: Nike}
+  - {symbol: SBUX, exchange: NASDAQ, asset_class: equity, currency: USD, name: Starbucks}
+  - {symbol: LULU, exchange: NASDAQ, asset_class: equity, currency: USD, name: Lululemon Athletica}
+  - {symbol: CMG,  exchange: NYSE,   asset_class: equity, currency: USD, name: Chipotle Mexican Grill}
+  - {symbol: BKNG, exchange: NASDAQ, asset_class: equity, currency: USD, name: Booking Holdings}
+  - {symbol: TJX,  exchange: NYSE,   asset_class: equity, currency: USD, name: TJX Companies}
+  - {symbol: LOW,  exchange: NYSE,   asset_class: equity, currency: USD, name: Lowe's}
+  - {symbol: DIS,  exchange: NYSE,   asset_class: equity, currency: USD, name: Walt Disney}
+  - {symbol: CVNA, exchange: NYSE,   asset_class: equity, currency: USD, name: Carvana}
+  - {symbol: CELH, exchange: NASDAQ, asset_class: equity, currency: USD, name: Celsius Holdings}
+  - {symbol: DKNG, exchange: NASDAQ, asset_class: equity, currency: USD, name: DraftKings}
+  - {symbol: RCL,  exchange: NYSE,   asset_class: equity, currency: USD, name: Royal Caribbean}
+  - {symbol: ISRG, exchange: NASDAQ, asset_class: equity, currency: USD, name: Intuitive Surgical}
+  - {symbol: VRTX, exchange: NASDAQ, asset_class: equity, currency: USD, name: Vertex Pharmaceuticals}
+  - {symbol: REGN, exchange: NASDAQ, asset_class: equity, currency: USD, name: Regeneron}
+  - {symbol: AMGN, exchange: NASDAQ, asset_class: equity, currency: USD, name: Amgen}
+  - {symbol: GILD, exchange: NASDAQ, asset_class: equity, currency: USD, name: Gilead Sciences}
+  - {symbol: HIMS, exchange: NYSE,   asset_class: equity, currency: USD, name: Hims & Hers Health}
+  - {symbol: NVO,  exchange: NYSE,   asset_class: equity, currency: USD, name: Novo Nordisk ADR}
+  - {symbol: MRNA, exchange: NASDAQ, asset_class: equity, currency: USD, name: Moderna}
+  - {symbol: FCX,  exchange: NYSE,   asset_class: equity, currency: USD, name: Freeport-McMoRan}
+  - {symbol: NEM,  exchange: NYSE,   asset_class: equity, currency: USD, name: Newmont}
+  - {symbol: NUE,  exchange: NYSE,   asset_class: equity, currency: USD, name: Nucor}
+  - {symbol: RKLB, exchange: NASDAQ, asset_class: equity, currency: USD, name: Rocket Lab}
+  - {symbol: ASTS, exchange: NASDAQ, asset_class: equity, currency: USD, name: AST SpaceMobile}
+  - {symbol: RIVN, exchange: NASDAQ, asset_class: equity, currency: USD, name: Rivian Automotive}
+  - {symbol: IONQ, exchange: NYSE,   asset_class: equity, currency: USD, name: IonQ}
+  - {symbol: TEM,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Tempus AI}
+  - {symbol: ALAB, exchange: NASDAQ, asset_class: equity, currency: USD, name: Astera Labs}

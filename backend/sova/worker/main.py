@@ -29,7 +29,9 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
@@ -181,6 +183,8 @@ def register_jobs(scheduler: SchedulerPort) -> None:
     from sova.worker.forecast_jobs import register_forecast_jobs
 
     register_forecast_jobs(scheduler)
+
+
     register_decision_jobs(scheduler)
 
 
@@ -285,33 +289,100 @@ def beat(
         return None
 
 
-def main() -> int:
-    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
-    # One "N jobs registered" line below replaces APScheduler's 46 lines of "Adding job
-    # tentatively" / "Added job <lambda>"; job executions still log at INFO.
+@dataclass
+class WorkerHandle:
+    """A started in-process worker: the scheduler with every job registered, when it started
+    and where its heartbeat goes. Returned by `start_worker`, consumed by `run_heartbeat_loop`
+    and `stop_worker`; `sova gateway` holds one next to its API server."""
+
+    scheduler: LocalScheduler
+    started_at: datetime
+    heartbeat_file: Path
+    problems: list[str] = field(default_factory=list)
+
+    def next_runs(self) -> list[tuple[str, datetime | None]]:
+        return self.scheduler.next_runs()
+
+
+def configure_logging() -> None:
+    """INFO logs in the worker format; APScheduler's per-job "Adding job tentatively" /
+    "Added job" chatter (46 lines at startup) is silenced - the "N jobs registered" line
+    below replaces it; job executions still log at INFO."""
+    # force=True: `sova gateway` arrives here after cli.main() already called basicConfig at
+    # WARNING with the bare default format; without it this call would be a silent no-op.
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, force=True)
     logging.getLogger("apscheduler.scheduler").setLevel(logging.WARNING)
-    settings = get_settings()
+
+
+def start_worker(
+    scheduler: LocalScheduler | None = None,
+    *,
+    settings=None,
+    register: Callable[[SchedulerPort], None] | None = None,
+) -> WorkerHandle:
+    """Ensure the heartbeat agent row, register every job on `scheduler` (a fresh
+    `LocalScheduler` by default) and start it. Does not block and does not wait for the
+    database - callers run `wait_for_db` first (`main` below, `sova gateway`). An
+    unreachable database at this point is logged, not raised: the 5-minute heartbeat job
+    creates the agent row lazily and every job retries on its next fire."""
+    settings = settings or get_settings()
     started_at = datetime.now(UTC)
     path = heartbeat_path(settings)
-    log.info("worker starting; heartbeat file %s; waiting for the database", path)
-    if not wait_for_db(settings.worker_db_wait_s):
-        log.error("exiting so the supervisor (compose restart policy / cron watchdog) retries")
-        return 1
+    handle = WorkerHandle(scheduler or LocalScheduler(), started_at, path)
     try:
         with session_scope() as session:
             _ensure_heartbeat_agent(session)
     except OperationalError as exc:  # the 5-minute job creates it lazily
         log.error("heartbeat agent not ensured; database unreachable: %s", _one_line(exc))
-
-    scheduler = LocalScheduler()
-    register_jobs(scheduler)
-    scheduler.start()
-    jobs = scheduler.next_runs()
+        handle.problems.append("heartbeat agent not ensured (database unreachable at start)")
+    (register or register_jobs)(handle.scheduler)
+    handle.scheduler.start()
+    jobs = handle.next_runs()
     log.info(
         "worker started; %d jobs registered: %s", len(jobs), ", ".join(sorted(k for k, _ in jobs))
     )
     for key, at in jobs[:5]:
         log.info("next: %s at %s", key, at.isoformat(timespec="seconds") if at else "paused")
+    return handle
+
+
+def run_heartbeat_loop(
+    handle: WorkerHandle,
+    stop: threading.Event,
+    interval_s: int | float,
+    *,
+    beat_fn: Callable[..., object] | None = None,
+) -> None:
+    """Write a heartbeat now and then every `interval_s` seconds (never below 5) until
+    `stop` is set. Blocks the calling thread: the worker's main thread, or a daemon thread
+    next to the API server in `sova gateway`."""
+    do_beat = beat_fn or beat
+    interval = max(5, int(interval_s))
+    while True:
+        do_beat(handle.heartbeat_file, handle.started_at, handle.scheduler)
+        if stop.wait(interval):
+            return
+
+
+def stop_worker(handle: WorkerHandle, *, final_beat: bool = True) -> None:
+    """Shut the scheduler down (running jobs finish, nothing new fires) and, by default,
+    write one last heartbeat that says `scheduler_running: false` - so `sova worker status`
+    reports the stop as a problem instead of a stale beat, and `sova gateway`'s
+    schedule-owner guard does not mistake a worker that just exited cleanly for a live one."""
+    handle.scheduler.shutdown()
+    if final_beat:
+        beat(handle.heartbeat_file, handle.started_at, handle.scheduler)
+
+
+def main() -> int:
+    configure_logging()
+    settings = get_settings()
+    path = heartbeat_path(settings)
+    log.info("worker starting; heartbeat file %s; waiting for the database", path)
+    if not wait_for_db(settings.worker_db_wait_s):
+        log.error("exiting so the supervisor (compose restart policy / cron watchdog) retries")
+        return 1
+    handle = start_worker(settings=settings)
 
     stop = threading.Event()
 
@@ -321,12 +392,8 @@ def main() -> int:
 
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
-    interval = max(5, int(settings.worker_heartbeat_interval_s))
-    while True:
-        beat(path, started_at, scheduler)
-        if stop.wait(interval):
-            break
-    scheduler.shutdown()
+    run_heartbeat_loop(handle, stop, settings.worker_heartbeat_interval_s)
+    stop_worker(handle)
     log.info("worker stopped")
     return 0
 

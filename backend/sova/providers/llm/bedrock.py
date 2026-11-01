@@ -39,6 +39,20 @@ def _error_code(exc: BaseException) -> str:
 
 _sleep = time.sleep  # patched in tests
 
+# Bedrock refuses a model the ACCOUNT is not entitled to with an AccessDeniedException
+# whose message says "<model> is not available for this account" (and points at AWS
+# Sales). IAM denials say "is not authorized to perform" instead and are NOT retried
+# on another model — they are a configuration bug the operator must see.
+ENTITLEMENT_MARKERS = ("not available for this account", "contact aws sales")
+
+
+def is_entitlement_denial(exc: BaseException) -> bool:
+    if _error_code(exc) != "AccessDeniedException":
+        return False
+    msg = str(getattr(exc, "response", {}).get("Error", {}).get("Message") or exc).lower()
+    return any(marker in msg for marker in ENTITLEMENT_MARKERS)
+
+
 # Converse `cachePoint` blocks are accepted only by models with prompt caching
 # (Anthropic Claude, Amazon Nova). Titan/others reject them with a validation error.
 CACHE_MODEL_MARKERS = ("anthropic.", "amazon.nova")
@@ -77,6 +91,9 @@ class BedrockLLM(LLMProvider):
         embedding_dim: int = 1024,
         client: Any = None,
         prompt_cache: bool = True,
+        fallback_model: str | None = None,
+        fallback_cooldown_s: int = 3600,
+        clock=time.monotonic,
     ):
         if client is None:
             import boto3
@@ -96,6 +113,48 @@ class BedrockLLM(LLMProvider):
         self._chat_model = chat_model
         self._embed_model = embed_model
         self._dim = embedding_dim
+        self._fallback_model = fallback_model
+        self._fallback_cooldown_s = fallback_cooldown_s
+        self._clock = clock
+        # model id -> monotonic time of the last entitlement refusal
+        self._unavailable_since: dict[str, float] = {}
+
+    def effective_model(self, model: str | None = None) -> str:
+        """The model a chat() call would use right now (primary, or the fallback while
+        the primary's entitlement refusal is still within the cooldown)."""
+        model = model or self._chat_model
+        since = self._unavailable_since.get(model)
+        if (
+            since is not None
+            and self._fallback_model
+            and self._fallback_model != model
+            and self._clock() - since < self._fallback_cooldown_s
+        ):
+            return self._fallback_model
+        return model
+
+    def _converse(self, model: str, kwargs: dict[str, Any]) -> tuple[str, Any]:
+        """Converse with `model`; on an account-entitlement refusal fall back once."""
+        try:
+            resp = with_retry(lambda: self._client.converse(modelId=model, **kwargs))
+        except Exception as exc:
+            fallback = self._fallback_model
+            if not (fallback and fallback != model and is_entitlement_denial(exc)):
+                raise
+            first_time = model not in self._unavailable_since
+            self._unavailable_since[model] = self._clock()
+            log.log(
+                logging.WARNING if first_time else logging.INFO,
+                "bedrock model %s is not available for this account; using fallback %s "
+                "(re-probing the primary every %ds)",
+                model,
+                fallback,
+                self._fallback_cooldown_s,
+            )
+            return fallback, with_retry(lambda: self._client.converse(modelId=fallback, **kwargs))
+        if self._unavailable_since.pop(model, None) is not None:
+            log.warning("bedrock model %s is available again; fallback no longer used", model)
+        return model, resp
 
     def chat(
         self,
@@ -103,7 +162,8 @@ class BedrockLLM(LLMProvider):
         model: str | None = None,
         temperature: float | None = None,
     ) -> LLMResponse:
-        model = model or self._chat_model
+        requested = model or self._chat_model
+        model = self.effective_model(requested)
         cache_ok = self._prompt_cache and supports_prompt_cache(model)
         system: list[dict[str, Any]] = []
         converse_messages: list[dict[str, Any]] = []
@@ -119,13 +179,16 @@ class BedrockLLM(LLMProvider):
                     converse_messages[-1]["content"].extend(blocks)  # same turn, more blocks
                 else:
                     converse_messages.append({"role": role, "content": blocks})
-        kwargs: dict[str, Any] = {"modelId": model, "messages": converse_messages}
+        kwargs: dict[str, Any] = {"messages": converse_messages}
         if system:
             kwargs["system"] = system
         if temperature is not None:
             kwargs["inferenceConfig"] = {"temperature": temperature}
 
-        resp = with_retry(lambda: self._client.converse(**kwargs))
+        model, resp = self._converse(model, kwargs)
+        raw: dict[str, Any] = {"stopReason": resp.get("stopReason")}
+        if model != requested:
+            raw["fallback_from"] = requested  # cost/audit rows carry the model actually billed
         blocks = resp.get("output", {}).get("message", {}).get("content", [])
         text = "".join(b.get("text", "") for b in blocks if "text" in b)
         usage = resp.get("usage", {})
@@ -136,7 +199,7 @@ class BedrockLLM(LLMProvider):
             tokens_out=usage.get("outputTokens"),
             cache_read_tokens=usage.get("cacheReadInputTokens"),
             cache_write_tokens=usage.get("cacheWriteInputTokens"),
-            raw={"stopReason": resp.get("stopReason")},
+            raw=raw,
         )
 
     def _invoke_embed(self, body_json: str) -> Any:

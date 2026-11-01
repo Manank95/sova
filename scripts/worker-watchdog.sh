@@ -7,7 +7,9 @@
 #      exited / paused) -> compose owns the job: never start a second worker. If Docker
 #      reports its health as `unhealthy` (stale heartbeat, stalled scheduler or a job wedged
 #      for > 3 h - sova.worker.heartbeat) run `docker compose restart worker` and log it;
-#   2. a `sova.worker.main` process is alive on the host -> do nothing;
+#   2. a `sova gateway` that owns the schedule is alive (data/gateway.json, written by the
+#      gateway while it runs, names its pid and whether its in-process worker is on) -> do
+#      nothing; likewise when a `sova.worker.main` process is alive on the host;
 #   3. otherwise start `make worker` (host venv) under nohup, appending to data/worker.log.
 #
 # Cron runs with a minimal PATH and no shell profile, so uv/docker are located explicitly.
@@ -50,7 +52,18 @@ if command -v docker >/dev/null 2>&1; then
   fi
 fi
 
-# 2. A host-venv worker is already alive (pgrep -f matches the python -m module path).
+# 2. A gateway with its in-process worker owns the schedule (sova.gateway writes
+#    data/gateway.json while running and removes it on exit; a stale file from a crash is
+#    ignored once its pid is gone), or a host-venv worker is already alive (pgrep -f matches
+#    the python -m module path).
+GATEWAY_FILE="${SOVA_GATEWAY_FILE:-$REPO/data/gateway.json}"
+if [ -f "$GATEWAY_FILE" ]; then
+  gw_pid="$(sed -n 's/^[[:space:]]*"pid":[[:space:]]*\([0-9]*\).*/\1/p' "$GATEWAY_FILE" | head -n 1)"
+  gw_worker="$(sed -n 's/^[[:space:]]*"worker":[[:space:]]*\(true\|false\).*/\1/p' "$GATEWAY_FILE" | head -n 1)"
+  if [ -n "$gw_pid" ] && [ "$gw_worker" = "true" ] && kill -0 "$gw_pid" 2>/dev/null; then
+    exit 0
+  fi
+fi
 if pgrep -f "sova\.worker\.main" >/dev/null 2>&1; then
   exit 0
 fi

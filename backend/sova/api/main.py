@@ -1,28 +1,50 @@
-from fastapi import FastAPI
+"""The Sova API. Routes live on `router`; `create_app(settings)` assembles an application
+(CORS origins from `SOVA_CORS_ORIGINS`, the optional bearer-token gate from
+`SOVA_API_AUTH` / `SOVA_API_TOKEN` - sova.api.auth). `app` is the module-level instance
+uvicorn serves (`sova api`, the compose `api` service); `sova gateway` mounts the built
+dashboard onto a fresh one (sova.gateway.build_app). Nothing here touches the file system
+outside `Settings.data_dir` / the report directories, and every setting comes from the
+environment, so the same code serves the self-hosted and the managed shape
+(docs/design/deployment-shapes.md)."""
+
+from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select, text
 
 import sova
-from sova.config import get_settings
+from sova.config import Settings, get_settings
 from sova.db import session_scope
 from sova.models import AgentRun, Event, Instrument, Prediction, Source, Strategy
 
-app = FastAPI(title="Sova", version=sova.__version__)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=get_settings().cors_origins,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+router = APIRouter()
 
 
-@app.get("/version")
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """A FastAPI application with every route and the middleware the settings ask for.
+    Raises `ValueError` (fail closed) when `SOVA_API_AUTH=token` has no token."""
+    from sova.api.auth import BearerTokenMiddleware, validate_auth_settings
+
+    s = settings or get_settings()
+    validate_auth_settings(s)
+    application = FastAPI(title="Sova", version=sova.__version__)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(s.cors_origins),
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    if (getattr(s, "api_auth", "none") or "none").lower() == "token":
+        application.add_middleware(BearerTokenMiddleware, token=s.api_token.strip())
+    application.include_router(router)
+    return application
+
+
+@router.get("/version")
 def version() -> dict:
     return {"name": "sova", "version": sova.__version__, "mode": "paper"}
 
 
-@app.get("/health")
+@router.get("/health")
 def health() -> dict:
     try:
         with session_scope() as session:
@@ -32,7 +54,7 @@ def health() -> dict:
         return {"status": "degraded", "database": f"down: {type(exc).__name__}"}
 
 
-@app.get("/api/v0/summary")
+@router.get("/api/v0/summary")
 def summary() -> dict:
     """Counts for the dashboard shell. Grows into the operating picture in Phase 5."""
     with session_scope() as session:
@@ -53,7 +75,7 @@ def summary() -> dict:
         }
 
 
-@app.get("/api/v0/events/recent")
+@router.get("/api/v0/events/recent")
 def recent_events(limit: int = 50, event_type: str | None = None) -> list[dict]:
     """Latest canonical events for the dashboard stream (P1 shape; P5 enriches)."""
     with session_scope() as session:
@@ -75,7 +97,7 @@ def recent_events(limit: int = 50, event_type: str | None = None) -> list[dict]:
         ]
 
 
-@app.get("/api/v0/sources")
+@router.get("/api/v0/sources")
 def sources_status() -> list[dict]:
     """Per-source freshness: last fetch + last stats, and the last ingest run."""
     with session_scope() as session:
@@ -97,7 +119,7 @@ def sources_status() -> list[dict]:
         ]
 
 
-@app.get("/api/v0/predictions")
+@router.get("/api/v0/predictions")
 def predictions(status: str | None = None, mode: str = "live", limit: int = 50) -> list[dict]:
     """Pre-registered predictions with outcomes (the ledger the dashboard rail shows)."""
     with session_scope() as session:
@@ -144,7 +166,7 @@ def predictions(status: str | None = None, mode: str = "live", limit: int = 50) 
         ]
 
 
-@app.get("/api/v0/calibration")
+@router.get("/api/v0/calibration")
 def calibration(group_by: str = "agent", mode: str = "live") -> list[dict]:
     from sova.intelligence.scorer import calibration_table
 
@@ -154,14 +176,14 @@ def calibration(group_by: str = "agent", mode: str = "live") -> list[dict]:
         )
 
 
-@app.get("/api/v0/calendar")
+@router.get("/api/v0/calendar")
 def calendar_status() -> list[dict]:
     from sova.knowledge import calendar
 
     return calendar.status_now()
 
 
-@app.get("/api/v0/cost")
+@router.get("/api/v0/cost")
 def cost(days: int = 30) -> dict:
     """LLM spend from agent_runs at list prices (intelligence/cost.py): per UTC day and per
     agent over the last `days` days, today's total, and the daily budget guard settings."""
@@ -193,7 +215,7 @@ def cost(days: int = 30) -> dict:
     }
 
 
-@app.get("/api/v0/decision/compare")
+@router.get("/api/v0/decision/compare")
 def decision_compare(days: int = 14, band: float = 0.6, provider: str = "jev") -> dict:
     """Jev shadow trial vs triage (Haiku) over the last `days` UTC days: importance
     correlation and mean absolute difference, agreement on the >= `band` promotion band
@@ -206,3 +228,14 @@ def decision_compare(days: int = 14, band: float = 0.6, provider: str = "jev") -
     band = max(0.0, min(float(band), 1.0))
     with session_scope() as session:
         return compare_shadow(session, days=days, provider=provider[:20], band=band)
+
+
+app = create_app()
+
+# --- Forecast evaluation views (sova/api/forecast.py; intelligence/forecast_eval.py). Appended
+# so the forecast workstream never edits the routes above: the sub-router joins the module
+# `router` for every later create_app() and the module-level `app` built just above.
+from sova.api.forecast import router as _forecast_router  # noqa: E402
+
+router.include_router(_forecast_router)
+app.include_router(_forecast_router)

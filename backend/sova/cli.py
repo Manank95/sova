@@ -79,6 +79,14 @@ def cmd_check_llm(args: argparse.Namespace) -> int:
         resp = llm.chat([{"role": "user", "content": "Reply with the single word: ready"}])
         preview = resp.text.strip()[:60]
         print(f"chat  OK   model={resp.model} tokens_in={resp.tokens_in} -> {preview!r}")
+        if resp.raw.get("fallback_from"):
+            print(
+                f"WARN  {resp.raw['fallback_from']} is not available for this account "
+                f"(Bedrock account-level entitlement, not IAM); calls use the fallback "
+                f"{resp.model} until it is. Fix: Bedrock console > Model access + the "
+                "Anthropic first-time-use form, valid payment method, then AWS Support "
+                "(the error text says 'contact AWS Sales')."
+            )
         vec = llm.embed(["crude oil supply shock"])[0]
         print(f"embed OK   dim={len(vec)} (schema expects {settings.embedding_dim})")
         if len(vec) != settings.embedding_dim:
@@ -1374,12 +1382,18 @@ def cmd_worker(args: argparse.Namespace) -> int:
 
 
 def cmd_forecast(args: argparse.Namespace) -> int:
-    """`sova forecast run|show|health`: model-only forecasts (TimesFM 2.5 sidecar + the
-    persistence null) registered as predictions the scorer grades; `show <symbol>` lists them
-    with outcomes; `health` probes the sidecar (intelligence/forecast_agent.py)."""
+    """`sova forecast run|show|health|compare`: model-only forecasts (TimesFM 2.5 sidecar +
+    the persistence null) registered as predictions the scorer grades; `show <symbol>` lists
+    them with the evaluator's reading (context, deciles at h, P(up/neutral/down), the call)
+    and outcomes; `health` probes the sidecar; `compare [--days N] [--symbols A,B]` is the
+    like-for-like TimesFM-vs-null table (3-way Brier, CRPS, coverage, paired difference) and
+    the gate verdict (intelligence/forecast_agent.py, intelligence/forecast_eval.py)."""
     import json
 
     from sova.intelligence.forecast_agent import run_forecast, show_forecasts, universe_symbols
+
+    if args.action == "compare":
+        return _forecast_compare(args)
     from sova.providers.forecast import (
         ForecastUnavailable,
         PersistenceProvider,
@@ -1436,6 +1450,33 @@ def cmd_forecast(args: argparse.Namespace) -> int:
                 f"median {float(r['median'] or 0):.2f} ({float(r['median_move_pct'] or 0):+.2f}%)"
                 f"{q} until {r['horizon_end'][:16]}{outcome}"
             )
+            ctx = (
+                f"{r['context_bars']} closes"
+                + (f" (cap {r['context_requested']})" if r.get("context_requested") else "")
+                if r.get("context_bars") is not None
+                else "context n/a"
+            )
+            print(
+                f"      model {r['model'] or '?'}; context {ctx}; horizon "
+                f"{r['horizon_sessions'] if r['horizon_sessions'] is not None else '?'} sessions "
+                f"from {(r['horizon_start'] or '?')[:16]}; band +/-{r['band_pct']:.1f}%"
+            )
+            if r.get("p_up") is not None:
+                print(
+                    f"      P(up) {r['p_up']:.3f}  P(neutral) {r['p_neutral']:.3f}  "
+                    f"P(down) {r['p_down']:.3f}  -> registered call: {r['direction']} @ "
+                    f"{r['confidence']:.2f}"
+                )
+            else:
+                print(f"      evaluator: {r.get('eval_error') or 'no probabilities'}")
+            if r["status"] == "scored" and r.get("brier3") is not None:
+                cov = {True: "inside", False: "outside", None: "n/a"}[r.get("covered_10_90")]
+                print(
+                    f"      realized {r['realized_close']:.2f} ({r['realized_class']}): "
+                    f"3-way Brier {r['brier3']:.3f}  CRPS {r['crps_pct']:.3f}%  "
+                    f"10-90% band: {cov}"
+                )
+            print(f'      claim: "{r["claim"]}"')
         return 0
 
     # run
@@ -1527,6 +1568,116 @@ def _refresh_daily_bars(session, symbols: list[str], settings, days: int = 60) -
     session.flush()
 
 
+def _fmt(v, spec: str = ".3f", none: str = "-") -> str:
+    return none if v is None else format(v, spec)
+
+
+def _forecast_compare(args: argparse.Namespace) -> int:
+    """`sova forecast compare [--days N] [--symbols A,B] [--json]`: TimesFM vs the persistence
+    null like for like (intelligence/forecast_eval.py) - per-agent and per-symbol 3-way Brier,
+    CRPS, 10-90 % coverage and directional hit rate over scored rows, the paired difference
+    with a bootstrap 90 % CI, the gate verdict, and the open predictions' standing labelled
+    UNSCORED. Computes on read; stores nothing."""
+    import json
+
+    from sova.intelligence.forecast_eval import compare
+
+    days = args.days if args.days and args.days > 0 else None
+    symbols = [s.strip() for s in (args.symbols or "").split(",") if s.strip()] or None
+    with session_scope() as session:
+        out = compare(session, days=days, symbols=symbols)
+    if args.json:
+        print(json.dumps(out, indent=2, default=str))
+        return 0
+    scope = f"last {days} days" if days else "all rows"
+    scope += f", symbols {','.join(symbols)}" if symbols else ""
+    print(
+        f"Forecast compare ({scope}) as of {out['as_of'][:16]} UTC; "
+        f"band +/-{out['band_pct']:.1f}%; {out['rows']} forecast prediction(s), "
+        f"{out['scored']['n']} scored"
+    )
+    gate = out["gate"]
+    if out["scored"]["n"] == 0:
+        first = out.get("first_open_horizon_end")
+        msg = "No scored forecast rows yet - nothing to compare."
+        if first:
+            msg += (
+                f" The first open horizon ends {first[:16]} UTC; `sova score` grades it once "
+                "that session's daily bar is stored."
+            )
+        print(msg)
+    else:
+        print("\nPer agent (scored rows):")
+        print(
+            f"  {'agent':<22} {'n':>4} {'Brier3':>7} {'CRPS%':>7} {'cov10-90':>8} {'dir n':>5} "
+            f"{'dir hit':>7} {'scr hit':>7} {'scr Brier':>9}"
+        )
+        for agent, a in out["scored"]["by_agent"].items():
+            print(
+                f"  {agent:<22} {a['n']:>4} {_fmt(a['brier3_mean'], '.4f'):>7} "
+                f"{_fmt(a['crps_pct_mean']):>7} {_fmt(a['coverage_10_90'], '.2f'):>8} "
+                f"{a['directional_n']:>5} {_fmt(a['directional_hit_rate'], '.2f'):>7} "
+                f"{_fmt(a['scorer_hit_rate'], '.2f'):>7} {_fmt(a['scorer_brier_mean']):>9}"
+            )
+        print("\nPer symbol (scored rows):")
+        print(
+            f"  {'symbol':<13} {'agent':<22} {'n':>4} {'Brier3':>7} {'CRPS%':>7} {'cov10-90':>8} "
+            f"{'dir n':>5} {'dir hit':>7}"
+        )
+        for agent, table in out["scored"]["by_symbol"].items():
+            for sym, a in table.items():
+                print(
+                    f"  {sym:<13} {agent:<22} {a['n']:>4} {_fmt(a['brier3_mean'], '.4f'):>7} "
+                    f"{_fmt(a['crps_pct_mean']):>7} {_fmt(a['coverage_10_90'], '.2f'):>8} "
+                    f"{a['directional_n']:>5} {_fmt(a['directional_hit_rate'], '.2f'):>7}"
+                )
+        pr = out["paired"]
+        print(f"\nPaired {pr['a']} - {pr['b']} (n={pr['n']}; negative = TimesFM better):")
+        for label, key in (("3-way Brier", "brier3"), ("CRPS%", "crps_pct")):
+            s = pr[key]
+            ci = s.get("ci90")
+            ci_txt = f"90% CI [{ci[0]:+.4f}, {ci[1]:+.4f}]" if ci else "90% CI n/a"
+            print(
+                f"  {label:<12} mean {_fmt(s['mean_diff'], '+.4f'):>8}  {ci_txt}  "
+                f"{_fmt(s['share_negative'], '.0%')} of pairs negative"
+            )
+        for sym, s in pr["by_symbol"].items():
+            print(
+                f"    {sym:<13} n={s['brier3']['n']:<3} "
+                f"Brier3 {_fmt(s['brier3']['mean_diff'], '+.4f')}  "
+                f"CRPS% {_fmt(s['crps_pct']['mean_diff'], '+.4f')}"
+            )
+    print(f"\nGate: {gate['status']} - {gate['reason']}")
+    print(f"  rule: {gate['rule']}")
+    if out["open"]:
+        print(
+            f"\nOpen predictions ({len(out['open'])}) - UNSCORED: latest stored close vs the "
+            "model's median; a snapshot, not a result"
+        )
+        print(
+            f"  {'symbol':<13} {'agent':<22} {'call':<8} {'conf':>4} {'last':>10} {'median':>10} "
+            f"{'move':>7} {'P(up/neu/dn)':>16} {'latest':>10} {'so far':>7}  standing / until"
+        )
+        for r in out["open"]:
+            probs = (
+                f"{r['p_up']:.2f}/{r['p_neutral']:.2f}/{r['p_down']:.2f}"
+                if r.get("p_up") is not None
+                else "-"
+            )
+            print(
+                f"  {r['symbol']:<13} {r['agent']:<22} {r['direction']:<8} {r['confidence']:>4.2f} "
+                f"{_fmt(r['last_close'], '.2f'):>10} {_fmt(r['median'], '.2f'):>10} "
+                f"{_fmt(r['median_move_pct'], '+.2f'):>6}% {probs:>16} "
+                f"{_fmt(r['latest_close'], '.2f'):>10} {_fmt(r['move_so_far_pct'], '+.2f'):>6}%  "
+                f"{r['standing']} / {r['horizon_end'][:16]}"
+            )
+    if out["skipped"]:
+        print(f"\nRows the evaluator could not read ({len(out['skipped'])}):")
+        for s in out["skipped"]:
+            print(f"  {s['symbol']:<13} {s['agent']:<22} {s['prediction_id']}: {s['reason']}")
+    return 0
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
     """Model routing for every model-calling agent (intelligence/models.py).
 
@@ -1582,6 +1733,46 @@ def cmd_agents(args: argparse.Namespace) -> int:
             "SOVA_LLM_DEFAULT_PRICE_IN/OUT_PER_M until a row is added"
         )
     return 0
+
+
+def cmd_gateway(args: argparse.Namespace) -> int:
+    """`sova gateway [--port N] [--no-dashboard] [--no-worker] [--dev] [--force]`: one
+    foreground process = in-process scheduler worker + API + the built dashboard on
+    127.0.0.1:<port> (sova.gateway). Refuses to start while the compose worker (or any
+    other worker) owns the schedule unless --no-worker / --force. Ctrl-C stops everything."""
+    from sova.gateway import GatewayOptions, run_gateway
+
+    opts = GatewayOptions(
+        port=int(args.port or 0),
+        host=args.host or "",
+        dashboard=not args.no_dashboard,
+        worker=not args.no_worker,
+        dev=bool(args.dev),
+        force=bool(args.force),
+        db_wait_s=args.db_wait if args.db_wait is not None else None,
+    )
+    return run_gateway(opts)
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """`sova setup [--non-interactive] [--skip-llm] [--skip-dashboard]` (sova.ops.setup)."""
+    from sova.ops.setup import SetupOptions, run_setup
+
+    return run_setup(
+        SetupOptions(
+            non_interactive=bool(args.non_interactive),
+            skip_llm=bool(args.skip_llm),
+            skip_dashboard=bool(args.skip_dashboard),
+            db_wait_s=int(args.db_wait),
+        )
+    )
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """`sova doctor [--llm]` (sova.ops.doctor): exit 1 when any check FAILs."""
+    from sova.ops.doctor import main as doctor_main
+
+    return doctor_main(llm=bool(args.llm))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1839,12 +2030,21 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser(
         "forecast",
         help="model-only forecasts: run [--symbols A,B] [--horizon N] [--provider timesfm|"
-        "persistence|both] [--refresh] [--dry-run] | show <symbol> | health",
+        "persistence|both] [--refresh] [--dry-run] | show <symbol> | health | "
+        "compare [--days N] [--symbols A,B] (TimesFM vs null gate)",
     )
-    p.add_argument("action", choices=["run", "show", "health"])
+    p.add_argument("action", choices=["run", "show", "health", "compare"])
     p.add_argument("symbol", nargs="?", help="show: the symbol to list")
     p.add_argument(
-        "--symbols", default="", help="run: comma-separated; default the forecast universe"
+        "--days",
+        type=int,
+        default=0,
+        help="compare: only predictions registered in the last N days (default all)",
+    )
+    p.add_argument(
+        "--symbols",
+        default="",
+        help="run/compare: comma-separated symbols (run defaults to the forecast universe)",
     )
     p.add_argument("--horizon", type=int, default=0, help="run: sessions ahead (default setting)")
     p.add_argument(
@@ -1886,6 +2086,61 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=0, help="override SOVA_API_PORT (default 8000)")
     p.add_argument("--reload", action="store_true", help="uvicorn auto-reload (development)")
     p.set_defaults(fn=cmd_api)
+
+    p = sub.add_parser(
+        "gateway",
+        help="run everything in this terminal: scheduler worker + API + built dashboard on "
+        "http://127.0.0.1:8000 (Ctrl-C stops all); refuses while another worker owns the schedule",
+    )
+    p.add_argument("--port", type=int, default=0, help="override SOVA_API_PORT (default 8000)")
+    p.add_argument("--host", default="", help="override SOVA_API_HOST (default 127.0.0.1)")
+    p.add_argument(
+        "--no-dashboard", action="store_true", help="serve the API only (no static dashboard)"
+    )
+    p.add_argument(
+        "--no-worker",
+        action="store_true",
+        help="do not run the scheduler in this process (the compose worker keeps the schedule)",
+    )
+    p.add_argument(
+        "--dev",
+        action="store_true",
+        help="dashboard dev mode: print how to run `pnpm dev` against this port instead of "
+        "serving dashboard/dist",
+    )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="start the in-process worker even if another owns the schedule",
+    )
+    p.add_argument(
+        "--db-wait",
+        type=int,
+        default=None,
+        help="seconds to wait for Postgres (default SOVA_WORKER_DB_WAIT_S)",
+    )
+    p.set_defaults(fn=cmd_gateway)
+
+    p = sub.add_parser(
+        "setup",
+        help="first run, idempotent: tools, .env from .env.example, db up, alembic, seed, "
+        "check-llm (non-fatal), dashboard build",
+    )
+    p.add_argument("--non-interactive", action="store_true", help="never prompt")
+    p.add_argument("--skip-llm", action="store_true", help="skip the check-llm step")
+    p.add_argument("--skip-dashboard", action="store_true", help="skip pnpm install/build")
+    p.add_argument("--db-wait", type=int, default=120, help="seconds to wait for Postgres")
+    p.set_defaults(fn=cmd_setup)
+
+    p = sub.add_parser(
+        "doctor",
+        help="verify the install: tools, containers + port bindings, db + alembic head, .env "
+        "keys, heartbeat, data/, disk, jobs, budget, strategies; exit 1 on any FAIL",
+    )
+    p.add_argument(
+        "--llm", action="store_true", help="also make one tiny Bedrock chat + embed call"
+    )
+    p.set_defaults(fn=cmd_doctor)
 
     args = parser.parse_args(argv)
     return args.fn(args)

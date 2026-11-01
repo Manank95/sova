@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     # Prompt caching (Converse cachePoint): the ~13k-token skill pack is a stable prefix
     # shared by every swarm role and triage batch; cache reads bill ~10% of full price.
     bedrock_prompt_cache: bool = True
+    # Used automatically when the primary chat model is refused with an ACCOUNT-LEVEL
+    # entitlement error ("<model> is not available for this account" — e.g. Haiku 5.5
+    # on 2026-11-01). The refusal is remembered for `bedrock_fallback_cooldown_s` so the
+    # worker probes the primary model about once an hour, not on every call. Empty = off.
+    bedrock_fallback_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    bedrock_fallback_cooldown_s: int = 3600
 
     ollama_host: str = "http://localhost:11434"
     ollama_chat_model: str = "qwen3:8b"
@@ -183,6 +189,7 @@ class Settings(BaseSettings):
 
     model_overrides: str = ""
 
+
     @property
     def model_override_map(self) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -191,6 +198,20 @@ class Settings(BaseSettings):
             if sep and key.strip() and value.strip():
                 out[key.strip()] = value.strip()
         return out
+
+    # --- Gateway / hosted readiness (sova.gateway, sova.api.auth;
+    # docs/design/deployment-shapes.md) ---
+    # `sova gateway` serves the built dashboard (dashboard/dist) from the API port so the only
+    # URL a user needs is http://127.0.0.1:8000; blank = <repo>/dashboard/dist. The managed shape
+    # serves the same files from S3 + CloudFront instead and never sets this.
+    dashboard_dist: str = ""
+    # API access gate: "none" (self-hosted default - the API binds loopback, the machine's owner
+    # is the only user) | "token" (every /api/* request needs `Authorization: Bearer <api_token>`;
+    # /health, /version and the dashboard bundle stay open for probes). Token mode without a
+    # token refuses to start (fail closed). A real login (Cognito / OIDC) replaces this in the
+    # hosted shape by swapping the middleware, not the routes.
+    api_auth: str = "none"
+    api_token: str = ""
 
 
 def _export_aws_env() -> None:

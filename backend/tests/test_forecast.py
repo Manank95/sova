@@ -286,6 +286,9 @@ def test_call_mapping_direction_confidence_and_band():
         fa.call_from_quantiles("X", 100.0, {0.1: 1.0, 0.9: 2.0})
     d = up.as_dict()
     assert d["quantiles_at_h"]["0.9"] == pytest.approx(102.6) and 0 <= d["cdf_at_last"] <= 1
+    assert d["p_up"] == pytest.approx(up.confidence, abs=1e-4) and d["band_pct"] == 0.5
+    assert d["p_up"] + d["p_neutral"] + d["p_down"] == pytest.approx(1.0, abs=2e-3)
+    assert neutral.probs["neutral"] > 0.95  # the clamp bites `confidence`, not the raw probability
 
 
 def test_horizon_end_walks_the_exchange_calendar_and_crypto_days():
@@ -456,6 +459,16 @@ def test_run_forecast_registers_scoreable_predictions_with_run_event_and_is_idem
     assert pred.attrs["quantiles_at_h"]["0.5"] == pytest.approx(last * 1.02, rel=1e-6)
     assert len(pred.attrs["quantile_paths"]["0.1"]) == 5 and pred.attrs["horizon_sessions"] == 5
     assert "fake-model-1 median" in pred.claim and inst.symbol in pred.claim
+    # self-describing extras (forecast_eval reads them; older rows are recomputed)
+    a = pred.attrs
+    assert a["attrs_schema"] == fa.ATTRS_SCHEMA and a["horizon_step"] == 5
+    assert a["context_requested"] == fa.CONTEXT_BARS and a["context_bars"] == 320
+    assert a["quantile_levels"] == [f"{q:g}" for q in LEVELS]
+    assert a["p_up"] + a["p_neutral"] + a["p_down"] == pytest.approx(1.0, abs=2e-3)
+    assert a["p_up"] == pytest.approx(row["confidence"], abs=1e-3)  # up call: unclamped here
+    assert a["band_lo"] == pytest.approx(last * 0.995) and a["band_hi"] == pytest.approx(
+        last * 1.005
+    )
     evidence = (
         db_session.execute(
             select(PredictionEvidence).where(PredictionEvidence.prediction_id == pred.id)
@@ -514,6 +527,18 @@ def test_run_forecast_registers_scoreable_predictions_with_run_event_and_is_idem
     fake_row = next(r for r in shown if r["agent"] == "forecast.fake")
     assert fake_row["direction"] == "up" and fake_row["status"] == "open"
     assert fake_row["q90"] is not None and fake_row["id"] == str(pred.id)
+    # `show` detail: context, horizon, deciles at h, derived probabilities, the registered call
+    assert fake_row["context_bars"] == 320 and fake_row["context_requested"] == fa.CONTEXT_BARS
+    assert fake_row["horizon_sessions"] == 5 and fake_row["band_pct"] == 0.5
+    assert fake_row["q10"] < fake_row["median"] < fake_row["q90"]
+    assert fake_row["p_up"] == pytest.approx(pred.attrs["p_up"], abs=1e-3)
+    assert fake_row["claim"] == pred.claim and fake_row["brier3"] is None
+    assert fake_row["eval_error"] is None and fake_row["horizon_start"] is not None
+    null_row = next(r for r in shown if r["agent"] == "forecast.persistence")
+    # confidence is the clamped probability (<= 0.95); the raw P(neutral) is not clamped
+    assert min(fa.MAX_CONFIDENCE, null_row["p_neutral"]) == pytest.approx(
+        null_row["confidence"], abs=0.01
+    )
 
 
 # ------------------------------------------------------------------ wiring

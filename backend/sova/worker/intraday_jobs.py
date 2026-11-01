@@ -71,6 +71,8 @@ def intraday_strategies(session) -> list[tuple[Strategy, Any]]:
         cls = classes.get(row.key)
         if cls is None:
             continue
+        if getattr(cls, "owns_intraday_jobs", False):
+            continue
         cfg = row.config or {}
         if (
             cfg.get("intraday_timeframe")

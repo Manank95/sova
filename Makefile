@@ -172,7 +172,7 @@ DOCKER_BUILDKIT ?= 0
 export DOCKER_BUILDKIT
 
 # --- Forecast sidecar: TimesFM 2.5 in Docker (docs/research/deferred-for-host-limitations.md) ---
-.PHONY: ml-up ml-down ml-logs ml-health forecast-run forecast-show
+.PHONY: ml-up ml-down ml-logs ml-health forecast-run forecast-show forecast-compare
 
 ml-up:         ## build + start the TimesFM sidecar on 127.0.0.1:8100 (first start downloads ~925 MB of weights; wait for `make ml-health`)
 	# plain `docker build` first: `compose up --build` needs buildx >= 0.17 and this host's Docker 25 ships an older one
@@ -194,6 +194,30 @@ forecast-run:  ## register TimesFM + persistence forecasts as predictions: make 
 forecast-show: ## recent forecast predictions and outcomes for one symbol: make forecast-show SYMBOL=SPY
 	cd backend && uv run sova forecast show $(SYMBOL)
 
+forecast-compare: ## TimesFM vs persistence null like for like (3-way Brier, CRPS, coverage, paired diff, gate) + open rows labelled unscored: make forecast-compare [DAYS=30] [SYMBOLS=SPY,QQQ]
+	cd backend && uv run sova forecast compare $(if $(DAYS),--days $(DAYS),) $(if $(SYMBOLS),--symbols $(SYMBOLS),)
+
 # --- Model routing (docs/operations.md "Changing the model per agent") ---
 agents-list:    ## which model each agent calls right now, where it comes from, runs + spend 30d: make agents-list [ALL=1] [DAYS=30]
 	cd backend && uv run sova agents list $(if $(ALL),--all,) $(if $(DAYS),--days $(DAYS),)
+
+# --- Operator entrypoints: one terminal runs everything (docs/operations.md "Two ways to run") ---
+.PHONY: install-cli dash-build gateway setup doctor
+
+install-cli:    ## symlink scripts/sova into ~/.local/bin so `sova <cmd>` works from any directory
+	@mkdir -p "$(HOME)/.local/bin" && ln -sfn "$(CURDIR)/scripts/sova" "$(HOME)/.local/bin/sova" \
+	  && echo "installed $(HOME)/.local/bin/sova -> $(CURDIR)/scripts/sova"
+	@case ":$$PATH:" in *":$(HOME)/.local/bin:"*) echo "ok: ~/.local/bin is on PATH; try: cd /tmp && sova doctor" ;; \
+	  *) echo "NOTE: $(HOME)/.local/bin is not on PATH. Add to your shell rc:  export PATH=\"\$$HOME/.local/bin:\$$PATH\"" ;; esac
+
+dash-build:     ## build the dashboard bundle (dashboard/dist) that `sova gateway` serves on its port
+	cd dashboard && pnpm install --frozen-lockfile && pnpm build
+
+gateway:        ## everything in this terminal: scheduler worker + API + dashboard on http://127.0.0.1:8000 (Ctrl-C stops; refuses while `make worker-up` runs)
+	cd backend && uv run sova gateway $(if $(PORT),--port $(PORT),) $(if $(NO_WORKER),--no-worker,) $(if $(DEV),--dev,)
+
+setup:          ## first run, idempotent: tools, .env, db up, alembic, seed, check-llm, dashboard build
+	cd backend && uv run sova setup $(if $(NON_INTERACTIVE),--non-interactive,)
+
+doctor:         ## verify the install (OK/WARN/FAIL table, exit 1 on FAIL): make doctor [LLM=1]
+	cd backend && uv run sova doctor $(if $(LLM),--llm,)
