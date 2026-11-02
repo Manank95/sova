@@ -420,6 +420,27 @@ Manual: `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [PROVIDER=timesfm|persi
 [REFRESH=1] [DRY=1]` (`sova forecast run …`); `REFRESH=1` pulls the last 60 days of 1d bars
 through the market-data chain first so the forecast anchors on today's close.
 
+**2026-11-02 — the sidecar now serves TimesFM 3.0** (ledger B40 → R27; details and the
+2.5-vs-3.0 comparison in docs/research/forecast-timesfm-2026-10.md "2026-11-02: TimesFM 3.0").
+`docker/ml.Dockerfile` pins `timesfm[torch]==3.0.2`, `TIMESFM_REPO_ID=google/timesfm-3.0-pytorch`
+(0.3B parameters, 1.32 GB `model.safetensors`, hard cap 15 360 context points; the sidecar keeps the
+1024-point window so inputs are identical to the 2.5 era). Everything above still applies — same
+`make ml-up` / `ml-health` / `ml-logs`, same `127.0.0.1:8100` and `http://ml:8000`, same request
+and response JSON (only `mean` is now `null`: 3.0 has no mean head) — with these differences:
+`make ml-health` prints `google/timesfm-3.0-pytorch@43046b85ec22 (timesfm 3.0.2, torch 2.14.1+cpu, 4
+threads)`; `GET /health` additionally reports `license: "non-commercial (TimesFM 3.0)"`, `device`,
+`model_max_context`, `input_patch_len`/`output_patch_len` and the inference options; first start
+downloads 1.32 GB (6.9 s here) and loads in ~14 s; RSS ≈ 1.5 GiB (was ≈ 1.05–1.3 GiB); 9 series ×
+5 steps ≈ 1.45 s. The 925 MB 2.5 snapshot stays in the `timesfm_weights` volume (rollback is
+`git checkout` of the two docker files + `make ml-up`, or `docker tag fin-claude-ml:timesfm-2.5
+fin-claude-ml:latest` + `docker compose --profile ml up -d --no-build ml`).
+**Licence condition (owner decision 2026-11-02):** the 3.0 weights are under the TimesFM
+Non-Commercial License v1.0 — "freely available for your non-commercial and non-production use";
+Sova is one person's paper-only research, which qualifies. **If Sova ever goes commercial or
+hosted, switch the sidecar first** to Google Cloud's managed TimesFM (BigQuery ML / Vertex) or back
+to the Apache-2.0 2.5 weights. The Dockerfile header carries the same text; `/health` carries the
+`license` field so a monitor can refuse to start a hosted deployment on it.
+
 ## Two ways to run (gateway in a terminal, or the compose worker) - never both
 
 Both run the SAME scheduler code (`sova.worker.main.register_jobs`), write the same
@@ -516,5 +537,46 @@ Nothing updates itself. The cadence is monthly, on a weekend, with the worker pa
    if the licence changes or a hosted/commercial shape is ruled out for good. Postgres/pgvector
    image tag and `python:3.12-slim` are bumped by editing compose/Dockerfiles, then `make worker-up`
    / `make ml-up`.
+   - **2026-11-02 update (supersedes the 3.0 sentences above):** the sidecar now pins
+     `timesfm[torch]==3.0.2` + `google/timesfm-3.0-pytorch` under the owner's standing licence
+     condition (non-commercial / non-production only; switch to Google Cloud's managed TimesFM or
+     back to `timesfm[torch]==2.0.2` + `google/timesfm-2.5-200m-pytorch` BEFORE any commercial or
+     hosted use). See "Forecast sidecar" (dated note) and ledger R27. `make deps-outdated` still
+     greps the `timesfm[torch]==` pin.
 5. After any upgrade: `sova doctor --llm`, `make worker-restart`, watch `make worker-status`
    through one full weekday of jobs.
+
+## Run shapes cheat-sheet (2026-11-02)
+
+Docker's role: Postgres (`db`), the scheduler (`worker`) and the TimesFM sidecar (`ml`) are
+containers with `restart: unless-stopped`. That policy only works if the Docker daemon itself
+starts at boot (`sudo systemctl enable docker`, done on the dev host 2026-11-02). "Unless
+stopped" means: a container you stopped on purpose (`make worker-down`, `docker compose stop`)
+stays down; one that was running when the host rebooted comes back by itself.
+
+**A. New machine (one time).** Install Docker (+ compose plugin), `uv`, Node 20 + `pnpm`, `tmux`.
+```
+git clone <repo> sova && cd sova
+cp .env.example .env            # fill AWS_PROFILE/keys, SOVA_BEDROCK_MODEL_ID, API keys
+sudo systemctl enable --now docker
+make install-cli                # ~/.local/bin/sova
+sova setup                      # db container, migrations, seed, check-llm, dashboard build
+sova doctor                     # all OK/WARN, no FAIL
+```
+Then pick ONE scheduler shape:
+- **Always-on (recommended):** `make worker-up` (+ `make ml-up` for forecasts). Survives
+  reboots. Add `sova gateway --no-worker` in tmux whenever you want the UI on
+  http://127.0.0.1:8000; stop it with Ctrl-C without affecting the schedule.
+- **Everything in one terminal:** `sova gateway` in tmux (needs the compose worker down:
+  `make worker-down`). Killing it stops the schedule too; nothing survives a reboot.
+
+**B. Restart after you stopped it (same machine).**
+- Stopped with `make worker-down` → `make worker-up` (and `make ml-up` if you stopped `ml`).
+- Stopped a `sova gateway` with Ctrl-C → run `sova gateway` again (or `--no-worker`).
+- Only `.env` changed → `make worker-restart` (no rebuild). Code changed → `make worker-up`.
+
+**C. After a host reboot.**
+- Always-on shape: nothing to run; check with `make worker-status` or `sova doctor`.
+  (Without Docker enabled at boot you would have to run `make worker-up` by hand — B42.)
+- Gateway shape: start the containers that are down (`docker compose up -d db` or `sova
+  setup`, which is idempotent), then `sova gateway` in tmux again.

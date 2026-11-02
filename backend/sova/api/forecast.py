@@ -13,7 +13,9 @@ MAX_DAYS = 3660
 
 
 @router.get("/compare")
-def forecast_compare(days: int | None = None, symbols: str | None = None) -> dict:
+def forecast_compare(
+    days: int | None = None, symbols: str | None = None, model: str | None = None
+) -> dict:
     """TimesFM vs the persistence null, like for like: per-agent and per-symbol 3-way
     Brier / CRPS / coverage / directional hit over scored rows registered in the last
     `days` days (all when omitted), the paired differences with bootstrap 90 % CIs, the gate
@@ -25,11 +27,11 @@ def forecast_compare(days: int | None = None, symbols: str | None = None) -> dic
         days = max(1, min(int(days), MAX_DAYS))
     wanted = [s.strip() for s in (symbols or "").split(",") if s.strip()] or None
     with session_scope() as session:
-        return compare(session, days=days, symbols=wanted)
+        return compare(session, days=days, symbols=wanted, model=(model or "").strip() or None)
 
 
 @router.get("/gate")
-def forecast_gate(days: int | None = None) -> dict:
+def forecast_gate(days: int | None = None, model: str | None = None) -> dict:
     """Just the gate verdict (`forecast_eval.gate_status`): what any reader of the forecasts
     must check first."""
     from sova.intelligence.forecast_eval import gate_status
@@ -37,4 +39,4 @@ def forecast_gate(days: int | None = None) -> dict:
     if days is not None:
         days = max(1, min(int(days), MAX_DAYS))
     with session_scope() as session:
-        return gate_status(session, days=days)
+        return gate_status(session, days=days, model=(model or "").strip() or None)

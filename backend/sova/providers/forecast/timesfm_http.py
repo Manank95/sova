@@ -1,10 +1,11 @@
-"""TimesFM 2.5 over HTTP: the `ml` compose sidecar (docker/ml/app.py) on 127.0.0.1:8100.
+"""TimesFM over HTTP (3.0 since 2026-11-02; 2.5 before): the `ml` compose sidecar
+(docker/ml/app.py) on 127.0.0.1:8100.
 
 Wire shape (ours, not Google's):
 - request  POST {url}/forecast
            {"series": [{"id": str, "values": [float, ...], "freq": "D"}],
             "horizon": int, "quantiles": [0.1, ..., 0.9]}
-- response {"model": "google/timesfm-2.5-200m-pytorch@<sha12>", "horizon": int,
+- response {"model": "google/timesfm-3.0-pytorch@<sha12>", "horizon": int,
             "quantiles": [levels], "series": [{"id", "point": [...], "mean": [...],
             "quantiles": {"0.1": [...], ...}}], "timing_ms": {...}}
 - health   GET {url}/health -> 200 {"status": "ok", ...} once the weights are loaded,
@@ -64,7 +65,7 @@ class TimesFMHTTPProvider(ForecastProvider):
         self._base_delay = base_delay
         self._sleep = sleep or _sleep
         self._batch = max(1, int(batch))
-        self.model = "timesfm-2.5 (version known after the first call)"
+        self.model = "timesfm (version known after the first call)"
 
     @property
     def url(self) -> str:

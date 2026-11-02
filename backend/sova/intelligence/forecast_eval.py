@@ -390,7 +390,11 @@ def _load(
     days: int | None,
     symbols: Sequence[str] | None,
     now: datetime,
+    model: str | None = None,
 ) -> list[tuple[Prediction, str, Instrument]]:
+    """`model` is a prefix filter on `attrs.model` applied to the TimesFM rows only (the null
+    has no model of its own and pairs by symbol + horizon), so a sidecar model swap
+    (2.5 -> 3.0 on 2026-11-02) can be evaluated per model instead of pooled."""
     stmt = (
         select(Prediction, Agent.key, Instrument)
         .join(Agent, Agent.id == Prediction.agent_id)
@@ -402,7 +406,14 @@ def _load(
         stmt = stmt.where(Prediction.registered_at >= now - timedelta(days=int(days)))
     if symbols:
         stmt = stmt.where(Instrument.symbol.in_(list(dict.fromkeys(symbols))))
-    return [(p, k, i) for p, k, i in session.execute(stmt).all()]
+    rows = [(p, k, i) for p, k, i in session.execute(stmt).all()]
+    if model:
+        rows = [
+            (p, k, i)
+            for p, k, i in rows
+            if k != TIMESFM_KEY or str((p.attrs or {}).get("model") or "").startswith(model)
+        ]
+    return rows
 
 
 def _latest_close(
@@ -487,15 +498,23 @@ def compare(
     now: datetime | None = None,
     min_n: int = GATE_MIN_N,
     include_open: bool = True,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """The full like-for-like comparison: per-agent and per-symbol tables over scored rows,
     the paired TimesFM - persistence differences with bootstrap CIs, the gate verdict, the
     rows the evaluator could not read, and (optionally) the open predictions' standing,
-    labelled `unscored`. Computed on read; stores nothing."""
+    labelled `unscored`. Computed on read; stores nothing. `model` restricts the TimesFM
+    rows to one sidecar model (prefix of `attrs.model`); the `models` block always lists the
+    TimesFM row counts per model so a pooled verdict is never read blind."""
     now = now or datetime.now(UTC)
-    loaded = _load(session, days, symbols, now)
+    loaded = _load(session, days, symbols, now, model=model)
     evals = [evaluate_prediction(p, key, inst.symbol) for p, key, inst in loaded]
     scored = [e for e in evals if e.scored]
+    models: dict[str, dict[str, int]] = {}
+    for e in evals:
+        if e.agent == TIMESFM_KEY:
+            slot = models.setdefault(str(e.model or "unknown"), {"scored": 0, "open": 0})
+            slot["scored" if e.scored else "open"] += 1
     agents = sorted({e.agent for e in evals} | {TIMESFM_KEY, PERSISTENCE_KEY})
     by_agent = {a: aggregate([e for e in scored if e.agent == a]) for a in agents}
     by_symbol: dict[str, dict[str, Any]] = {}
@@ -525,6 +544,8 @@ def compare(
             open_rows.append(_open_row(ev, latest[inst.id], now))
     first_end = min((e.horizon_end for e in evals if not e.scored and not e.error), default=None)
     return {
+        "model_filter": model,
+        "models": models,
         "as_of": now.isoformat(timespec="minutes"),
         "days": days,
         "symbols": list(symbols) if symbols else None,
@@ -576,12 +597,25 @@ def gate_status(
     symbols: Sequence[str] | None = None,
     now: datetime | None = None,
     min_n: int = GATE_MIN_N,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """NOT_READY / PASS / FAIL for TimesFM vs the persistence null (module docstring).
-    The single function anything that wants to read a forecast must consult first."""
-    return compare(session, days=days, symbols=symbols, now=now, min_n=min_n, include_open=False)[
-        "gate"
-    ]
+    The single function anything that wants to read a forecast must consult first. Pass
+    `model` (an `attrs.model` prefix such as "google/timesfm-3.0") to judge one sidecar
+    model; without it the verdict pools every TimesFM model that ever ran."""
+    out = compare(
+        session,
+        days=days,
+        symbols=symbols,
+        now=now,
+        min_n=min_n,
+        include_open=False,
+        model=model,
+    )
+    gate = dict(out["gate"])
+    gate["model_filter"] = model
+    gate["models"] = out["models"]
+    return gate
 
 
 __all__ = [

@@ -650,9 +650,14 @@ def test_compose_ml_service_is_profiled_loopback_only_and_pinned():
         assert ports and all(str(p).startswith("127.0.0.1:") for p in ports), (name, ports)
     env_example = (REPO / ".env.example").read_text()
     assert "http://127.0.0.1:8100" in env_example and "http://ml:8000" in env_example
+    # TimesFM 3.0 since 2026-11-02 (ledger B40 resolved): non-commercial weights accepted for
+    # this paper-only personal project; the licence condition must stay in the Dockerfile header
     dockerfile = (REPO / "docker/ml.Dockerfile").read_text()
-    assert "timesfm[torch]==2.0.2" in dockerfile and "download.pytorch.org/whl/cpu" in dockerfile
-    assert "timesfm==3" not in dockerfile and "timesfm[torch]==3" not in dockerfile
+    assert "timesfm[torch]==3.0.2" in dockerfile and "download.pytorch.org/whl/cpu" in dockerfile
+    assert "timesfm[torch]==2.0.2" not in dockerfile.split("RUN pip install", 1)[1]
+    assert "TIMESFM_REPO_ID=google/timesfm-3.0-pytorch" in dockerfile
+    assert "Non-Commercial" in dockerfile and "IF SOVA EVER GOES COMMERCIAL OR HOSTED" in dockerfile
     assert "FROM python:3.12-slim" in dockerfile
     app = (REPO / "docker/ml/app.py").read_text()
-    assert "torch_compile=False" in app and "google/timesfm-2.5-200m-pytorch" in app
+    assert "google/timesfm-3.0-pytorch" in app and "TimesFM3Evaluator" in app
+    assert 'DEVICE = "cpu"' in app and 'LICENSE = "non-commercial (TimesFM 3.0)"' in app

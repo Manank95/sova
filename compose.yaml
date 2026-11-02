@@ -88,11 +88,15 @@ services:
     volumes:
       - ollamadata:/root/.ollama
 
-  # TimesFM 2.5 forecast sidecar (docker/ml.Dockerfile, docker/ml/app.py; docs/research/
+  # TimesFM 3.0 forecast sidecar (docker/ml.Dockerfile, docker/ml/app.py; docs/research/
   # deferred-for-host-limitations.md). The host's glibc 2.26 cannot run current torch, so
-  # inference lives here, CPU only. Weights (~925 MB, Apache-2.0) download into the
-  # timesfm_weights volume on first start (minutes) and load once per process.
-  # Start: make ml-up (docker compose --profile ml up -d --build ml). Published on the
+  # inference lives here, CPU only. Weights (~1.32 GB) download into the timesfm_weights
+  # volume on first start (minutes) and load once per process.
+  # LICENCE: the 3.0 weights are NON-COMMERCIAL / NON-PRODUCTION (TimesFM Non-Commercial
+  # License v1.0) - fine for this one-person paper-only research project (owner decision
+  # 2026-11-02); if Sova ever goes commercial or hosted, switch to Google Cloud's managed
+  # TimesFM or back to the Apache-2.0 2.5 weights FIRST (Dockerfile header has the details).
+  # Start: make ml-up (docker build + docker compose --profile ml up -d ml). Published on the
   # loopback interface ONLY - never widen this. Host clients use http://127.0.0.1:8100;
   # the worker container reaches it as http://ml:8000 on the compose network.
   ml:

@@ -298,7 +298,15 @@ def _instrument(session) -> Instrument:
 
 
 def _scored_pair(
-    session, agents, inst, k, realized_move_pct, tfm_move_pct, tfm_spread, null_spread
+    session,
+    agents,
+    inst,
+    k,
+    realized_move_pct,
+    tfm_move_pct,
+    tfm_spread,
+    null_spread,
+    model="synthetic",
 ):
     """One (symbol, horizon_end) pair of scored rows: TimesFM's median at `tfm_move_pct`,
     the null's flat, both graded against the realized close."""
@@ -330,7 +338,7 @@ def _scored_pair(
                 mode="live",
                 status="scored",
                 attrs={
-                    "model": "synthetic",
+                    "model": model if key == fe.TIMESFM_KEY else "persistence",
                     "context_bars": 400,
                     "horizon_sessions": 5,
                     "last_close": last,
@@ -543,3 +551,49 @@ def test_api_forecast_compare_and_gate_smoke():
     assert resp.status_code == 200
     gate = resp.json()
     assert gate["status"] in ("NOT_READY", "PASS", "FAIL") and gate["min_n"] == fe.GATE_MIN_N
+
+
+@requires_db
+def test_compare_and_gate_can_split_timesfm_rows_by_sidecar_model(db_session):
+    """A sidecar model swap (2.5 -> 3.0 on 2026-11-02) must not be judged pooled: `model`
+    filters the TimesFM rows by `attrs.model` prefix (the null pairs by symbol + horizon), and
+    the `models` block always reports the per-model row counts."""
+    agents = {
+        k: ensure_agent(db_session, k, f"Forecast agent ({k})", "research")
+        for k in (fe.TIMESFM_KEY, fe.PERSISTENCE_KEY)
+    }
+    inst = _instrument(db_session)
+    for k in range(45):  # predictions are immutable (DB trigger): the model is set at creation
+        move = 2.0 if k % 2 == 0 else -2.0
+        model = (
+            "google/timesfm-2.5-200m-pytorch@aaaa" if k < 18 else "google/timesfm-3.0-pytorch@bbbb"
+        )
+        _scored_pair(
+            db_session,
+            agents,
+            inst,
+            k,
+            move,
+            move,
+            tfm_spread=0.02,
+            null_spread=0.08,
+            model=model,
+        )
+
+    pooled = fe.compare(db_session, symbols=[inst.symbol])
+    assert pooled["model_filter"] is None
+    assert pooled["models"] == {
+        "google/timesfm-2.5-200m-pytorch@aaaa": {"scored": 18, "open": 0},
+        "google/timesfm-3.0-pytorch@bbbb": {"scored": 27, "open": 0},
+    }
+    assert pooled["gate"]["n"]["pairs"] == 45
+
+    new_only = fe.gate_status(db_session, symbols=[inst.symbol], model="google/timesfm-3.0")
+    assert new_only["model_filter"] == "google/timesfm-3.0"
+    assert new_only["n"]["timesfm"] == 27 and new_only["n"]["pairs"] == 27
+    assert new_only["status"] == "NOT_READY"  # 27 < 40: the new model's clock starts at the swap
+    assert list(new_only["models"]) == ["google/timesfm-3.0-pytorch@bbbb"]
+
+    old_only = fe.compare(db_session, symbols=[inst.symbol], model="google/timesfm-2.5")
+    assert old_only["gate"]["n"]["timesfm"] == 18
+    assert old_only["gate"]["n"]["persistence"] == 45  # the null is never filtered

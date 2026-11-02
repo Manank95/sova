@@ -171,7 +171,7 @@ worker-watchdog-remove: ## remove the cron watchdog entries (does not stop a run
 DOCKER_BUILDKIT ?= 0
 export DOCKER_BUILDKIT
 
-# --- Forecast sidecar: TimesFM 2.5 in Docker (docs/research/deferred-for-host-limitations.md) ---
+# --- Forecast sidecar: TimesFM 3.0 in Docker (non-commercial licence; 2.5 until 2026-11-02) (docs/research/deferred-for-host-limitations.md) ---
 .PHONY: ml-up ml-down ml-logs ml-health forecast-run forecast-show forecast-compare
 
 ml-up:         ## build + start the TimesFM sidecar on 127.0.0.1:8100 (first start downloads ~925 MB of weights; wait for `make ml-health`)

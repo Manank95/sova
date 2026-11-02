@@ -164,7 +164,8 @@ class Settings(BaseSettings):
     typesafe_price_in_per_m: float = 0.042
     typesafe_price_out_per_m: float = 0.0
 
-    # --- Forecast sidecar: TimesFM 2.5 in the `ml` compose profile (`make ml-up`; docs/research/
+    # --- Forecast sidecar: TimesFM (3.0 since 2026-11-02) in the `ml` compose profile
+    # (`make ml-up`; docs/research/
     # deferred-for-host-limitations.md). Blank URL = the persistence null only. The worker job
     # `forecast.daily` and `sova forecast run` register both agents' calls as predictions the
     # scorer grades like any other agent - the calibration gate; nothing trades on them.

@@ -1584,13 +1584,24 @@ def _forecast_compare(args: argparse.Namespace) -> int:
 
     days = args.days if args.days and args.days > 0 else None
     symbols = [s.strip() for s in (args.symbols or "").split(",") if s.strip()] or None
+    model = (getattr(args, "model", "") or "").strip() or None
     with session_scope() as session:
-        out = compare(session, days=days, symbols=symbols)
+        out = compare(session, days=days, symbols=symbols, model=model)
     if args.json:
         print(json.dumps(out, indent=2, default=str))
         return 0
     scope = f"last {days} days" if days else "all rows"
     scope += f", symbols {','.join(symbols)}" if symbols else ""
+    scope += f", model {model}*" if model else ""
+    if out.get("models"):
+        print(
+            "TimesFM rows per sidecar model: "
+            + "; ".join(
+                f"{m}: {c['scored']} scored / {c['open']} open"
+                for m, c in sorted(out["models"].items())
+            )
+            + ("" if model else "  (pooled - pass --model <prefix> to judge one model)")
+        )
     print(
         f"Forecast compare ({scope}) as of {out['as_of'][:16]} UTC; "
         f"band +/-{out['band_pct']:.1f}%; {out['rows']} forecast prediction(s), "
@@ -2047,6 +2058,12 @@ def main(argv: list[str] | None = None) -> int:
         help="run/compare: comma-separated symbols (run defaults to the forecast universe)",
     )
     p.add_argument("--horizon", type=int, default=0, help="run: sessions ahead (default setting)")
+    p.add_argument(
+        "--model",
+        default="",
+        help="compare: only TimesFM rows whose attrs.model starts with this prefix "
+        "(e.g. google/timesfm-3.0); default pools every model",
+    )
     p.add_argument(
         "--provider",
         default="",
