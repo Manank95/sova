@@ -221,3 +221,9 @@ setup:          ## first run, idempotent: tools, .env, db up, alembic, seed, che
 
 doctor:         ## verify the install (OK/WARN/FAIL table, exit 1 on FAIL): make doctor [LLM=1]
 	cd backend && uv run sova doctor $(if $(LLM),--llm,)
+
+.PHONY: deps-outdated
+deps-outdated:  ## list outdated Python (uv) and dashboard (pnpm) packages + pinned container versions to review by hand
+	@echo "== python (backend) =="; cd backend && uv pip list --outdated 2>/dev/null || echo "(uv pip list --outdated unavailable)"
+	@echo "== dashboard =="; cd dashboard && (pnpm outdated || true)
+	@echo "== pinned containers (edit by hand) =="; grep -nE '^FROM|timesfm\[torch\]==' docker/*.Dockerfile; grep -nE 'image:' compose.yaml

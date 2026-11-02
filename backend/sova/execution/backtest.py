@@ -281,7 +281,10 @@ def run_backtest(
     symbols = list(universe or strategy.universe(probe_engine.build_context(view)))
     if not symbols:
         raise ValueError(f"strategy {strategy_key} has an empty universe")
-    load_symbols = list(dict.fromkeys([*symbols, benchmark]))
+    regime_symbol = cfg.get("regime_symbol")
+    load_symbols = list(
+        dict.fromkeys([*symbols, benchmark, *([regime_symbol] if regime_symbol else [])])
+    )
     instruments = {
         sym: resolve_instrument(
             session, sym, create=True, asset_class=cfg.get("asset_class", "etf")
@@ -757,7 +760,10 @@ def run_intraday_backtest(
     symbols = list(universe or strategy.universe(probe_engine.build_context(view)))
     if not symbols:
         raise ValueError(f"strategy {strategy_key} has an empty universe")
-    load_symbols = list(dict.fromkeys([*symbols, benchmark]))
+    regime_symbol = cfg.get("regime_symbol")
+    load_symbols = list(
+        dict.fromkeys([*symbols, benchmark, *([regime_symbol] if regime_symbol else [])])
+    )
     instruments = {
         sym: resolve_instrument(
             session, sym, create=True, asset_class=cfg.get("asset_class", "etf")

@@ -499,3 +499,22 @@ machine (loopback-only exposure rule). Reach a remote gateway with `ssh -L
 8000:127.0.0.1:8000 <host>`, or put the token gate in front (`SOVA_API_AUTH=token` +
 `SOVA_API_TOKEN`; the bundle and `/health` stay public even then). `sova doctor` reports the
 configured bind as `api bind` (FAIL when non-loopback and ungated). `make api` still only warns.
+
+## Dependency hygiene (2026-11-02)
+
+Nothing updates itself. The cadence is monthly, on a weekend, with the worker paused:
+
+1. `make deps-outdated` — lists outdated Python packages (uv), dashboard packages (pnpm) and
+   the pinned Docker base/sidecar versions to check by hand.
+2. Python: `cd backend && uv lock --upgrade && uv sync`, then `make lint` and the full suite.
+   Pin-sensitive packages: `yfinance` (API churn, see lessons), `alpaca-py`, `boto3`
+   (new Bedrock model ids), `apscheduler` (cron semantics, lessons/0015), `sqlalchemy`/`alembic`.
+3. Dashboard: `cd dashboard && pnpm update --latest` only for minor/patch; majors one at a time.
+4. Containers: `docker/ml.Dockerfile` pins `timesfm[torch]==2.0.2` (TimesFM 2.5 weights,
+   Apache-2.0). TimesFM 3.0 (`google/timesfm-3.0-pytorch`, PyPI 3.0.x since 2026-08-28) is
+   under a **non-commercial, non-production licence** — deliberately not adopted; revisit only
+   if the licence changes or a hosted/commercial shape is ruled out for good. Postgres/pgvector
+   image tag and `python:3.12-slim` are bumped by editing compose/Dockerfiles, then `make worker-up`
+   / `make ml-up`.
+5. After any upgrade: `sova doctor --llm`, `make worker-restart`, watch `make worker-status`
+   through one full weekday of jobs.
