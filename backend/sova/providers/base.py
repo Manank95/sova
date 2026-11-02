@@ -30,6 +30,12 @@ class LLMResponse:
             (self.tokens_in or 0) + (self.cache_read_tokens or 0) + (self.cache_write_tokens or 0)
         )
 
+    @property
+    def truncated(self) -> bool:
+        """True when the provider reported that the reply hit the output-token limit
+        (Bedrock Converse `stopReason == "max_tokens"`, Ollama `done_reason == "length"`)."""
+        return self.raw.get("stopReason") == "max_tokens" or self.raw.get("done_reason") == "length"
+
 
 class LLMProvider(ABC):
     """Chat + embeddings. Implementations: Bedrock (default), Ollama, echo.
@@ -48,10 +54,17 @@ class LLMProvider(ABC):
         messages: list[dict[str, str]],
         model: str | None = None,
         temperature: float | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse: ...
 
     # temperature is None by default: current frontier models reject explicit
     # sampling params; adapters pass it through only when a caller sets it.
+    # max_tokens is None by default (provider/model default): a caller that knows the
+    # size of the answer it wants (e.g. a budgeted structured reply) sets it and the
+    # adapter maps it to its own knob (Bedrock inferenceConfig.maxTokens, Ollama
+    # options.num_predict); adapters without one ignore it. A reply cut off at the
+    # limit is reported in `LLMResponse.raw` (Bedrock stopReason, Ollama done_reason)
+    # and `LLMResponse.truncated` reads it.
 
     @abstractmethod
     def embed(self, texts: list[str]) -> list[list[float]]: ...

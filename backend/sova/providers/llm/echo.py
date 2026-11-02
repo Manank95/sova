@@ -17,6 +17,7 @@ class EchoLLM(LLMProvider):
         messages: list[dict[str, str]],
         model: str | None = None,
         temperature: float | None = None,
+        max_tokens: int | None = None,  # no generation here: accepted and ignored
     ) -> LLMResponse:
         last_user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         return LLMResponse(text=f"ECHO: {last_user}", model="echo")

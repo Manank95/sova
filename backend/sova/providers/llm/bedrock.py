@@ -161,6 +161,7 @@ class BedrockLLM(LLMProvider):
         messages: list[dict[str, str]],
         model: str | None = None,
         temperature: float | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         requested = model or self._chat_model
         model = self.effective_model(requested)
@@ -182,8 +183,13 @@ class BedrockLLM(LLMProvider):
         kwargs: dict[str, Any] = {"messages": converse_messages}
         if system:
             kwargs["system"] = system
+        inference: dict[str, Any] = {}
         if temperature is not None:
-            kwargs["inferenceConfig"] = {"temperature": temperature}
+            inference["temperature"] = temperature
+        if max_tokens is not None:
+            inference["maxTokens"] = int(max_tokens)
+        if inference:
+            kwargs["inferenceConfig"] = inference
 
         model, resp = self._converse(model, kwargs)
         raw: dict[str, Any] = {"stopReason": resp.get("stopReason")}

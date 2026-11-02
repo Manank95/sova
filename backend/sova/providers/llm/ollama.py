@@ -26,11 +26,17 @@ class OllamaLLM(LLMProvider):
         messages: list[dict[str, str]],
         model: str | None = None,
         temperature: float | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResponse:
         model = model or self._chat_model
         payload: dict = {"model": model, "messages": messages, "stream": False}
+        options: dict = {}
         if temperature is not None:
-            payload["options"] = {"temperature": temperature}
+            options["temperature"] = temperature
+        if max_tokens is not None:
+            options["num_predict"] = int(max_tokens)
+        if options:
+            payload["options"] = options
         resp = self._client.post("/api/chat", json=payload)
         resp.raise_for_status()
         data = resp.json()

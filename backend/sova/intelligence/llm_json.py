@@ -84,12 +84,16 @@ def call_structured[T: BaseModel](
     *,
     model: str | None = None,
     max_attempts: int = 2,
+    max_tokens: int | None = None,
+    cache_tail: bool = False,
 ) -> StructuredResult:
     """Ask for JSON matching `schema`; retry once with the validation error appended.
 
-    `system` may be a list of blocks: every block but the last is a stable prefix
-    (e.g. the shared skill pack) and is flagged for prompt caching; the last block
-    gets the untrusted-data frame and the JSON schema appended."""
+    `max_tokens` caps the reply (passed to the provider only when set, so every
+    provider double keeps working). A reply the provider reports as cut off at that
+    limit (`LLMResponse.truncated`) is retried once with an explicit "shorter" ask;
+    if that fails too the error names the limit, so the caller's `llm_error` says
+    "truncated at N output tokens" instead of "no JSON found"."""
     schema_hint = json.dumps(schema.model_json_schema(), separators=(",", ":"))
     blocks = [system] if isinstance(system, str) else [b for b in system if b]
     tail = (
@@ -99,13 +103,20 @@ def call_structured[T: BaseModel](
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": b, "cache": True} for b in blocks[:-1]
     ]
-    messages.append({"role": "system", "content": tail})
+    tail_msg: dict[str, Any] = {"role": "system", "content": tail}
+    if cache_tail:
+        tail_msg["cache"] = True
+    messages.append(tail_msg)
     messages.append({"role": "user", "content": user})
+    chat_kwargs: dict[str, Any] = {"model": model}
+    if max_tokens is not None:
+        chat_kwargs["max_tokens"] = int(max_tokens)
     last_err: Exception | None = None
+    truncated_last = False
     tokens_in = tokens_out = cache_read = cache_write = 0
     resp: LLMResponse | None = None
     for attempt in range(1, max_attempts + 1):
-        resp = llm.chat(messages, model=model)
+        resp = llm.chat(messages, **chat_kwargs)
         tokens_in += resp.tokens_in or 0
         tokens_out += resp.tokens_out or 0
         cache_read += resp.cache_read_tokens or 0
@@ -125,20 +136,41 @@ def call_structured[T: BaseModel](
             )
         except (StructuredOutputError, ValidationError) as exc:
             last_err = exc
-            log.info("structured output attempt %d failed: %s", attempt, str(exc)[:200])
-            messages.append({"role": "assistant", "content": resp.text})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": f"Your reply was not valid. Error: {str(exc)[:800]}\n"
-                    "Reply again with ONLY the corrected JSON object.",
-                }
+            truncated_last = resp.truncated
+            log.info(
+                "structured output attempt %d failed%s: %s",
+                attempt,
+                " (reply truncated at the output-token limit)" if truncated_last else "",
+                str(exc)[:200],
             )
-    raise StructuredOutputError(f"failed after {max_attempts} attempts: {last_err}")
+            messages.append({"role": "assistant", "content": resp.text})
+            if truncated_last:
+                limit = f" ({max_tokens} output tokens)" if max_tokens else ""
+                ask = (
+                    f"Your reply was cut off at the output-token limit{limit}, so it was not "
+                    "valid JSON. Reply again with ONLY the complete JSON object, materially "
+                    "shorter: brief sentences, fewer list items, no restatement of the input."
+                )
+            else:
+                ask = (
+                    f"Your reply was not valid. Error: {str(exc)[:800]}\n"
+                    "Reply again with ONLY the corrected JSON object."
+                )
+            messages.append({"role": "user", "content": ask})
+    why = (
+        f"reply truncated at the output-token limit"
+        f"{f' (max_tokens={max_tokens})' if max_tokens else ''} on the last attempt; "
+        if truncated_last
+        else ""
+    )
+    raise StructuredOutputError(f"failed after {max_attempts} attempts: {why}{last_err}")
 
 
 class ScriptedLLM(LLMProvider):
-    """Test double: returns queued replies in order (strings or dicts -> JSON)."""
+    """Test double: returns queued replies in order (strings or dicts -> JSON; a ready
+    `LLMResponse` is returned as is, e.g. to script a reply truncated at `max_tokens`).
+    `calls` keeps every message list, `call_kwargs` the model / max_tokens each call asked
+    for."""
 
     name = "scripted"
 
@@ -146,12 +178,18 @@ class ScriptedLLM(LLMProvider):
         self._replies = list(replies)
         self._dim = embedding_dim
         self.calls: list[list[dict[str, str]]] = []
+        self.call_kwargs: list[dict[str, Any]] = []
 
-    def chat(self, messages, model=None, temperature=None) -> LLMResponse:
+    def chat(self, messages, model=None, temperature=None, max_tokens=None) -> LLMResponse:
         self.calls.append(messages)
+        self.call_kwargs.append(
+            {"model": model, "temperature": temperature, "max_tokens": max_tokens}
+        )
         if not self._replies:
             raise RuntimeError("ScriptedLLM: no replies left")
         reply = self._replies.pop(0)
+        if isinstance(reply, LLMResponse):
+            return reply
         text = reply if isinstance(reply, str) else json.dumps(reply)
         return LLMResponse(text=text, model="scripted", tokens_in=10, tokens_out=20)
 
