@@ -227,3 +227,12 @@ deps-outdated:  ## list outdated Python (uv) and dashboard (pnpm) packages + pin
 	@echo "== python (backend) =="; cd backend && uv pip list --outdated 2>/dev/null || echo "(uv pip list --outdated unavailable)"
 	@echo "== dashboard =="; cd dashboard && (pnpm outdated || true)
 	@echo "== pinned containers (edit by hand) =="; grep -nE '^FROM|timesfm\[torch\]==' docker/*.Dockerfile; grep -nE 'image:' compose.yaml
+
+macro-event:   ## on-demand macro-event SOP: make macro-event EVENT="what happened" [SYMBOLS=A,B] [TERMS=t1,t2] [DRY=1] [MAX_CALLS=4]
+	cd backend && uv run sova macro-event run --event "$(EVENT)" $(if $(SYMBOLS),--symbols $(SYMBOLS),) $(if $(TERMS),--terms $(TERMS),) $(if $(MAX_CALLS),--max-calls $(MAX_CALLS),) $(if $(DRY),--dry-run,)
+
+macro-event-list: ## stored macro-event reports, newest first
+	cd backend && uv run sova macro-event list
+
+bars-audit:    ## close-to-close jumps that look like unadjusted splits: make bars-audit [DAYS=150]
+	cd backend && uv run sova bars-audit $(if $(DAYS),--days $(DAYS),)

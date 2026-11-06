@@ -165,11 +165,17 @@ def test_swarm_consumer_respects_the_daily_cap(db_session, monkeypatch):
     monkeypatch.setattr(
         jobs,
         "consume_swarms",
-        lambda session, llm, max_swarms: {"swarms": [], "failed": 0, "max": max_swarms},
+        lambda session, llm, max_swarms, max_age_h=None: {
+            "swarms": [],
+            "failed": 0,
+            "max": max_swarms,
+            "max_age_h": max_age_h,
+        },
     )
     jobs.job_swarm_consumer()
     out = captured["out"]
     assert out["max"] == 1 and out["daily"] == {"used_today": before + 2, "cap": before + 3}
+    assert out["max_age_h"] == settings.swarm_max_age_h  # stale queue items expire first
     assert isinstance(out["pending"], int)
     # an explicit smaller max_swarms wins; a bigger one does not
     jobs.job_swarm_consumer(max_swarms=0)

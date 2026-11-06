@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -72,20 +72,50 @@ def publish(
     return msg
 
 
-def take_messages(session: Session, topic: str, limit: int = 50) -> list[AgentMessage]:
-    """Claim unprocessed messages for a topic (FOR UPDATE SKIP LOCKED) and mark them processed."""
+def take_messages(
+    session: Session, topic: str, limit: int = 50, *, prioritize: bool = False
+) -> list[AgentMessage]:
+    """Claim unprocessed messages for a topic (FOR UPDATE SKIP LOCKED) and mark them processed.
+
+    FIFO by default. `prioritize=True` orders by `body.importance` (highest first, oldest
+    first within a tie) so a capped consumer spends its budget on the most consequential
+    item queued, not the oldest one (lessons/0019: the FIFO consumer researched Nov 2
+    earnings transcripts on Nov 4 while the midterm sweep waited in the backlog)."""
+    stmt = select(AgentMessage).where(
+        AgentMessage.topic == topic, AgentMessage.processed_at.is_(None)
+    )
+    if prioritize:
+        stmt = stmt.order_by(
+            AgentMessage.body["importance"].as_float().desc().nulls_last(),
+            AgentMessage.created_at,
+        )
+    else:
+        stmt = stmt.order_by(AgentMessage.created_at)
+    rows = session.execute(stmt.limit(limit).with_for_update(skip_locked=True)).scalars().all()
+    now = datetime.now(UTC)
+    for row in rows:
+        row.processed_at = now
+    return rows
+
+
+def expire_messages(session: Session, topic: str, max_age: timedelta) -> int:
+    """Mark unclaimed messages older than `max_age` processed (body gets `expired_at`) so a
+    slow consumer never works on stale items. Returns how many expired."""
+    now = datetime.now(UTC)
     rows = (
         session.execute(
             select(AgentMessage)
-            .where(AgentMessage.topic == topic, AgentMessage.processed_at.is_(None))
-            .order_by(AgentMessage.created_at)
-            .limit(limit)
+            .where(
+                AgentMessage.topic == topic,
+                AgentMessage.processed_at.is_(None),
+                AgentMessage.created_at < now - max_age,
+            )
             .with_for_update(skip_locked=True)
         )
         .scalars()
         .all()
     )
-    now = datetime.now(UTC)
     for row in rows:
         row.processed_at = now
-    return rows
+        row.body = {**(row.body or {}), "expired_at": now.isoformat()}
+    return len(rows)

@@ -9,6 +9,8 @@ Cadence is configuration: every cron string is a `SOVA_CRON_*` Settings field
 - `swarm`        02:25 / 11:25 / 22:25 - <= `swarm_max_per_run` (2) swarms per run and
                  <= `swarm_daily_cap` (6) per UTC day (orchestrator runs are counted, so
                  manual `sova swarm` / `sova research` runs count too but are not blocked).
+                 Highest triage importance first; queued items older than
+                 `swarm_max_age_h` (36) expire unresearched (lessons/0019).
 
 Bars (UTC):
 - `bars.us`          21:15 weekdays — 1d bars for USD equities/ETFs/indices/futures.
@@ -260,15 +262,22 @@ def job_embed(limit: int | None = None) -> None:
     _record_run("embeddings.job", "Embeddings job", run)
 
 
-def consume_swarms(session, llm, max_swarms: int = 3, swarm_fn=None) -> dict:
-    """Claim `event.triaged` messages and run one swarm per message, each inside a
-    SAVEPOINT so a failing swarm (Python or DB error) cannot poison the batch."""
-    from sova.intelligence.agents import take_messages
+def consume_swarms(
+    session, llm, max_swarms: int = 3, swarm_fn=None, max_age_h: float | None = None
+) -> dict:
+    """Claim `event.triaged` messages (highest importance first) and run one swarm per
+    message, each inside a SAVEPOINT so a failing swarm (Python or DB error) cannot poison
+    the batch. Messages queued longer than `max_age_h` expire first (stale news is not
+    worth a swarm); the count is reported as `expired`."""
+    from sova.intelligence.agents import expire_messages, take_messages
 
     if swarm_fn is None:
         from sova.intelligence.swarm import run_swarm as swarm_fn
+    expired = 0
+    if max_age_h is not None and max_age_h > 0:
+        expired = expire_messages(session, "event.triaged", timedelta(hours=float(max_age_h)))
     results = []
-    for msg in take_messages(session, "event.triaged", limit=max_swarms):
+    for msg in take_messages(session, "event.triaged", limit=max_swarms, prioritize=True):
         event_id = msg.body.get("event_id")
         try:
             with session.begin_nested():
@@ -283,7 +292,11 @@ def consume_swarms(session, llm, max_swarms: int = 3, swarm_fn=None) -> dict:
         except Exception as exc:  # savepoint rolled back; message stays processed
             log.exception("swarm failed for %s", event_id)
             results.append({"event_id": event_id, "error": f"{type(exc).__name__}: {exc}"[:300]})
-    return {"swarms": results, "failed": sum(1 for r in results if "error" in r)}
+    return {
+        "swarms": results,
+        "failed": sum(1 for r in results if "error" in r),
+        "expired": expired,
+    }
 
 
 def swarm_budget(used_today: int, daily_cap: int, per_run: int) -> int:
@@ -318,8 +331,9 @@ def swarm_allowance(
 
 
 def pending_swarm_messages(session) -> int:
-    """Unclaimed `event.triaged` messages: the research backlog. If it keeps growing,
-    raise `swarm_daily_cap` or the triage open_swarm_threshold (docs/operations.md)."""
+    """Unclaimed `event.triaged` messages: the research backlog. Items older than
+    `swarm_max_age_h` expire at the next consumer run, so a growing number here means
+    the cap is below the inflow of fresh high-importance events (docs/operations.md)."""
     from sova.models import AgentMessage
 
     return int(
@@ -353,7 +367,9 @@ def job_swarm_consumer(max_swarms: int | None = None) -> None:
                 "daily": daily,
                 "pending": pending_swarm_messages(session),
             }
-        out = consume_swarms(session, _llm(), max_swarms=allowed)
+        out = consume_swarms(
+            session, _llm(), max_swarms=allowed, max_age_h=settings.swarm_max_age_h
+        )
         out["daily"] = daily
         out["pending"] = pending_swarm_messages(session)
         return out

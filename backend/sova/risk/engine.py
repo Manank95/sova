@@ -714,12 +714,20 @@ class RiskEngine:
         return RiskCheckResult(check, True, "; ".join(notes) or f"constraints {constraints} ok")
 
     def _check_liquidity(self, ctx: _Context) -> RiskCheckResult:
+        """Order size vs the 20-day ADV. Closing trades pass: the limit exists to keep an
+        ENTRY from being larger than the market can absorb; refusing an EXIT on the same
+        ground traps the position (crypto_momentum could not leave ETH/SOL for 25 days
+        because Alpaca reports venue-only crypto volume — lessons/0020)."""
         check = "liquidity"
         if ctx.portfolio is None:
             return RiskCheckResult(check, False, "portfolio not found")
         if ctx.instrument is None:
             return RiskCheckResult(
                 check, False, f"instrument not found for symbol {ctx.proposal.symbol!r}"
+            )
+        if ctx.closing:
+            return RiskCheckResult(
+                check, True, "closing trade; ADV limit applies to entries only (risk reduction)"
             )
         bars = recent_bars(self._session, ctx.instrument.id, LIQUIDITY_ADV_WINDOW, now=ctx.now)
         volumes = [b.volume for b in bars if b.volume is not None and b.volume > 0]

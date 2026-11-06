@@ -119,6 +119,24 @@ Rules for chains: each link carries a probability; multiply them (a 5-link chain
 | Treating EIA weekly crude production as a hard datapoint | It is a model estimate revised monthly (PSM); use trends and monthly data for levels |
 | Attributing a move to the release when a competing headline landed in the same window | Check the news timeline to the minute before attributing causality |
 
+## 9. Political and policy-regime outcomes (elections, coalitions, leadership changes)
+
+An election is a scheduled release whose "print" is a change in who sets fiscal, regulatory, trade and foreign policy. Read it with the same discipline as §7: record what was priced (polls, prediction markets, futures into the count), then the outcome, then the sign table row — and separate the **index** reaction from the **rotation**, because the durable move is almost always in sectors, rates and the dollar, while the first session's index move often reverses as positioning unwinds.
+
+Method: outcome → expected policy path (fiscal impulse, taxes, regulation, tariffs/trade, defense and foreign policy, energy policy) → rates and USD → sectors and regions. Each link carries a probability and a falsifier (09). The horizon of the policy repricing is days to weeks; the horizon of the positioning unwind is one to two sessions.
+
+| US outcome | Index (first session) | Durable sector/asset reads | Rates / USD | India / EM second order |
+|---|---|---|---|---|
+| Divided government / gridlock (an opposition chamber or two) | Often up on "clarity"; fade risk next session | Lower fiscal impulse: Treasuries ↑; policy-dependent names reprice (defense, fossil energy, Musk complex ↓ when the losing side backed them; renewables, hospitals ↑ when the winning side does) | Yields ↓, USD ↓ (less deficit, less tariff risk) | Tariff-relief trade: India IT, EM ↑; USD/INR ↓ |
+| Unified government, right-leaning | Up on deregulation / tax hopes | Banks, small caps, fossil energy, defense ↑; renewables, managed care policy risk ↔/↓; crypto ↑ | Yields ↑ (deficits), USD ↑ (tariffs) | USD/INR ↑, FII outflow risk, India IT ↓ on visa/tariff rhetoric |
+| Unified government, left-leaning | Mixed; tax and regulation fears vs spending | Renewables, infrastructure, hospitals ↑; defense, fossil energy, big-tech antitrust targets, pharma pricing ↓ | Yields ↑ on spending, USD ↔ | Trade relief ↑, climate-linked commodity demand ↑ |
+| Contested / delayed result | Down, VIX ↑ | Gold ↑, Treasuries ↑, cyclicals ↓ until resolution | USD ↑ (haven) | EM ↓, USD/INR ↑ |
+| Leadership change in a G20 economy (coalition collapse, resignation) | Local index ↓ on uncertainty | Local banks and bonds first; the policy read follows the successor's platform | Local currency ↓ | Through USD and risk appetite only |
+
+Rules: (1) the sign table is a prior, not a forecast — write what was priced before applying it; (2) a sector call needs a named policy mechanism with a date (a committee, a budget vote, an executive order), not a party label; (3) the first-session index move is the least reliable row in the table; (4) attribute only what passes through the outcome — a coincident selloff (an AI-capex washout, an earnings miss) is not the election's doing even if it shares the day; (5) express the view with the instrument that scores the thesis (sector ETF, TLT/IEF, UUP, GLD, ITA) and name the leveraged leg only as the owner's execution instrument, one session at a time.
+
+Protocol: **T−1** scenario map (two or three outcomes, the sector map for each, the instruments bull and bear, the futures reaction expected); **T+0** confirm the outcome at count time and log the futures/USD/Treasury first prints; **T+open** check which side of the map the cash tape chose and whether the index move is reversing; **T+1 to T+5** persistence check per sector call; post-mortem within two sessions into the ledger (what was priced, what moved, which link failed).
+
 ## How an agent uses this
 
 - On every scheduled print, record: consensus, actual, surprise in σ units, the 2y/10y move at +5 and +30 minutes, and the regime label in force (Section 4); only then write the reaction narrative.
@@ -127,8 +145,9 @@ Rules for chains: each link carries a probability; multiply them (a 5-link chain
 - Cap persistence claims: data prints → hours to 2 sessions; central-bank decisions → days to weeks; OPEC+/geopolitical supply shocks → depends on physical follow-through (see 05).
 - Re-estimate the "good news is bad news" regime after each NFP and CPI; the sign of the equity reaction is not stable across quarters.
 - Where a release time or date is marked (verify) in 02, confirm before scheduling a monitoring task around it.
+- For an election, referendum or leadership outcome use §9: write what was priced first, call sectors/rates/USD before the index, and attribute only what passes through the outcome.
 
-Last reviewed: 2026-09-05
+Last reviewed: 2026-11-06 (§9 political and policy-regime outcomes added after the 2026-11-04 US midterms)
 
 ## Sources
 

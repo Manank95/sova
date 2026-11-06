@@ -50,9 +50,14 @@ or multiple times?"):
   embedded and searchable; it is simply never scored — the 2026-10-11 catch-up day
   (835 events) is the kind of day where that bites, and `sova triage --limit 500` is the
   manual answer.
-- **The swarm queue persists** (`event.triaged` messages, FIFO). The consumer reports
-  `pending` in its run output; if it keeps growing, raise `SOVA_SWARM_DAILY_CAP` or the
-  triage threshold (`open_swarm_threshold`, 0.6) rather than the cadence.
+- **The swarm queue persists** (`event.triaged` messages). Since 2026-11-06 the consumer
+  takes the **highest triage importance first** (oldest first within a tie) and expires
+  anything queued longer than `SOVA_SWARM_MAX_AGE_H` (36 h) unresearched — it was FIFO, and
+  on 2026-11-04 it researched Nov 2 earnings transcripts while the midterm sweep waited
+  (lessons/0019). The run output reports `pending` and `expired`; a steadily non-zero
+  `expired` means fresh high-importance events outrun the cap — raise
+  `SOVA_SWARM_DAILY_CAP`, not the cadence. For an outcome you want researched *now*, run
+  `sova research <event_id>` or the owner SOP `sova macro-event run --event "..."` (below).
 
 Old rhythm (news every 15 min, triage :10/:40, embed :20/:50, swarm hourly ≤3) in `.env`:
 `SOVA_CRON_NEWS_INGEST="*/15 * * * *"`, `SOVA_CRON_TRIAGE="10,40 * * * *"`,
@@ -580,3 +585,22 @@ Then pick ONE scheduler shape:
   (Without Docker enabled at boot you would have to run `make worker-up` by hand — B42.)
 - Gateway shape: start the containers that are down (`docker compose up -d db` or `sova
   setup`, which is idempotent), then `sova gateway` in tmux again.
+
+## Macro-event SOP and the bars audit (2026-11-06)
+
+`sova macro-event run --event "what happened" [--symbols A,B] [--terms t1,t2] [--since-hours 36]
+[--max-calls 4] [--dry-run]` (`make macro-event EVENT="..." [DRY=1]`) is the owner's on-demand
+path from a macro outcome to scoreable, bull-or-bear calls on a fixed hedge universe (index,
+sectors, rates, dollar, gold, defense, regions, TNA/TZA, SOXL/SOXS). One Haiku-tier call
+(~$0.03); predictions registered under `agent.macro_event`, report under
+`data/reports/macro-event/`; `--dry-run` rolls everything back and writes no file. Not
+scheduled, not a strategy row: docs/strategies/macro-event.md. Run it when you catch news the
+swarm has not reached yet (an election result, a central-bank surprise, an escalation).
+
+`sova bars-audit [--days 150] [--threshold 0.35]` lists close-to-close jumps in the stored 1d
+bars that look like unadjusted splits or bad prints; re-pull a hit with
+`sova bars <symbol> --days 400` (Alpaca history is split-adjusted since 2026-11-06). Run it
+after any bars backfill; `^VIX` and the 3x ETFs showing up on a crash day is normal.
+
+Code changes to the worker (jobs, risk engine, adapters) need `make worker-up` (rebuilds the
+image); `make worker-restart` only re-reads `.env`.

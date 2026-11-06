@@ -75,3 +75,39 @@ def latest_bar_ts(session: Session, instrument: Instrument, timeframe: str) -> d
         .order_by(Bar.ts.desc())
         .limit(1)
     ).scalar_one_or_none()
+
+
+def split_like_gaps(
+    session: Session, days: int = 150, threshold: float = 0.35, timeframe: str = "1d"
+) -> list[dict]:
+    """...
+..."""
+    from sqlalchemy import text
+
+    rows = session.execute(
+        text(
+            """
+            WITH x AS (
+                SELECT i.symbol, b.ts, b.close,
+                       lag(b.close) OVER (PARTITION BY b.instrument_id ORDER BY b.ts) AS prev
+                FROM bars b JOIN instruments i ON i.id = b.instrument_id
+                WHERE b.timeframe = :tf AND b.ts >= now() - make_interval(days => :days)
+            )
+            SELECT symbol, ts, prev, close
+            FROM x
+            WHERE prev > 0 AND abs(close / prev - 1) > :thr
+            ORDER BY ts, symbol
+            """
+        ),
+        {"tf": timeframe, "days": int(days), "thr": float(threshold)},
+    ).all()
+    return [
+        {
+            "symbol": r.symbol,
+            "ts": r.ts,
+            "prev_close": float(r.prev),
+            "close": float(r.close),
+            "change_pct": round((float(r.close) / float(r.prev) - 1) * 100, 1),
+        }
+        for r in rows
+    ]

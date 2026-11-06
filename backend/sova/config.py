@@ -214,6 +214,13 @@ class Settings(BaseSettings):
     api_auth: str = "none"
     api_token: str = ""
 
+    # --- Research swarm queue (2026-11-06; lessons/0019) ---
+    # The consumer takes the highest-importance queued events first (it was FIFO: on
+    # 2026-11-04 it researched Nov 2 earnings-call transcripts while the midterm sweep sat
+    # in the backlog) and expires anything queued longer than this many hours — stale news
+    # is not worth a swarm. 0 disables the expiry.
+    swarm_max_age_h: float = 36.0
+
 
 def _export_aws_env() -> None:
     """pydantic-settings only reads SOVA_* keys, so AWS_PROFILE / AWS_* set in the

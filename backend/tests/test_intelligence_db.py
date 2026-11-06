@@ -623,3 +623,39 @@ def test_scorer_backfills_when_the_bars_table_ends_before_the_horizon(db_session
     score_matured(db_session, chain=chain, now=t0 + timedelta(days=10))
     assert chain.calls == 1
     assert pred.status == "scored" and pred.outcome["hit"] is True, pred.outcome
+
+
+def test_swarm_queue_takes_highest_importance_first_and_expires_stale(db_session):
+    """lessons/0019: the consumer was FIFO with a daily cap, so on 2026-11-04 it researched
+    Nov 2 earnings transcripts while the midterm sweep (0.65) waited. Now: importance desc,
+    oldest first within a tie, and messages older than `max_age` expire unresearched."""
+    from sqlalchemy import text
+
+    from sova.intelligence.agents import ensure_agent, expire_messages, publish, take_messages
+
+    agent = ensure_agent(db_session, "triage", "Triage analyst", "research")
+    db_session.execute(
+        text("UPDATE agent_messages SET processed_at = now() WHERE processed_at IS NULL")
+    )
+    ids = {k: str(uuid.uuid4()) for k in ("low", "high", "mid", "mid_older", "stale")}
+    publish(db_session, agent, "event.triaged", {"event_id": ids["low"], "importance": 0.6})
+    publish(db_session, agent, "event.triaged", {"event_id": ids["high"], "importance": 0.9})
+    older = publish(
+        db_session, agent, "event.triaged", {"event_id": ids["mid_older"], "importance": 0.7}
+    )
+    publish(db_session, agent, "event.triaged", {"event_id": ids["mid"], "importance": 0.7})
+    stale = publish(
+        db_session, agent, "event.triaged", {"event_id": ids["stale"], "importance": 0.95}
+    )
+    db_session.flush()
+    older.created_at = datetime.now(UTC) - timedelta(hours=2)
+    stale.created_at = datetime.now(UTC) - timedelta(hours=48)
+    db_session.flush()
+
+    assert expire_messages(db_session, "event.triaged", timedelta(hours=36)) == 1
+    assert stale.processed_at is not None and "expired_at" in stale.body
+
+    taken = take_messages(db_session, "event.triaged", limit=3, prioritize=True)
+    assert [m.body["event_id"] for m in taken] == [ids["high"], ids["mid_older"], ids["mid"]]
+    left = take_messages(db_session, "event.triaged", limit=10, prioritize=True)
+    assert [m.body["event_id"] for m in left] == [ids["low"]]

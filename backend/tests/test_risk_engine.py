@@ -725,3 +725,18 @@ def test_fail_closed_when_portfolio_or_instrument_missing(db_session):
         assert "instrument not found" in _result(results, check).detail, check
     text = RiskEngine.explain(results)
     assert text.startswith("verdict: REJECTED") and "FAIL stale_data" in text
+
+
+def test_liquidity_limit_applies_to_entries_not_closing_trades(db_session):
+    """An exit must never be trapped by the ADV cap (crypto_momentum could not leave
+    ETH/SOL for 25 days because Alpaca reports venue-only crypto volume; lessons/0020)."""
+    w = _world(db_session, bars=False)
+    _bars(db_session, w.instrument, volume="1000")
+    _hold(db_session, w, w.instrument, "500", "100")  # 500 units held = 50% of ADV
+    engine = RiskEngine(db_session)
+    sell = _proposal(w, "50000", side="sell", quantity=Decimal("500"))
+    r = _result(engine.evaluate(sell, now=NOW), "liquidity")
+    assert r.passed and "closing trade" in r.detail
+    buy = _proposal(w, "50000", quantity=Decimal("500"))
+    r = _result(engine.evaluate(buy, now=NOW), "liquidity")
+    assert not r.passed and "50.00% of 20-day ADV" in r.detail

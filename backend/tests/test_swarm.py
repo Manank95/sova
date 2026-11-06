@@ -263,7 +263,7 @@ def test_seed_loader_loads_agent_skills(db_session):
         .scalars()
         .all()
     )
-    assert len(active) == 1 and "Last reviewed: 2026-09-07" in active[0].content
+    assert len(active) == 1 and "Last reviewed: 2026-11-06" in active[0].content
     again = run_seed(db_session)  # idempotent: nothing new, everything unchanged
     assert again.skill_versions_created == 0
     total = report.skill_versions_unchanged + report.skill_versions_created

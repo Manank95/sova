@@ -1786,6 +1786,81 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return doctor_main(llm=bool(args.llm))
 
 
+def cmd_macro_event(args: argparse.Namespace) -> int:
+    """`sova macro-event run --event "..." [--symbols A,B] [--terms t1,t2] [--since-hours 36]
+    [--max-calls 4] [--dry-run] [--provider ...]`: the on-demand macro-event SOP (one model
+    call, bull-or-bear calls on the hedge universe, predictions registered, report under
+    data/reports/macro-event/). `--dry-run` rolls the DB writes back and writes no file.
+    `sova macro-event list` prints the stored reports, newest first."""
+    from sova.intelligence import macro_event as me
+
+    if args.action == "list":
+        paths = me.list_reports()
+        if not paths:
+            print(f"no macro-event reports under {me.DEFAULT_REPORT_DIR}")
+            return 1
+        for p in paths:
+            print(p)
+        return 0
+    symbols = [s for s in (args.symbols or "").replace(";", ",").split(",") if s.strip()]
+    terms = [t for t in (args.terms or "").split(",") if t.strip()]
+    cfg: dict = {}
+    if args.since_hours is not None:
+        cfg["since_hours"] = args.since_hours
+    if args.max_calls is not None:
+        cfg["max_calls"] = args.max_calls
+    if args.horizon is not None:
+        cfg["horizon_sessions"] = args.horizon
+    llm = _llm_for(args)
+    with session_scope() as session:
+        sp = session.begin_nested() if args.dry_run else None
+        try:
+            run = me.run_macro_event(
+                session,
+                llm,
+                event_text=args.event,
+                symbols=symbols or None,
+                terms=terms or None,
+                cfg=cfg,
+                write_file=not args.dry_run,
+            )
+        except ValueError as exc:
+            if sp is not None:
+                sp.rollback()
+            print(f"error: {exc}")
+            return 2
+        if sp is not None:
+            sp.rollback()
+        print(run.report_md)
+        if run.report_path:
+            print(f"-- report {run.report_path}")
+        if args.dry_run:
+            print("-- dry run: predictions, pack event and agent run rolled back; no file written")
+    return 1 if run.llm_error else 0
+
+
+def cmd_bars_audit(args: argparse.Namespace) -> int:
+    """`sova bars-audit [--days 150] [--threshold 0.35]`: close-to-close jumps beyond the
+    threshold in the stored 1d bars — the signature of an unadjusted split or a bad print
+    (lessons/0020). Re-pull a hit with `sova bars <symbol> --days 400`."""
+    from sova.ingestion.marketdata.service import split_like_gaps
+
+    with session_scope() as session:
+        rows = split_like_gaps(session, days=args.days, threshold=args.threshold)
+    if not rows:
+        print(f"no close-to-close jump beyond {args.threshold:.0%} in the last {args.days} days")
+        return 0
+    print(f"{'symbol':<10}{'date':<12}{'prev':>12}{'close':>12}{'chg':>9}")
+    for r in rows:
+        print(
+            f"{r['symbol']:<10}{r['ts'].date().isoformat():<12}{r['prev_close']:>12.2f}"
+            f"{r['close']:>12.2f}{r['change_pct']:>8.1f}%"
+        )
+    print(
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(
@@ -2158,6 +2233,30 @@ def main(argv: list[str] | None = None) -> int:
         "--llm", action="store_true", help="also make one tiny Bedrock chat + embed call"
     )
     p.set_defaults(fn=cmd_doctor)
+
+    p = sub.add_parser(
+        "macro-event",
+        help='on-demand macro-event SOP: run --event "..." [--symbols A,B] [--dry-run] | list',
+    )
+    p.add_argument("action", choices=["run", "list"])
+    p.add_argument("--event", default="", help="run: what happened, in your words (trusted)")
+    p.add_argument("--symbols", default="", help="run: comma list; default = the hedge universe")
+    p.add_argument("--terms", default="", help="run: extra search terms for the stored events")
+    p.add_argument("--since-hours", type=float, default=None, help="run: events window (36)")
+    p.add_argument("--max-calls", type=int, default=None, help="run: at most N calls (4)")
+    p.add_argument("--horizon", type=int, default=None, help="run: default horizon sessions (2)")
+    p.add_argument("--dry-run", action="store_true", help="run: roll back DB writes, no file")
+    p.add_argument(
+        "--provider", default="", help="override SOVA_LLM_PROVIDER (bedrock|ollama|echo)"
+    )
+    p.set_defaults(fn=cmd_macro_event)
+
+    p = sub.add_parser(
+        "bars-audit", help="list close-to-close jumps that look like unadjusted splits"
+    )
+    p.add_argument("--days", type=int, default=150)
+    p.add_argument("--threshold", type=float, default=0.35, help="fraction, 0.35 = 35%%")
+    p.set_defaults(fn=cmd_bars_audit)
 
     args = parser.parse_args(argv)
     return args.fn(args)

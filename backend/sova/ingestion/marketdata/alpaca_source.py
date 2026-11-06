@@ -105,7 +105,10 @@ class AlpacaSource(MarketDataSource):
             params["symbols"] = pair
         else:
             url = f"{self.data_url}/v2/stocks/{to_stock_symbol(symbol)}/bars"
-            params.update(feed=self._feed, adjustment="raw")
+            # "split": prices divided / volumes multiplied through corporate splits, so a
+            # 3-for-1 does not print as a -67% day (SOXX, ITA 2026-11-05; KLAC, CRWD earlier;
+            # lessons/0020). Dividends stay unadjusted: closes are what the tape showed.
+            params.update(feed=self._feed, adjustment="split")
 
         bars: list[BarData] = []
         page_token: str | None = None
