@@ -248,7 +248,12 @@ def cmd_swarm(args: argparse.Namespace) -> int:
     from sova.worker.jobs import consume_swarms
 
     with session_scope() as session:
-        rep = consume_swarms(session, _llm_for(args), max_swarms=args.max)
+        rep = consume_swarms(
+            session,
+            _llm_for(args),
+            max_swarms=args.max,
+            max_age_h=get_settings().swarm_max_age_h,  # same ordering + expiry as the worker
+        )
     print(f"swarms={len(rep['swarms'])} failed={rep['failed']}")
     for r in rep["swarms"]:
         if "error" in r:
