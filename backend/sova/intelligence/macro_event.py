@@ -27,7 +27,9 @@ from sqlalchemy import or_, select
 
 from sova.config import REPO_ROOT
 from sova.execution import intraday
+from sova.execution.intraday import horizon_end_for
 from sova.intelligence.agents import ensure_agent, finish_run, start_run
+from sova.intelligence.bar_features import bar_stats
 from sova.intelligence.llm_json import call_structured
 from sova.intelligence.predictions import (
     PredictionSpec,

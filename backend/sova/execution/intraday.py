@@ -1,4 +1,7 @@
-"""...
+"""Intraday helpers shared by the execution engine, the backtest and hour-scale
+strategies: timeframe spans, the session clock (which session a timestamp belongs
+to, session-relative times such as "15:45" in the market's local zone), the
+opening range and its confirmation / stop rules, and the flatten deadline.
 
 Pure functions over datetimes and bar-like objects (anything with `ts`, `open`,
 `high`, `low`, `close`), so strategies can unit-test their intraday logic without
@@ -156,6 +159,7 @@ def flatten_deadline(
     return min(session.local(flat_by), structural)
 
 
+# ---------------------------------------------------------------- opening range
 @dataclass(frozen=True)
 class OpeningRange:
     high: Decimal
@@ -169,9 +173,45 @@ class OpeningRange:
         return self.high - self.low
 
 
+def opening_range(
+    bars: list[Any], session_open: datetime, minutes: int = 5, timeframe: str = "5m"
+) -> OpeningRange | None:
+    """High/low of the first `minutes` of the session from intraday bars stamped at
+    their start. None until every bar the window needs is present (a 5-minute range
+    needs one 5m bar or five 1m bars) — never computed from a partial window."""
+    span = timeframe_span(timeframe)
+    end = session_open + timedelta(minutes=minutes)
+    inside = [b for b in bars if session_open <= _aware(b.ts) < end]
+    needed = max(1, int(timedelta(minutes=minutes) / span))
+    if len(inside) < needed:
+        return None
+    return OpeningRange(
+        high=max(Decimal(b.high) for b in inside),
+        low=min(Decimal(b.low) for b in inside),
+        start=session_open,
+        end=end,
+        bars=len(inside),
+    )
+
+
+def confirms_direction(rng: OpeningRange, bar: Any, direction: str, on: str = "close") -> bool:
+    """A bar AFTER the opening range confirms `direction` ('long' | 'short') when it
+    breaks the range: `on='close'` needs the bar to close beyond the edge (fewer
+    false breaks); `on='extreme'` accepts a wick through it."""
+    if _aware(bar.ts) < rng.end:
+        return False  # a range bar cannot confirm its own range
+    if direction == "long":
+        px = Decimal(bar.close if on == "close" else bar.high)
+        return px > rng.high
+    if direction == "short":
+        px = Decimal(bar.close if on == "close" else bar.low)
+        return px < rng.low
+    return False
+
+
 def stop_hit(rng: OpeningRange, bar: Any, direction: str) -> bool:
-    """...
-..."""
+    """Stop = the opposite edge of the opening range: a long is stopped when the
+    underlying trades at/below the range low, a short at/above the range high."""
     if direction == "long":
         return Decimal(bar.low) <= rng.low
     if direction == "short":
@@ -198,3 +238,21 @@ def sessions_held(market: str, opened_at: datetime, now: datetime) -> int:
     if start > end:
         return 0
     return len(mcal.sessions_between(market, start, end))
+
+
+# ----------------------------------------------------------------- daily-bar horizons
+def known_cutoff(market: str, session: SessionWindow) -> datetime:
+    """Daily bars are stamped at local midnight of their session, so 'known before the
+    target session' means stamped before the target day's local midnight."""
+    tz = market_tz(market)
+    return datetime.combine(session.day, time(0), tzinfo=tz).astimezone(UTC)
+
+
+def horizon_end_for(market: str, session: SessionWindow, hold_sessions: int) -> datetime:
+    """Close of the `hold_sessions`-th session counting the target session as the first."""
+    days = mcal.sessions_between(market, session.day, session.day + timedelta(days=21))
+    if not days:
+        return session.close
+    day = days[min(max(int(hold_sessions), 1) - 1, len(days) - 1)]
+    win = session_for_day(market, day)
+    return win.close if win else session.close
