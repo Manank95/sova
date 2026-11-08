@@ -631,6 +631,31 @@ def check_cli(ctx: DoctorContext) -> list[Check]:
     return [Check("cli", WARN, "`sova` launcher not on PATH", "make install-cli")]
 
 
+def check_decisions(ctx: DoctorContext) -> list[Check]:
+    """Repeated risk-engine rejections (S4): the same (strategy, symbol, action, check)
+    refused >= 3 times in 24 h is a stuck strategy, not a working safety net."""
+    from sova.worker.status import repeated_rejections
+
+    try:
+        with ctx.sessions() as session:
+            rows = repeated_rejections(session)
+    except Exception as exc:
+        return [Check("decisions", SKIP, f"database not reachable: {type(exc).__name__}")]
+    if not rows:
+        return [Check("decisions", OK, "no decision rejected 3+ times in the last 24 h")]
+    worst = rows[0]
+    return [
+        Check(
+            "decisions",
+            WARN,
+            f"{len(rows)} repeated rejection(s); worst: {worst['strategy']} {worst['action']} "
+            f"{worst['symbol']} {worst['count']}x by {worst['checks']}",
+            "the strategy keeps proposing what risk refuses: fix the check or the strategy; "
+            "`sova worker status` lists them",
+        )
+    ]
+
+
 PROBES: list[Callable[[DoctorContext], list[Check]]] = [
     check_python,
     check_docker,
@@ -645,6 +670,7 @@ PROBES: list[Callable[[DoctorContext], list[Check]]] = [
     check_jobs,
     check_budget,
     check_strategies,
+    check_decisions,
     check_dashboard,
     check_cli,
 ]

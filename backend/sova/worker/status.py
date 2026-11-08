@@ -4,7 +4,7 @@ down (the heartbeat part still prints) and without a heartbeat (the DB part stil
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import and_, func, select
@@ -160,3 +160,48 @@ def render(
                 f"  {_fmt_age(r['seconds']):>7}  {note}"
             )
     return "\n".join(out), healthy
+
+
+def repeated_rejections(session, hours: int = 24, min_count: int = 3) -> list[dict]:
+    """Decisions the risk engine rejected again and again in the last `hours`: one row per
+    (strategy, symbol, action, failing check) seen >= `min_count` times. The write path still
+    records every rejection (the decisions table is the audit); this is the loud summary
+    `sova worker status` and `sova doctor` show so a stuck exit is noticed in a day, not in
+    25 (crypto_momentum's ETH/SOL closes, 66 identical rejections; lessons/0020, S4)."""
+    from collections import Counter
+
+    from sqlalchemy import select
+
+    from sova.models import Decision, Instrument, Signal, Strategy
+
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    rows = session.execute(
+        select(Decision, Instrument.symbol, Strategy.key)
+        .join(Instrument, Instrument.id == Decision.instrument_id)
+        .outerjoin(Signal, Signal.id == Decision.signal_id)
+        .outerjoin(Strategy, Strategy.id == Signal.strategy_id)
+        .where(Decision.status == "rejected", Decision.created_at >= since)
+    ).all()
+    counts: Counter = Counter()
+    for d, symbol, strategy_key in rows:
+        failed = sorted(
+            c.get("check", "?") for c in (d.risk_checks or []) if not c.get("passed", True)
+        )
+        counts[(strategy_key or "?", symbol, d.action, ",".join(failed) or "?")] += 1
+    return [
+        {"strategy": k[0], "symbol": k[1], "action": k[2], "checks": k[3], "count": n}
+        for k, n in sorted(counts.items(), key=lambda kv: -kv[1])
+        if n >= min_count
+    ]
+
+
+def render_repeated_rejections(rows: list[dict], hours: int = 24) -> list[str]:
+    if not rows:
+        return []
+    out = [f"REPEATED REJECTIONS (last {hours} h; the same decision refused again and again)"]
+    for r in rows:
+        out.append(
+            f"  WARN {r['strategy']} {r['action']} {r['symbol']}: {r['count']}x rejected by "
+            f"{r['checks']} - the strategy keeps asking and the risk engine keeps saying no"
+        )
+    return out

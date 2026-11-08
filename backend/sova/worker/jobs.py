@@ -4,13 +4,13 @@ under a per-job agent so the dashboard can show freshness and failures.
 Cadence is configuration: every cron string is a `SOVA_CRON_*` Settings field
 (config.py; rationale and the cost arithmetic in docs/operations.md). Defaults, UTC:
 - `ingest.news`  every 2 h at :00 (news strategies are latency-tolerant by design).
-
-- `embed`        02:20 / 11:20 / 22:20 - right after each triage pass.
-- `swarm`        02:25 / 11:25 / 22:25 - <= `swarm_max_per_run` (2) swarms per run and
-                 <= `swarm_daily_cap` (6) per UTC day (orchestrator runs are counted, so
-                 manual `sova swarm` / `sova research` runs count too but are not blocked).
-                 Highest triage importance first; queued items older than
-                 `swarm_max_age_h` (36) expire unresearched (lessons/0019).
+- `intelligence.pass`  02:05 / 11:05 / 22:05 (`cron_triage`) - ONE sequential job: triage
+                 (<= `triage_limit` events) -> embed -> research swarms (<= `swarm_max_per_run`,
+                 highest triage importance first, items older than `swarm_max_age_h` expire;
+                 lessons/0019) -> decision shadow. Each step records its own agent run
+                 (`triage.job`, `embeddings.job`, `swarm.consumer`, `decision.shadow.job`) and
+                 commits on its own; a failing step is recorded and the next still runs. One
+                 job instead of four minute-offset crons: nothing can overlap (lessons/0013).
 
 Bars (UTC):
 - `bars.us`          21:15 weekdays — 1d bars for USD equities/ETFs/indices/futures.
@@ -299,41 +299,10 @@ def consume_swarms(
     }
 
 
-def swarm_budget(used_today: int, daily_cap: int, per_run: int) -> int:
-    """Swarms this run may start: the per-run cap, never more than what the daily cap
-    leaves (0 when the day is spent)."""
-    return max(0, min(int(per_run), int(daily_cap) - int(used_today)))
-
-
-def swarms_run_today(session, now: datetime | None = None) -> int:
-    """Research swarms started today (UTC) by anyone: orchestrator parent runs, whether
-    the worker, `sova swarm`, `sova research` or a retrodiction started them."""
-    from sova.intelligence.agents import ORCHESTRATOR_KEY
-
-    now = now or datetime.now(UTC)
-    day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    return int(
-        session.execute(
-            select(func.count(AgentRun.id))
-            .join(Agent, Agent.id == AgentRun.agent_id)
-            .where(Agent.key == ORCHESTRATOR_KEY, AgentRun.started_at >= day_start)
-        ).scalar_one()
-    )
-
-
-def swarm_allowance(
-    session, settings: Settings | None = None, now: datetime | None = None
-) -> tuple[int, int]:
-    """(swarms this run may start, swarms already started today)."""
-    s = settings or get_settings()
-    used = swarms_run_today(session, now)
-    return swarm_budget(used, s.swarm_daily_cap, s.swarm_max_per_run), used
-
-
 def pending_swarm_messages(session) -> int:
     """Unclaimed `event.triaged` messages: the research backlog. Items older than
-    `swarm_max_age_h` expire at the next consumer run, so a growing number here means
-    the cap is below the inflow of fresh high-importance events (docs/operations.md)."""
+    `swarm_max_age_h` expire at the next pass, so a growing number here means
+    `swarm_max_per_run` is below the inflow of fresh high-importance events."""
     from sova.models import AgentMessage
 
     return int(
@@ -346,31 +315,25 @@ def pending_swarm_messages(session) -> int:
 
 
 def job_swarm_consumer(max_swarms: int | None = None) -> None:
-    """Consume `event.triaged` messages and run research swarms (LLM-heavy). Capped per
-    run (`swarm_max_per_run`, or `max_swarms` if smaller) and per UTC day
-    (`swarm_daily_cap`), and skipped when the daily LLM budget is exhausted."""
+    """Consume `event.triaged` messages and run research swarms (LLM-heavy): at most
+    `swarm_max_per_run` per run (or `max_swarms` if smaller), highest importance first,
+    stale items expired; skipped when the daily LLM budget is exhausted. The USD budget
+    (`budget_guard`) is the only spend cap - the former per-day swarm count was a second
+    cap on the same thing (docs/simplification-candidates.md S2)."""
     from sova.intelligence.cost import budget_guard
 
     def run(session):
         settings = get_settings()
         if not budget_guard(session, "swarm"):
             return {"swarms": [], "failed": 0, "skipped": BUDGET_SKIP}
-        allowed, used = swarm_allowance(session, settings)
+        allowed = int(settings.swarm_max_per_run)
         if max_swarms is not None:
             allowed = min(allowed, max(0, int(max_swarms)))
-        daily = {"used_today": used, "cap": settings.swarm_daily_cap}
         if allowed <= 0:
-            return {
-                "swarms": [],
-                "failed": 0,
-                "skipped": f"daily swarm cap reached ({used}/{settings.swarm_daily_cap})",
-                "daily": daily,
-                "pending": pending_swarm_messages(session),
-            }
+            return {"swarms": [], "failed": 0, "skipped": "swarm_max_per_run is 0"}
         out = consume_swarms(
             session, _llm(), max_swarms=allowed, max_age_h=settings.swarm_max_age_h
         )
-        out["daily"] = daily
         out["pending"] = pending_swarm_messages(session)
         return out
 
@@ -389,13 +352,34 @@ def job_score() -> None:
     _record_run("scorer.job", "Retrospection scorer", run)
 
 
+INTELLIGENCE_STEPS = ("triage", "embed", "swarm", "decision_shadow")
+
+
+def job_intelligence_pass() -> None:
+    """One sequential LLM pass: triage -> embed -> research swarms -> decision shadow.
+    Every step is its own recorded run (`triage.job`, `embeddings.job`, `swarm.consumer`,
+    `decision.shadow.job`) with its own transaction and budget check; a step that raises
+    is logged and the next one still runs. Sequential by construction, so the four jobs
+    can never overlap on the events table (lessons/0013) and there is one cron string
+    (`SOVA_CRON_TRIAGE`) instead of four minute offsets."""
+    steps = (
+        ("triage", job_triage),
+        ("embed", job_embed),
+        ("swarm", job_swarm_consumer),
+        ("decision_shadow", job_decision_shadow),
+    )
+    for name, step in steps:
+        try:
+            step()
+        except Exception:  # _record_run already recorded the failed run; keep going
+            log.exception("intelligence pass: step %s raised; continuing", name)
+
+
 def register_intelligence_jobs(scheduler: SchedulerPort, settings: Settings | None = None) -> None:
-    """Three LLM passes a day by default (SOVA_CRON_TRIAGE / _EMBED / _SWARM); the old
-    twice-an-hour rhythm is one .env change away (docs/operations.md)."""
+    """Three LLM passes a day by default (`SOVA_CRON_TRIAGE`: 02:05 / 11:05 / 22:05 UTC),
+    each one sequential job; the old twice-an-hour rhythm is one .env change away."""
     s = settings or get_settings()
-    scheduler.add_cron_job("triage", s.cron_triage, job_triage)  # 5 min after an ingest
-    scheduler.add_cron_job("embed", s.cron_embed, job_embed)  # after triage (~5 min)
-    scheduler.add_cron_job("swarm", s.cron_swarm, job_swarm_consumer)  # after embed; capped
+    scheduler.add_cron_job("intelligence.pass", s.cron_triage, job_intelligence_pass)
     scheduler.add_cron_job("score", s.cron_score, job_score)  # after all closes
 
 
@@ -421,10 +405,3 @@ def job_decision_shadow(limit: int | None = None) -> None:
         return shadow_score(session, provider, events, settings=settings).as_dict()
 
     _record_run("decision.shadow.job", "Decision shadow job", run)
-
-
-def register_decision_jobs(scheduler: SchedulerPort, settings: Settings | None = None) -> None:
-    """`decision.shadow` at :35 after each triage (:05) / embed (:20) pass
-    (SOVA_CRON_DECISION_SHADOW); a no-op run without a TypeSafe key."""
-    s = settings or get_settings()
-    scheduler.add_cron_job("decision.shadow", s.cron_decision_shadow, job_decision_shadow)

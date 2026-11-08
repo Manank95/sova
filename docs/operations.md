@@ -20,10 +20,7 @@ computation from Saturday 2026-10-31 in `tests/test_scheduler_cron.py`.
 | UTC | Job | Setting | Manual equivalent |
 |---|---|---|---|
 | every 2 h at :00 | `ingest.news`: news/OSINT ingest | `SOVA_CRON_NEWS_INGEST` | `make ingest` (`sova ingest --hours N`) |
-| 02:05 / 11:05 / 22:05 | `triage`: LLM triage of the newest ≤150 untriaged events (≈ $0.37 per full pass) | `SOVA_CRON_TRIAGE`, `SOVA_TRIAGE_LIMIT` | `sova triage --limit N` |
-| 02:20 / 11:20 / 22:20 | `embed`: embeddings (≤500), duplicate collapse, history links | `SOVA_CRON_EMBED`, `SOVA_EMBED_LIMIT` | `make embed` |
-| 02:25 / 11:25 / 22:25 | `swarm`: research swarms, ≤2 per run and ≤6 per UTC day (≈ $0.14 each) | `SOVA_CRON_SWARM`, `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_DAILY_CAP` | `make swarm-smoke` / `sova swarm --max N` |
-| 02:35 / 11:35 / 22:35 | `decision.shadow`: the Jev decision model answers the triage pre-filter questions for every event triaged since yesterday (one call per event, ≈ $0.00005) and records them NEXT TO triage's verdict — a shadow A/B that never changes a verdict; a no-op without `SOVA_TYPESAFE_API_KEY` (docs/research/jev-typesafe-2026-10.md) | `SOVA_CRON_DECISION_SHADOW`, `SOVA_DECISION_DAILY_CAP`, `SOVA_DECISION_SHADOW_ENABLED` | `make decision-shadow` (`sova decision shadow --limit N`); read it with `make decision-compare` |
+| 02:05 / 11:05 / 22:05 | `intelligence.pass`: ONE sequential job (2026-11-07, S1) — triage of the newest ≤150 untriaged events (≈ $0.37 per full pass) → embeddings (≤500), duplicate collapse, history links → research swarms (≤2 per pass, ≈ $0.14 each; highest triage importance first, items queued > 36 h expire; lessons/0019) → Jev decision shadow (one call per triaged event, ≈ $0.00005, only with a TypeSafe key). Each step records its own agent run (`triage.job`, `embeddings.job`, `swarm.consumer`, `decision.shadow.job`); a failing step is recorded and the next still runs | `SOVA_CRON_TRIAGE`, `SOVA_TRIAGE_LIMIT`, `SOVA_EMBED_LIMIT`, `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_MAX_AGE_H` | `sova triage --limit N` / `make embed` / `sova swarm --max N` / `sova decision shadow` |
 | 00:10 daily | crypto + forex daily bars | `SOVA_CRON_BARS_24X7_DAILY` | `sova bars <symbol>` |
 | 05 past every 4 h | crypto + forex hourly bars | `SOVA_CRON_BARS_24X7` | `sova bars <symbol> --timeframe 1h` |
 | 10:15 Mon–Fri | India daily bars (after NSE close) | `SOVA_CRON_BARS_IN` | `sova bars <symbol>` |
@@ -56,13 +53,14 @@ or multiple times?"):
   on 2026-11-04 it researched Nov 2 earnings transcripts while the midterm sweep waited
   (lessons/0019). The run output reports `pending` and `expired`; a steadily non-zero
   `expired` means fresh high-importance events outrun the cap — raise
-  `SOVA_SWARM_DAILY_CAP`, not the cadence. For an outcome you want researched *now*, run
+  `SOVA_SWARM_MAX_PER_RUN`, not the cadence. For an outcome you want researched *now*, run
   `sova research <event_id>` or the owner SOP `sova macro-event run --event "..."` (below).
 
-Old rhythm (news every 15 min, triage :10/:40, embed :20/:50, swarm hourly ≤3) in `.env`:
+Old rhythm (news every 15 min, an intelligence pass twice an hour) in `.env`:
 `SOVA_CRON_NEWS_INGEST="*/15 * * * *"`, `SOVA_CRON_TRIAGE="10,40 * * * *"`,
-`SOVA_CRON_EMBED="20,50 * * * *"`, `SOVA_CRON_SWARM="25 * * * *"`, `SOVA_TRIAGE_LIMIT=60`,
-`SOVA_SWARM_MAX_PER_RUN=3`, `SOVA_SWARM_DAILY_CAP=72`; then `make worker-restart`.
+`SOVA_TRIAGE_LIMIT=60`, `SOVA_SWARM_MAX_PER_RUN=3`; then `make worker-restart`. (The separate
+embed / swarm / decision-shadow crons and the per-day swarm cap were removed on 2026-11-07,
+S1/S2: the pass is sequential and the USD budget is the spend cap.)
 
 Phase 4 jobs (only tick strategies in `paper` status; everything is idle while a
 strategy sits in `backtest`):
@@ -344,11 +342,12 @@ Check: `docker exec fin-claude-db-1 psql -U sova -c "select pg_size_pretty(pg_da
 `sova agents list` prints, per agent, the DB override (`agents.default_model`), the model the agent
 would call right now and where that comes from, runs and priced spend over the window. `sova agents
 set-model <agent_key> <model_id|default>` writes `agents.default_model` and audits
-`agent.model_changed`; the next run of that agent uses it (no restart). Precedence, first hit wins:
+`agent.model_changed`; the next run of that agent uses it (no restart). Two levels, first hit wins
+(2026-11-07, S5: the env map `SOVA_MODEL_OVERRIDES`, the `SOVA_DAILY_PICKS_MODEL` alias and the
+per-strategy `config.llm_model` level were removed):
 
 1. `agents.default_model` (DB; `sova agents set-model`)
-4. `strategies.config.llm_model` (per-strategy config, where the strategy has one)
-5. the provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_OLLAMA_CHAT_MODEL` on ollama
+2. the provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_OLLAMA_CHAT_MODEL` on ollama
 
 Before switching: the IAM user may only invoke the ARNs in `docs/ops/iam-bedrock-policy.json`
 (today: `anthropic.claude-haiku-4-5-20251001-v1:0`, `anthropic.claude-haiku-5-5` as foundation
@@ -604,3 +603,19 @@ after any bars backfill; `^VIX` and the 3x ETFs showing up on a crash day is nor
 
 Code changes to the worker (jobs, risk engine, adapters) need `make worker-up` (rebuilds the
 image); `make worker-restart` only re-reads `.env`.
+
+## Simplifications landed 2026-11-07 (docs/simplification-candidates.md S1–S6, S9-alt)
+
+- **S1** one `intelligence.pass` job instead of four minute-offset crons (table above).
+- **S2** no per-day swarm cap: `SOVA_SWARM_MAX_PER_RUN` per pass + `SOVA_LLM_DAILY_BUDGET_USD`.
+- **S3** baselines out of `paper-main`: `sova paper flatten <strategy>` closes every open paper
+  position of one strategy through the normal engine path (the sim broker defers to the next
+  open when the market is closed; `paper.fill` executes them), then `sova paper promote <strategy>
+  --to retired`. Done for `baseline_momentum` (GLD/IWM/QQQ sells deferred to the 2026-11-09 open).
+  `null_buy_hold`, `null_random`, `momentum_us` stay at `backtest` for the harness only.
+- **S4** `sova worker status` (`make worker-status`) and `sova doctor` print a WARN for any
+  (strategy, symbol, action, failing check) rejected 3+ times in 24 h — a stuck strategy, not a
+  working safety net. The decisions table still records every rejection.
+- **S5** model routing is two levels: `sova agents set-model` (DB) > `SOVA_BEDROCK_MODEL_ID`.
+- **B47** crypto entries are capped by notional (`liquidity_crypto_notional_usd`, default 5000,
+  risk_limits field `usd`) instead of % of venue ADV; exits always pass.

@@ -465,23 +465,28 @@ def test_instrument_constraints_max_holding_and_session_window(db_session):
 
 def test_liquidity_vs_adv_and_fails_closed_without_volume(db_session):
     w = _world(db_session, bars=False)
-    _bars(db_session, w.instrument, volume="1000")
+    etf = _instrument(db_session, w.nonce + "A", asset_class="etf")  # % of ADV (crypto: B47)
+    _bars(db_session, etf, volume="1000")
     engine = RiskEngine(db_session)
     r = _result(
-        engine.evaluate(_proposal(w, "1000", quantity=Decimal("100")), now=NOW), "liquidity"
+        engine.evaluate(_proposal(w, "1000", inst=etf, quantity=Decimal("100")), now=NOW),
+        "liquidity",
     )
     assert not r.passed and "10.00% of 20-day ADV 1000" in r.detail
-    r = _result(engine.evaluate(_proposal(w, "1000", quantity=Decimal("10")), now=NOW), "liquidity")
+    r = _result(
+        engine.evaluate(_proposal(w, "1000", inst=etf, quantity=Decimal("10")), now=NOW),
+        "liquidity",
+    )
     assert r.passed
     # no quantity: derived from notional / latest close (100) -> 60 units = 6%
-    r = _result(engine.evaluate(_proposal(w, "6000"), now=NOW), "liquidity")
+    r = _result(engine.evaluate(_proposal(w, "6000", inst=etf), now=NOW), "liquidity")
     assert not r.passed and "6.00%" in r.detail
     db_session.add(RiskLimit(portfolio_id=None, key="liquidity_pct_adv", value={"pct": 10}))
     db_session.flush()
-    r = _result(engine.evaluate(_proposal(w, "6000"), now=NOW), "liquidity")
+    r = _result(engine.evaluate(_proposal(w, "6000", inst=etf), now=NOW), "liquidity")
     assert r.passed and "limit 10%" in r.detail
 
-    novol = _instrument(db_session, w.nonce + "V")
+    novol = _instrument(db_session, w.nonce + "V", asset_class="etf")
     _bars(db_session, novol, volume=None)
     r = _result(engine.evaluate(_proposal(w, "10", inst=novol), now=NOW), "liquidity")
     assert not r.passed and "no volume data" in r.detail
@@ -731,12 +736,87 @@ def test_liquidity_limit_applies_to_entries_not_closing_trades(db_session):
     """An exit must never be trapped by the ADV cap (crypto_momentum could not leave
     ETH/SOL for 25 days because Alpaca reports venue-only crypto volume; lessons/0020)."""
     w = _world(db_session, bars=False)
-    _bars(db_session, w.instrument, volume="1000")
-    _hold(db_session, w, w.instrument, "500", "100")  # 500 units held = 50% of ADV
+    etf = _instrument(db_session, w.nonce + "E", asset_class="etf")  # % of ADV applies
+    _bars(db_session, etf, volume="1000")
+    _hold(db_session, w, etf, "500", "100")  # 500 units held = 50% of ADV
     engine = RiskEngine(db_session)
-    sell = _proposal(w, "50000", side="sell", quantity=Decimal("500"))
+    sell = _proposal(w, "50000", side="sell", inst=etf, quantity=Decimal("500"))
     r = _result(engine.evaluate(sell, now=NOW), "liquidity")
     assert r.passed and "closing trade" in r.detail
-    buy = _proposal(w, "50000", quantity=Decimal("500"))
+    buy = _proposal(w, "50000", inst=etf, quantity=Decimal("500"))
     r = _result(engine.evaluate(buy, now=NOW), "liquidity")
     assert not r.passed and "50.00% of 20-day ADV" in r.detail
+
+
+def test_crypto_entries_use_a_notional_cap_not_venue_adv(db_session):
+    """B47: Alpaca's crypto volume is venue-only, so % of ADV is noise for crypto. Entries
+    are capped by notional (`liquidity_crypto_notional_usd`, default 5000); exits pass."""
+    w = _world(db_session, bars=False)  # the world instrument is asset_class crypto
+    _bars(db_session, w.instrument, volume="10")  # a 10-unit "ADV" would refuse everything
+    engine = RiskEngine(db_session)
+    r = _result(engine.evaluate(_proposal(w, "4000"), now=NOW), "liquidity")
+    assert r.passed and "notional cap 5000" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "6000"), now=NOW), "liquidity")
+    assert not r.passed and "6000.00" in r.detail
+    db_session.add(
+        RiskLimit(portfolio_id=None, key="liquidity_crypto_notional_usd", value={"usd": 8000})
+    )
+    db_session.flush()
+    r = _result(engine.evaluate(_proposal(w, "6000"), now=NOW), "liquidity")
+    assert r.passed and "cap 8000" in r.detail
+    # quantity-only proposals derive the notional from the latest close (100)
+    r = _result(engine.evaluate(_proposal(w, "0", quantity=Decimal("90")), now=NOW), "liquidity")
+    assert not r.passed and "9000.00" in r.detail
+
+
+def test_repeated_rejections_summary_groups_identical_refusals(db_session):
+    """S4: the same decision refused again and again is surfaced once, loudly, by
+    `sova worker status` / `sova doctor` instead of growing the decisions table silently."""
+    from sova.models import Decision, Signal
+    from sova.worker.status import render_repeated_rejections, repeated_rejections
+
+    w = _world(db_session, bars=False)
+    sig = Signal(
+        strategy_id=w.strategy.id,
+        instrument_id=w.instrument.id,
+        action="close",
+        strength=Decimal("1"),
+        horizon="hours",
+        rationale="test",
+    )
+    db_session.add(sig)
+    db_session.flush()
+    checks = [
+        {"check": "sizing", "passed": True, "detail": "ok"},
+        {"check": "liquidity", "passed": False, "detail": "6% of ADV"},
+    ]
+    for _ in range(3):
+        db_session.add(
+            Decision(
+                portfolio_id=w.portfolio.id,
+                signal_id=sig.id,
+                instrument_id=w.instrument.id,
+                decided_by_kind="system",
+                decided_by_id="test",
+                action="close",
+                quantity=Decimal("1"),
+                notional=Decimal("100"),
+                reason="rejected by: liquidity",
+                risk_checks=checks,
+                status="rejected",
+            )
+        )
+    db_session.flush()
+    rows = [r for r in repeated_rejections(db_session) if r["symbol"] == w.instrument.symbol]
+    assert rows == [
+        {
+            "strategy": w.strategy.key,
+            "symbol": w.instrument.symbol,
+            "action": "close",
+            "checks": "liquidity",
+            "count": 3,
+        }
+    ]
+    text = "\n".join(render_repeated_rejections(rows))
+    assert "WARN" in text and "3x rejected by liquidity" in text
+    assert render_repeated_rejections([]) == []

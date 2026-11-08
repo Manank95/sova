@@ -583,6 +583,28 @@ def cmd_paper(args: argparse.Namespace) -> int:
             return 0
 
         portfolio = pf.ensure_default_portfolio(session)
+        if args.action == "flatten":
+            # Close every open paper position of one strategy through the normal engine
+            # path (close decisions -> orders; the sim broker defers to the next open when
+            # the market is closed, `paper.fill` executes them). Owner tool for retiring a
+            # strategy that holds positions nobody manages (S3: the baselines).
+            if not args.strategy_key:
+                print("paper flatten needs a strategy key")
+                return 2
+            engine = _paper_engine(session, portfolio, args.broker, now, args.allow_closed)
+            rep = engine.flatten(args.strategy_key, now=now, reason="owner flatten (sova paper)")
+            print(
+                f"{rep.strategy_key}: signals={rep.signals} approved={rep.approved} "
+                f"rejected={rep.rejected} filled={rep.filled} pending={rep.pending} "
+                f"unfilled={rep.unfilled}"
+            )
+            for did in rep.decision_ids:
+                d = session.get(Decision, did)
+                sym = session.get(Instrument, d.instrument_id).symbol
+                print(f"  {d.status:<9} {d.action:<9} {sym:<8} qty={d.quantity}")
+            for n in rep.notes:
+                print(f"  note: {n}")
+            return 0
         if args.action in ("run", "fill"):
             if args.action == "run" and not args.strategy_key:
                 print("paper run needs a strategy key (see `sova paper init`)")
@@ -1376,13 +1398,21 @@ def cmd_worker(args: argparse.Namespace) -> int:
     beat = hb.read_heartbeat(path)
     last_runs: list[dict] | None = None
     db_error = None
+    repeated: list[dict] = []
     try:
         with session_scope() as session:
             last_runs = ws.last_runs_per_job(session, limit=args.limit)
+            try:
+                repeated = ws.repeated_rejections(session)
+            except Exception as exc:  # a summary, never a reason to hide the status table
+                repeated = []
+                logging.getLogger("sova.cli").debug("repeated_rejections unavailable: %s", exc)
     except Exception as exc:
         db_error = f"{type(exc).__name__}: {str(exc).splitlines()[0][:160]}"
     text, healthy = ws.render(beat, path, last_runs, db_error=db_error, max_age_s=args.max_age)
     print(text)
+    for line in ws.render_repeated_rejections(repeated):
+        print(line)
     return 0 if healthy else 1
 
 
@@ -1697,7 +1727,13 @@ def _forecast_compare(args: argparse.Namespace) -> int:
 def cmd_agents(args: argparse.Namespace) -> int:
     """Model routing for every model-calling agent (intelligence/models.py).
 
-"""
+    `sova agents list [--all] [--days N]` prints, per agent: key, kind, the DB override
+    (`agents.default_model`), the model it would call right now and where that comes from
+    (db | provider_default), runs and priced spend in the last N days (`cost.spend`, list
+    prices).
+    `sova agents set-model <agent_key> <model_id|default>` writes `agents.default_model`
+    ("default" clears it) and audits `agent.model_changed`. Precedence: DB > provider default.
+    """
     from sova.intelligence.models import AGENT_REGISTRY, list_agents, set_agent_model
 
     settings = get_settings()
@@ -1720,9 +1756,8 @@ def cmd_agents(args: argparse.Namespace) -> int:
 
         default_model = provider_default_model(settings) or "-"
         print(
-            f"provider {settings.llm_provider}, default model {default_model}; "
-            f"SOVA_MODEL_OVERRIDES={settings.model_overrides or '-'}; change one agent with "
-            "`sova agents set-model <agent_key> <model_id|default>`"
+            f"provider {settings.llm_provider}, default model {default_model}; change one agent "
+            "with `sova agents set-model <agent_key> <model_id|default>` (DB override > default)"
             + ("" if args.all else "; --all lists every agents row")
         )
         return 0
@@ -1981,7 +2016,7 @@ def main(argv: list[str] | None = None) -> int:
         "paper",
         help="paper portfolio: init | run <strategy> | fill | status | promote <strategy>",
     )
-    p.add_argument("action", choices=["init", "run", "fill", "status", "promote"])
+    p.add_argument("action", choices=["init", "run", "fill", "status", "promote", "flatten"])
     p.add_argument("strategy_key", nargs="?")
     p.add_argument(
         "--broker",

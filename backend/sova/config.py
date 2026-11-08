@@ -120,13 +120,9 @@ class Settings(BaseSettings):
     # News strategies are latency-tolerant by design (hours-months horizons), so the
     # LLM-touching jobs run three times a day instead of twice an hour (owner decision
     # 2026-10-11). The old rhythm is one .env change away: SOVA_CRON_NEWS_INGEST="*/15 * * * *",
-    # SOVA_CRON_TRIAGE="10,40 * * * *", SOVA_CRON_EMBED="20,50 * * * *",
-    # SOVA_CRON_SWARM="25 * * * *".
+    # SOVA_CRON_TRIAGE="10,40 * * * *".
     cron_news_ingest: str = "0 */2 * * *"
-    # :05 so a pass never overlaps the :00 ingest on the same `events` rows (lessons/0013).
     cron_triage: str = "5 2,11,22 * * *"
-    cron_embed: str = "20 2,11,22 * * *"  # right after triage (150 events take ~5 min)
-    cron_swarm: str = "25 2,11,22 * * *"  # right after embed; capped per run and per day
     cron_score: str = "0 23 * * *"
     cron_bars_us: str = "15 21 * * 1-5"
     cron_bars_in: str = "15 10 * * 1-5"
@@ -134,8 +130,7 @@ class Settings(BaseSettings):
     cron_bars_24x7_daily: str = "10 0 * * *"
     triage_limit: int = 150  # events per triage pass (15 per LLM call -> 10 calls)
     embed_limit: int = 500  # events per embed pass; must cover a full triage pass
-    swarm_daily_cap: int = 6  # research swarms per UTC day (worker + CLI runs counted)
-    swarm_max_per_run: int = 2  # per consumer run: 3 passes x 2 = the daily cap, ~8 min
+    swarm_max_per_run: int = 2  # research swarms per pass (3 passes -> 6 a day, ~$0.14 each)
 
     # --- LLM cost (intelligence/cost.py; `sova cost`, GET /api/v0/cost) ---
     # Today's spend (UTC) is summed from agent_runs at LIST prices; every LLM-calling job
@@ -158,7 +153,6 @@ class Settings(BaseSettings):
     typesafe_model: str = "jev-latest"  # pin "jev-1.13.0" to freeze behaviour across releases
     decision_shadow_enabled: bool = True
     decision_daily_cap: int = 600  # events per UTC day sent to Jev in shadow mode
-    cron_decision_shadow: str = "35 2,11,22 * * *"  # after triage (:05) and embed (:20)
     # Jev list price (docs.typesafe.ai/models, 2026-10-12): $0.042 per M INPUT tokens,
     # output free. Override to match the TypeSafe dashboard; cost.price_for reads these.
     typesafe_price_in_per_m: float = 0.042
@@ -188,17 +182,6 @@ class Settings(BaseSettings):
     worker_db_wait_s: int = 300
     worker_heartbeat_interval_s: int = 60
 
-    model_overrides: str = ""
-
-
-    @property
-    def model_override_map(self) -> dict[str, str]:
-        out: dict[str, str] = {}
-        for item in str(self.model_overrides or "").split(","):
-            key, sep, value = item.partition("=")
-            if sep and key.strip() and value.strip():
-                out[key.strip()] = value.strip()
-        return out
 
     # --- Gateway / hosted readiness (sova.gateway, sova.api.auth;
     # docs/design/deployment-shapes.md) ---

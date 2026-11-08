@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sova.config import Settings
 from sova.ingestion.news.alphavantage_news import AlphaVantageNewsSource
 from sova.intelligence import cost
-from sova.intelligence.agents import ORCHESTRATOR_KEY, ensure_agent, finish_run, start_run
+from sova.intelligence.agents import ensure_agent, finish_run, start_run
 from sova.models import AuditLog, Source
 from sova.providers.base import NewsSource, SourceCheck, SourceNotEntitled, SourceUnavailable
 from sova.worker import jobs
@@ -56,9 +56,10 @@ def _crons(settings) -> dict[str, str]:
 def test_default_cadence_is_three_llm_passes_a_day():
     crons = _crons(SETTINGS)
     assert crons["ingest.news"] == "0 */2 * * *"
-    assert crons["triage"] == "5 2,11,22 * * *"
-    assert crons["embed"] == "20 2,11,22 * * *"
-    assert crons["swarm"] == "25 2,11,22 * * *"
+    # one sequential pass (triage -> embed -> swarms -> decision shadow) per LLM slot
+    assert crons["intelligence.pass"] == "5 2,11,22 * * *"
+    assert "triage" not in crons and "embed" not in crons and "swarm" not in crons
+    assert "decision.shadow" not in crons
     assert crons["score"] == "0 23 * * *"
     # bars unchanged
     assert crons["bars.us"] == "15 21 * * 1-5" and crons["bars.in"] == "15 10 * * 1-5"
@@ -66,28 +67,37 @@ def test_default_cadence_is_three_llm_passes_a_day():
     for cron in crons.values():  # every default must be a valid crontab for APScheduler
         CronTrigger.from_crontab(cron, timezone="UTC")
     assert SETTINGS.triage_limit == 150 and SETTINGS.embed_limit == 500
-    assert SETTINGS.swarm_daily_cap == 6 and SETTINGS.swarm_max_per_run == 2
+    assert SETTINGS.swarm_max_per_run == 2 and SETTINGS.swarm_max_age_h == 36.0
     assert SETTINGS.llm_daily_budget_usd == 3.0 and SETTINGS.llm_budget_hard_stop is True
 
 
 def test_old_cadence_is_reachable_via_settings():
     old = SETTINGS.model_copy(
-        update={
-            "cron_news_ingest": "*/15 * * * *",
-            "cron_triage": "10,40 * * * *",
-            "cron_embed": "20,50 * * * *",
-            "cron_swarm": "25 * * * *",
-        }
+        update={"cron_news_ingest": "*/15 * * * *", "cron_triage": "10,40 * * * *"}
     )
     crons = _crons(old)
-    assert crons["ingest.news"] == "*/15 * * * *" and crons["triage"] == "10,40 * * * *"
-    assert crons["embed"] == "20,50 * * * *" and crons["swarm"] == "25 * * * *"
-    # the registered callables are the job functions, unchanged names
+    assert crons["ingest.news"] == "*/15 * * * *"
+    assert crons["intelligence.pass"] == "10,40 * * * *"
     sched = FakeScheduler()
     jobs.register_intelligence_jobs(sched, old)
-    assert sched.jobs["triage"][1] is jobs.job_triage
-    assert sched.jobs["embed"][1] is jobs.job_embed
-    assert sched.jobs["swarm"][1] is jobs.job_swarm_consumer
+    assert sched.jobs["intelligence.pass"][1] is jobs.job_intelligence_pass
+
+
+def test_intelligence_pass_runs_every_step_and_survives_a_failing_one(monkeypatch):
+    """S1 (docs/simplification-candidates.md): one sequential job replaces four crons with
+    minute offsets; a step that raises is logged and the next step still runs."""
+    order: list[str] = []
+    monkeypatch.setattr(jobs, "job_triage", lambda: order.append("triage"))
+
+    def boom():
+        order.append("embed")
+        raise RuntimeError("embed exploded")
+
+    monkeypatch.setattr(jobs, "job_embed", boom)
+    monkeypatch.setattr(jobs, "job_swarm_consumer", lambda: order.append("swarm"))
+    monkeypatch.setattr(jobs, "job_decision_shadow", lambda: order.append("shadow"))
+    jobs.job_intelligence_pass()
+    assert order == ["triage", "embed", "swarm", "shadow"]
 
 
 def test_triage_and_embed_jobs_use_the_settings_limits_and_the_budget_guard(monkeypatch):
@@ -136,25 +146,10 @@ def test_triage_and_embed_jobs_use_the_settings_limits_and_the_budget_guard(monk
 
 
 # ---------------------------------------------------------------- swarm cap
-def test_swarm_budget_math():
-    assert jobs.swarm_budget(used_today=0, daily_cap=6, per_run=2) == 2
-    assert jobs.swarm_budget(5, 6, 2) == 1
-    assert jobs.swarm_budget(6, 6, 2) == 0
-    assert jobs.swarm_budget(9, 6, 2) == 0  # manual runs can overshoot; never negative
-    assert jobs.swarm_budget(0, 6, 10) == 6  # per-run never exceeds the day
-
-
 @requires_db
-def test_swarm_consumer_respects_the_daily_cap(db_session, monkeypatch):
-    before = jobs.swarms_run_today(db_session)  # live DB may already hold today's swarms
-    orch = ensure_agent(db_session, ORCHESTRATOR_KEY, "Orchestrator", "orchestrator")
-    for _ in range(2):
-        finish_run(start_run(db_session, orch, "event", {"swarm": "research"}), output={})
-    db_session.flush()
-    assert jobs.swarms_run_today(db_session) == before + 2
-    settings = SETTINGS.model_copy(update={"swarm_daily_cap": before + 3, "swarm_max_per_run": 2})
-    assert jobs.swarm_allowance(db_session, settings) == (1, before + 2)
-
+def test_swarm_consumer_respects_the_per_run_cap(db_session, monkeypatch):
+    """S2: the per-pass count and the USD budget are the only caps (no per-day swarm count)."""
+    settings = SETTINGS.model_copy(update={"swarm_max_per_run": 1})
     captured: dict = {}
     monkeypatch.setattr(
         jobs, "_record_run", lambda key, name, fn: captured.update(out=fn(db_session))
@@ -174,21 +169,17 @@ def test_swarm_consumer_respects_the_daily_cap(db_session, monkeypatch):
     )
     jobs.job_swarm_consumer()
     out = captured["out"]
-    assert out["max"] == 1 and out["daily"] == {"used_today": before + 2, "cap": before + 3}
+    assert out["max"] == 1 and "daily" not in out
     assert out["max_age_h"] == settings.swarm_max_age_h  # stale queue items expire first
     assert isinstance(out["pending"], int)
-    # an explicit smaller max_swarms wins; a bigger one does not
+    captured.clear()
     jobs.job_swarm_consumer(max_swarms=0)
-    assert captured["out"]["skipped"].startswith("daily swarm cap reached") or (
-        captured["out"].get("max") == 0
-    )
-    # the day is spent -> skipped, no consume
-    finish_run(start_run(db_session, orch, "event", {"swarm": "research"}), output={})
-    db_session.flush()
-    monkeypatch.setattr(jobs, "consume_swarms", lambda *a, **k: pytest.fail("cap ignored"))
-    jobs.job_swarm_consumer()
-    assert "daily swarm cap reached" in captured["out"]["skipped"]
-    # budget exhausted -> skipped before the cap is even consulted
+    assert captured["out"]["skipped"] == "swarm_max_per_run is 0"
+    # an explicit bigger max_swarms does not raise the per-run cap
+    jobs.job_swarm_consumer(max_swarms=5)
+    assert captured["out"]["max"] == 1
+    # budget exhausted -> skipped before anything is consumed
+    monkeypatch.setattr(jobs, "consume_swarms", lambda *a, **k: pytest.fail("budget ignored"))
     monkeypatch.setattr(cost, "budget_guard", lambda session, job, **kw: False)
     jobs.job_swarm_consumer()
     assert "budget" in captured["out"]["skipped"]

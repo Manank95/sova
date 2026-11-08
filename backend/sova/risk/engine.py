@@ -66,6 +66,7 @@ DEFAULTS: dict[str, Decimal] = {
     "theme_exposure_pct": Decimal("30"),
     "currency_exposure_pct": Decimal("40"),
     "liquidity_pct_adv": Decimal("5"),
+    "liquidity_crypto_notional_usd": Decimal("5000"),  # per entry; venue ADV is meaningless
     "daily_loss_breaker_pct": Decimal("3"),
     "stale_data_hours": Decimal("30"),
 }
@@ -728,6 +729,27 @@ class RiskEngine:
         if ctx.closing:
             return RiskCheckResult(
                 check, True, "closing trade; ADV limit applies to entries only (risk reduction)"
+            )
+        if ctx.instrument.asset_class == "crypto":
+            # Alpaca's crypto "volume" is its own venue (13-28 ETH/day), so % of ADV is noise
+            # (ledger B47). A notional cap per entry is provider-independent and the owner can
+            # read it: risk_limits key `liquidity_crypto_notional_usd`, field `usd`.
+            cap = self._limit(ctx.portfolio.id, "liquidity_crypto_notional_usd", field="usd")
+            notional = ctx.proposal.notional
+            if (notional is None or notional == 0) and ctx.proposal.quantity is not None:
+                qty = ctx.proposal.quantity
+                price = ctx.proposal.price
+                if price is None:
+                    last = recent_bars(self._session, ctx.instrument.id, 1, now=ctx.now)
+                    price = last[0].close if last else None
+                notional = Decimal(qty) * Decimal(price) if qty is not None and price else None
+            if notional is None:
+                return RiskCheckResult(check, False, "cannot derive crypto entry notional")
+            return RiskCheckResult(
+                check,
+                abs(Decimal(notional)) <= cap,
+                f"crypto entry {abs(Decimal(notional)):.2f} {ctx.portfolio.base_currency} vs "
+                f"notional cap {cap:.0f} (venue volume is not market volume; lessons/0020)",
             )
         bars = recent_bars(self._session, ctx.instrument.id, LIQUIDITY_ADV_WINDOW, now=ctx.now)
         volumes = [b.volume for b in bars if b.volume is not None and b.volume > 0]

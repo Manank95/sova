@@ -2,11 +2,10 @@
 
 1. `agents.default_model` for the agent's row (DB) - what `sova agents set-model` writes
    and `sova agents list` shows; audited as `agent.model_changed`.
-2. `SOVA_MODEL_OVERRIDES` - per-agent env override, "agent_key=model_id,..." (config).
-
-4. The caller's fallback (`strategies.config.llm_model` for strategy agents).
-5. The provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_OLLAMA_CHAT_MODEL` on
+2. The provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_OLLAMA_CHAT_MODEL` on
    ollama, nothing on echo (the provider then uses its own default).
+A caller that needs a one-off model (a CLI `--model`, a test) passes it explicitly instead of
+going through routing.
 
 `AGENT_REGISTRY` names the model-calling agents so `sova agents set-model` can create a
 row for one that has never run; keys not in the registry and not in the table are
@@ -43,18 +42,6 @@ AGENT_REGISTRY: dict[str, tuple[str, str]] = {
     "strategy_elicitor": ("Strategy elicitor", "strategy"),
     "decision.llm": ("Decision-model LLM adapter (sova decision probe)", "research"),
 }
-# Deprecated single-agent env knobs, kept working as aliases of SOVA_MODEL_OVERRIDES.
-
-
-def parse_model_overrides(raw: str | None) -> dict[str, str]:
-    """...
-..."""
-    out: dict[str, str] = {}
-    for item in str(raw or "").split(","):
-        key, sep, value = item.partition("=")
-        if sep and key.strip() and value.strip():
-            out[key.strip()] = value.strip()
-    return out
 
 
 def provider_default_model(settings: Settings | None = None) -> str | None:
@@ -72,32 +59,15 @@ def _clean(value: Any) -> str | None:
 
 
 def explain_model(
-    session: Session | None,
-    agent_key: str,
-    settings: Settings | None = None,
-    *,
-    fallback: str | None = None,
-    legacy_env: str | None = None,
+    session: Session | None, agent_key: str, settings: Settings | None = None
 ) -> dict[str, Any]:
-    """`{"model": ..., "source": ...}` where source is one of db | env_override |
-    legacy_env | fallback | provider_default | none. `session=None` skips the DB step."""
+    """`{"model": ..., "source": ...}` where source is one of db | provider_default | none.
+    `session=None` skips the DB step."""
     s = settings or get_settings()
     if session is not None:
         row = session.execute(select(Agent).where(Agent.key == agent_key)).scalar_one_or_none()
         if row is not None and _clean(row.default_model):
             return {"model": _clean(row.default_model), "source": "db"}
-    overrides = getattr(s, "model_override_map", None)
-    if overrides is None:  # a Settings object without the property (tests, old copies)
-        overrides = parse_model_overrides(getattr(s, "model_overrides", ""))
-    if _clean(overrides.get(agent_key)):
-        return {"model": _clean(overrides.get(agent_key)), "source": "env_override"}
-    legacy = _clean(legacy_env)
-    if legacy is None and agent_key in LEGACY_ENV_ALIASES:
-        legacy = _clean(getattr(s, LEGACY_ENV_ALIASES[agent_key], ""))
-    if legacy:
-        return {"model": legacy, "source": "legacy_env"}
-    if _clean(fallback):
-        return {"model": _clean(fallback), "source": "fallback"}
     default = provider_default_model(s)
     if default:
         return {"model": default, "source": "provider_default"}
@@ -105,18 +75,11 @@ def explain_model(
 
 
 def resolve_model(
-    session: Session | None,
-    agent_key: str,
-    settings: Settings | None = None,
-    *,
-    fallback: str | None = None,
-    legacy_env: str | None = None,
+    session: Session | None, agent_key: str, settings: Settings | None = None
 ) -> str | None:
-    """The model id `agent_key` should call right now (see the module docstring for
-    the precedence). None only when no provider default exists (echo / scripted)."""
-    return explain_model(session, agent_key, settings, fallback=fallback, legacy_env=legacy_env)[
-        "model"
-    ]
+    """The model id `agent_key` should call right now: the agent's DB override, else the
+    provider default. None only when no provider default exists (echo / scripted)."""
+    return explain_model(session, agent_key, settings)["model"]
 
 
 def resolve_model_standalone(agent_key: str, settings: Settings | None = None) -> str | None:

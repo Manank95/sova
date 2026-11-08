@@ -160,11 +160,7 @@ def register_jobs(scheduler: SchedulerPort) -> None:
     """Every scheduled job, in one place (imports stay lazy: each module pulls in its
     strategy / provider code)."""
     scheduler.add_cron_job("heartbeat", "*/5 * * * *", db_heartbeat)
-    from sova.worker.jobs import (
-        register_decision_jobs,
-        register_ingestion_jobs,
-        register_intelligence_jobs,
-    )
+    from sova.worker.jobs import register_ingestion_jobs, register_intelligence_jobs
 
     register_ingestion_jobs(scheduler)
     register_intelligence_jobs(scheduler)
@@ -183,9 +179,6 @@ def register_jobs(scheduler: SchedulerPort) -> None:
     from sova.worker.forecast_jobs import register_forecast_jobs
 
     register_forecast_jobs(scheduler)
-
-
-    register_decision_jobs(scheduler)
 
 
 def stuck_runs(session, now: datetime, max_age_s: int = STUCK_RUN_S) -> list[tuple[str, datetime]]:
