@@ -5,7 +5,6 @@ scheduler thread; the heartbeat it writes goes to a tmp data dir."""
 
 from __future__ import annotations
 
-import json
 import os
 import socket
 import subprocess
@@ -100,43 +99,30 @@ def test_run_gateway_starts_and_stops_everything(tmp_path, quiet_worker):
     settings = _settings(tmp_path)
     _write_dist(tmp_path / "dist")
     servers: list[FakeServer] = []
-    scheds: list[FakeScheduler] = []
     lines: list[str] = []
 
     def server_factory(app, host, port):
         servers.append(FakeServer(app, host, port))
         return servers[-1]
 
-    def scheduler_factory():
-        scheds.append(FakeScheduler())
-        return scheds[-1]
-
     rc = gateway.run_gateway(
         gateway.GatewayOptions(port=8123),
         settings=settings,
         server_factory=server_factory,
-        scheduler_factory=scheduler_factory,
         wait_db=lambda s: True,
-        find_owner=lambda s: None,
         install_signals=False,
         out=lines.append,
     )
     assert rc == 0
     (server,) = servers
     assert server.ran and (server.host, server.port) == ("127.0.0.1", 8123)
-    (sched,) = scheds
-    assert sched.started and sched.stopped and set(sched.jobs) == {"ingest.news", "triage"}
-    # the heartbeat thread is gone and its last beat records the stop
+    # S8: no scheduler in this process - no heartbeat is written, and the banner says so
+    assert not hb.heartbeat_path(settings).exists()
     assert not [t for t in threading.enumerate() if t.name == "sova-heartbeat"]
-    beat = hb.read_heartbeat(hb.heartbeat_path(settings))
-    assert beat is not None and beat["scheduler_running"] is False
-    assert "scheduler not running" in " ".join(beat["problems"])
-    # the state file existed while running (the final beat is written after it is cleared)
     assert not gateway.gateway_state_path(settings).exists()
     text = "\n".join(lines)
     assert "http://127.0.0.1:8123" in text and "mode: PAPER" in text
-    assert "served from" in text and "2 jobs registered" in text
-    assert "next     2026-11-01 10:01 UTC  ingest.news" in text
+    assert "served from" in text and "nothing runs the schedule" in text
     assert "test-model" in text and "$3.00/day" in text and "Ctrl-C" in text
     assert text.rstrip().endswith("sova gateway: stopped")
     # the app the server got serves API routes and the dashboard
@@ -147,7 +133,6 @@ def test_run_gateway_starts_and_stops_everything(tmp_path, quiet_worker):
 
 def test_run_gateway_cleans_up_when_the_server_raises(tmp_path, quiet_worker):
     settings = _settings(tmp_path)
-    sched = FakeScheduler()
     with pytest.raises(KeyboardInterrupt):
         gateway.run_gateway(
             gateway.GatewayOptions(port=8124, dashboard=False),
@@ -155,15 +140,11 @@ def test_run_gateway_cleans_up_when_the_server_raises(tmp_path, quiet_worker):
             server_factory=lambda app, h, p: FakeServer(
                 app, h, p, raise_on_run=KeyboardInterrupt()
             ),
-            scheduler_factory=lambda: sched,
             wait_db=lambda s: True,
-            find_owner=lambda s: None,
             install_signals=False,
             out=lambda line: None,
         )
-    assert sched.stopped
     assert not gateway.gateway_state_path(settings).exists()
-    assert not [t for t in threading.enumerate() if t.name == "sova-heartbeat"]
 
 
 def test_gateway_writes_state_while_running(tmp_path, quiet_worker):
@@ -178,84 +159,18 @@ def test_gateway_writes_state_while_running(tmp_path, quiet_worker):
         gateway.GatewayOptions(port=8125, dashboard=False),
         settings=settings,
         server_factory=Peeking,
-        scheduler_factory=FakeScheduler,
         wait_db=lambda s: True,
-        find_owner=lambda s: None,
         install_signals=False,
         out=lambda line: None,
     )
-    assert seen["pid"] == os.getpid() and seen["port"] == 8125 and seen["worker"] is True
+    assert seen["pid"] == os.getpid() and seen["port"] == 8125 and "worker" not in seen
     assert seen["dashboard"] == "off" and seen["url"] == "http://127.0.0.1:8125"
-
-
-def test_gateway_refuses_when_another_worker_owns_the_schedule(tmp_path, quiet_worker):
-    settings = _settings(tmp_path)
-    lines: list[str] = []
-    owner = gateway.ScheduleOwner(
-        "compose",
-        "the compose `worker` service is running (fin-claude-worker-1)",
-        "make worker-down",
-    )
-
-    def no_server(*a):
-        raise AssertionError("server must not be built")
-
-    rc = gateway.run_gateway(
-        gateway.GatewayOptions(),
-        settings=settings,
-        server_factory=no_server,
-        scheduler_factory=lambda: pytest.fail("scheduler must not be built"),
-        wait_db=lambda s: pytest.fail("must refuse before waiting for the db"),
-        find_owner=lambda s: owner,
-        install_signals=False,
-        out=lines.append,
-    )
-    assert rc == 2
-    text = "\n".join(lines)
-    assert "refusing to start" in text and "fin-claude-worker-1" in text
-    assert "make worker-down" in text and "ONE scheduler" in text
-    assert not hb.heartbeat_path(settings).exists()
-
-
-def test_gateway_force_skips_the_guard_with_a_warning(tmp_path, quiet_worker):
-    settings = _settings(tmp_path)
-    lines: list[str] = []
-    rc = gateway.run_gateway(
-        gateway.GatewayOptions(force=True, dashboard=False),
-        settings=settings,
-        server_factory=FakeServer,
-        scheduler_factory=FakeScheduler,
-        wait_db=lambda s: True,
-        find_owner=lambda s: pytest.fail("--force must not consult the guard"),
-        install_signals=False,
-        out=lines.append,
-    )
-    assert rc == 0 and any("--force" in line and "WARNING" in line for line in lines)
-
-
-def test_gateway_no_worker_runs_api_only(tmp_path, quiet_worker):
-    settings = _settings(tmp_path)
-    lines: list[str] = []
-    rc = gateway.run_gateway(
-        gateway.GatewayOptions(worker=False, port=8126),
-        settings=settings,
-        server_factory=FakeServer,
-        scheduler_factory=lambda: pytest.fail("no scheduler with --no-worker"),
-        wait_db=lambda s: True,
-        find_owner=lambda s: pytest.fail("guard is for the in-process worker only"),
-        install_signals=False,
-        out=lines.append,
-    )
-    assert rc == 0
-    text = "\n".join(lines)
-    assert "NOT in this process" in text and "make dash-build" in text  # no dist in tmp
-    assert not hb.heartbeat_path(settings).exists()
 
 
 def test_gateway_exits_1_when_the_database_never_answers(tmp_path, quiet_worker):
     lines: list[str] = []
     rc = gateway.run_gateway(
-        gateway.GatewayOptions(worker=False, db_wait_s=1),
+        gateway.GatewayOptions(db_wait_s=1),
         settings=_settings(tmp_path),
         server_factory=lambda *a: pytest.fail("no server without a database"),
         wait_db=lambda s: False,
@@ -268,7 +183,7 @@ def test_gateway_exits_1_when_the_database_never_answers(tmp_path, quiet_worker)
 def test_gateway_fails_closed_on_token_mode_without_token(tmp_path, quiet_worker):
     lines: list[str] = []
     rc = gateway.run_gateway(
-        gateway.GatewayOptions(worker=False),
+        gateway.GatewayOptions(),
         settings=_settings(tmp_path, api_auth="token"),
         server_factory=lambda *a: pytest.fail("no server with a broken auth config"),
         wait_db=lambda s: True,
@@ -281,7 +196,7 @@ def test_gateway_fails_closed_on_token_mode_without_token(tmp_path, quiet_worker
 def test_gateway_refuses_a_non_loopback_bind_without_an_access_gate(tmp_path, quiet_worker):
     lines: list[str] = []
     rc = gateway.run_gateway(
-        gateway.GatewayOptions(worker=False, host="0.0.0.0", dashboard=False),
+        gateway.GatewayOptions(host="0.0.0.0", dashboard=False),
         settings=_settings(tmp_path),
         server_factory=lambda *a: pytest.fail("must not bind"),
         wait_db=lambda s: pytest.fail("must refuse before touching the database"),
@@ -292,7 +207,7 @@ def test_gateway_refuses_a_non_loopback_bind_without_an_access_gate(tmp_path, qu
     assert rc == 2 and "refusing to bind 0.0.0.0" in text and "SOVA_API_HOST=127.0.0.1" in text
     # the same bind from Settings (an .env with SOVA_API_HOST=0.0.0.0) is refused too
     rc = gateway.run_gateway(
-        gateway.GatewayOptions(worker=False, dashboard=False),
+        gateway.GatewayOptions(dashboard=False),
         settings=_settings(tmp_path, api_host="0.0.0.0"),
         server_factory=lambda *a: pytest.fail("must not bind"),
         wait_db=lambda s: pytest.fail("must refuse before touching the database"),
@@ -309,7 +224,7 @@ def test_gateway_refuses_a_non_loopback_bind_without_an_access_gate(tmp_path, qu
         return servers[-1]
 
     rc = gateway.run_gateway(
-        gateway.GatewayOptions(worker=False, host="0.0.0.0", dashboard=False),
+        gateway.GatewayOptions(host="0.0.0.0", dashboard=False),
         settings=_settings(tmp_path, api_auth="token", api_token="t0ken"),
         server_factory=factory,
         wait_db=lambda s: True,
@@ -322,115 +237,6 @@ def test_gateway_refuses_a_non_loopback_bind_without_an_access_gate(tmp_path, qu
 
 
 # ------------------------------------------------------------------ the guard
-def test_find_schedule_owner_orders_the_signals(tmp_path):
-    settings = _settings(tmp_path)
-    owner = gateway.find_schedule_owner(
-        settings, compose=lambda: "fin-claude-worker-1", pids=lambda: [999], now=NOW
-    )
-    assert owner.kind == "compose" and "make worker-down" in owner.hint
-    owner = gateway.find_schedule_owner(
-        settings, compose=lambda: None, pids=lambda: [4242], now=NOW
-    )
-    assert owner.kind == "process" and "4242" in owner.detail
-    assert (
-        gateway.find_schedule_owner(settings, compose=lambda: None, pids=lambda: [], now=NOW)
-        is None
-    )
-
-
-def test_find_schedule_owner_sees_another_live_gateway(tmp_path):
-    settings = _settings(tmp_path)
-    path = gateway.gateway_state_path(settings)
-    other_pid = os.getppid()  # alive, not us
-    gateway.write_gateway_state(
-        path, port=8000, host="127.0.0.1", worker=True, dashboard="served", pid=other_pid
-    )
-    owner = gateway.find_schedule_owner(settings, compose=lambda: None, pids=lambda: [], now=NOW)
-    assert owner is not None and owner.kind == "gateway" and str(other_pid) in owner.detail
-    # a gateway without its worker does not own the schedule
-    gateway.write_gateway_state(
-        path, port=8000, host="127.0.0.1", worker=False, dashboard="served", pid=other_pid
-    )
-    assert (
-        gateway.find_schedule_owner(settings, compose=lambda: None, pids=lambda: [], now=NOW)
-        is None
-    )
-    # a dead pid is ignored
-    gateway.write_gateway_state(
-        path, port=8000, host="127.0.0.1", worker=True, dashboard="served", pid=2**22 - 7
-    )
-    assert (
-        gateway.find_schedule_owner(settings, compose=lambda: None, pids=lambda: [], now=NOW)
-        is None
-    )
-
-
-def test_find_schedule_owner_reads_a_fresh_foreign_heartbeat(tmp_path):
-    settings = _settings(tmp_path)
-    path = hb.heartbeat_path(settings)
-    hb.write_heartbeat(path, now=NOW - timedelta(seconds=30), scheduler_running=True)
-    # same pid + same host = our own previous beat -> not foreign
-    assert (
-        gateway.find_schedule_owner(settings, compose=lambda: None, pids=lambda: [], now=NOW)
-        is None
-    )
-    payload = json.loads(path.read_text())
-    payload["pid"] = 1
-    payload["host"] = "04e1ae012b9f"
-    path.write_text(json.dumps(payload))
-    owner = gateway.find_schedule_owner(settings, compose=lambda: None, pids=lambda: [], now=NOW)
-    assert owner is not None and owner.kind == "heartbeat" and "--force" in owner.hint
-    # a fresh beat whose scheduler is NOT running (clean stop) does not own anything
-    payload["scheduler_running"] = False
-    path.write_text(json.dumps(payload))
-    assert (
-        gateway.find_schedule_owner(settings, compose=lambda: None, pids=lambda: [], now=NOW)
-        is None
-    )
-    # a stale one neither
-    payload["scheduler_running"] = True
-    payload["ts"] = (NOW - timedelta(minutes=10)).isoformat(timespec="seconds")
-    path.write_text(json.dumps(payload))
-    assert (
-        gateway.find_schedule_owner(settings, compose=lambda: None, pids=lambda: [], now=NOW)
-        is None
-    )
-
-
-def test_compose_worker_running_parses_compose_ps_json(monkeypatch):
-    monkeypatch.setattr(gateway.shutil, "which", lambda name: "/usr/bin/docker")
-    running = json.dumps({"Service": "worker", "State": "running", "Name": "fin-claude-worker-1"})
-    exited = json.dumps({"Service": "worker", "State": "exited", "Name": "fin-claude-worker-1"})
-
-    def fake_run(argv, **kw):
-        assert argv[:3] == ["docker", "compose", "-f"] and argv[-1] == "worker"
-        return subprocess.CompletedProcess(argv, 0, stdout=fake_run.stdout, stderr="")
-
-    fake_run.stdout = running + "\n"
-    assert gateway.compose_worker_running(run=fake_run) == "fin-claude-worker-1"
-    fake_run.stdout = "[" + running + "]\n"  # older compose emits one list
-    assert gateway.compose_worker_running(run=fake_run) == "fin-claude-worker-1"
-    fake_run.stdout = exited + "\n"
-    assert gateway.compose_worker_running(run=fake_run) is None
-    fake_run.stdout = ""
-    assert gateway.compose_worker_running(run=fake_run) is None
-
-    def failing(argv, **kw):
-        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no daemon")
-
-    assert gateway.compose_worker_running(run=failing) is None
-    monkeypatch.setattr(gateway.shutil, "which", lambda name: None)
-    assert gateway.compose_worker_running(run=fake_run) is None
-
-
-def test_host_worker_pids_excludes_our_own(monkeypatch):
-    monkeypatch.setattr(gateway.shutil, "which", lambda name: "/usr/bin/pgrep")
-
-    def fake_run(argv, **kw):
-        assert argv[:2] == ["pgrep", "-f"]
-        return subprocess.CompletedProcess(argv, 0, stdout=f"{os.getpid()}\n10817\n", stderr="")
-
-    assert gateway.host_worker_pids(run=fake_run) == [10817]
 
 
 # ------------------------------------------------------------------ dashboard mount
@@ -484,26 +290,28 @@ def test_banner_lines_cover_every_mode(tmp_path, monkeypatch):
     settings = _settings(tmp_path)
     monkeypatch.setattr(gateway, "model_summary", lambda s: "bedrock: m")
     monkeypatch.setattr(gateway, "budget_summary", lambda s: "$3.00/day")
-    sched = FakeScheduler()
-    _fake_register(sched)
-    sched.start()
-    handle = worker_main.WorkerHandle(sched, NOW, hb.heartbeat_path(settings), ["note one"])
     text = "\n".join(
         gateway.banner_lines(
-            settings,
-            url="http://127.0.0.1:8000",
-            dashboard_mode="missing",
-            worker_handle=handle,
-            version="v0.1.0",
+            settings, url="http://127.0.0.1:8000", dashboard_mode="missing", version="v0.1.0"
         )
     )
     assert "Sova gateway v0.1.0" in text and "make dash-build" in text
-    assert "2 jobs registered" in text and "note     note one" in text
+    assert "no heartbeat" in text and "make worker-up" in text  # S8: the worker is elsewhere
     assert "sova:***@" in text  # the database password is redacted
-    dev = "\n".join(
-        gateway.banner_lines(settings, url="http://127.0.0.1:8010", dashboard_mode="dev")
+    # a fresh heartbeat from the compose worker shows as such; a stale one is called out
+    hb.write_heartbeat(
+        hb.heartbeat_path(settings),
+        now=NOW,
+        scheduler_running=True,
+        next_runs=[("ingest.news", NOW)],
     )
-    assert "VITE_API_PROXY=http://127.0.0.1:8010 pnpm dev" in dev and "NOT in this process" in dev
+    fresh = gateway.worker_summary(settings, now=NOW)
+    assert fresh.startswith("compose worker pid") and "1 jobs scheduled" in fresh
+    assert "STALE" in gateway.worker_summary(settings, now=NOW + timedelta(hours=1))
+    dev = "\n".join(
+        gateway.banner_lines(settings, url="http://127.0.0.1:8010", dashboard_mode="dev", now=NOW)
+    )
+    assert "VITE_API_PROXY=http://127.0.0.1:8010 pnpm dev" in dev and "compose worker pid" in dev
     _write_dist(tmp_path / "dist")
     served = "\n".join(gateway.banner_lines(settings, url="u", dashboard_mode="served"))
     assert "served from" in served and "built" in served
@@ -514,7 +322,7 @@ def test_banner_lines_cover_every_mode(tmp_path, monkeypatch):
 def test_gateway_state_roundtrip(tmp_path):
     path = tmp_path / "data" / "gateway.json"
     payload = gateway.write_gateway_state(
-        path, port=8000, host="127.0.0.1", worker=True, dashboard="served", now=NOW
+        path, port=8000, host="127.0.0.1", dashboard="served", now=NOW
     )
     assert gateway.read_gateway_state(path) == payload
     assert payload["pid"] == os.getpid() and payload["host"] == socket.gethostname()
@@ -571,51 +379,32 @@ def test_cli_gateway_passes_every_option(monkeypatch):
             "--host",
             "127.0.0.1",
             "--no-dashboard",
-            "--no-worker",
             "--dev",
-            "--force",
             "--db-wait",
             "7",
         ]
     )
     assert rc == 0
     opts = captured["opts"]
-    assert (
-        opts.port,
-        opts.host,
-        opts.dashboard,
-        opts.worker,
-        opts.dev,
-        opts.force,
-        opts.db_wait_s,
-    ) == (
+    assert (opts.port, opts.host, opts.dashboard, opts.dev, opts.db_wait_s) == (
         8010,
         "127.0.0.1",
         False,
-        False,
-        True,
         True,
         7,
     )
+    assert not hasattr(opts, "worker") and not hasattr(opts, "force")  # S8: gone
     cli.main(["gateway"])
     opts = captured["opts"]
-    assert (
-        opts.port,
-        opts.host,
-        opts.dashboard,
-        opts.worker,
-        opts.dev,
-        opts.force,
-        opts.db_wait_s,
-    ) == (
+    assert (opts.port, opts.host, opts.dashboard, opts.dev, opts.db_wait_s) == (
         0,
         "",
         True,
-        True,
-        False,
         False,
         None,
     )
+    with pytest.raises(SystemExit):  # argparse: --no-worker / --force are gone (S8)
+        cli.main(["gateway", "--no-worker"])
 
 
 # ------------------------------------------------------------------ launcher + scripts
@@ -630,11 +419,13 @@ def test_launcher_script_is_posix_sh_and_execs_uv():
     assert "$(readlink -f" not in text  # GNU-only; the script follows symlinks itself
 
 
-def test_watchdog_script_knows_about_the_gateway():
+def test_watchdog_script_ignores_the_gateway_and_checks_host_workers():
+    """S8: the gateway never runs the schedule, so the watchdog no longer reads gateway.json;
+    it still defers to a live `sova.worker.main` process on the host."""
     script = REPO_ROOT / "scripts" / "worker-watchdog.sh"
     assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
     text = script.read_text()
-    assert "gateway.json" in text and '"worker":' in text
+    assert "gateway.json" not in text and "pgrep -f" in text and "sova\\.worker\\.main" in text
 
 
 def test_env_example_and_makefile_mention_the_gateway():
@@ -658,12 +449,10 @@ def test_gateway_state_file_is_cleared_when_the_server_cannot_be_built(tmp_path,
 
     with pytest.raises(OSError):
         gateway.run_gateway(
-            gateway.GatewayOptions(worker=False, port=8127, dashboard=False),
+            gateway.GatewayOptions(port=8127, dashboard=False),
             settings=settings,
             server_factory=broken_factory,
-            scheduler_factory=lambda: pytest.fail("no scheduler with --no-worker"),
             wait_db=lambda s: True,
-            find_owner=lambda s: None,
             install_signals=False,
             out=lines.append,
         )

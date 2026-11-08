@@ -34,7 +34,12 @@ from tests.conftest import requires_db
 
 pytestmark = requires_db
 
-NOW = datetime.now(UTC).replace(microsecond=0)
+_WALL = datetime.now(UTC).replace(microsecond=0)
+# "today's" trades are stamped 30 min before NOW and must stay on NOW's UTC date: run just
+# after midnight (2026-11-08 00:25Z) they landed on yesterday and two tests failed. Shift the
+# whole fixture back an hour in that window; everything is relative to NOW, nothing to the
+# wall clock (lessons/0008: tests must not depend on when they run).
+NOW = _WALL - timedelta(hours=1) if _WALL.hour == 0 else _WALL
 TODAY0 = NOW.replace(hour=0, minute=0, second=0)
 D = Decimal
 

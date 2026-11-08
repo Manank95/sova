@@ -165,9 +165,10 @@ def seed_universes(session: Session, report: SeedReport) -> None:
         )
         missing = [s for s in symbols if s not in seeded]
         if missing:
+            shown = ", ".join(missing[:8]) + (", ..." if len(missing) > 8 else "")
             report.notes.append(
-                f"universe {key}: {len(missing)} symbols without an instrument row: "
-                + ", ".join(missing)
+                f"universe {key}: {len(missing)} of {len(symbols)} symbols have no instrument "
+                f"row (e.g. {shown}); they are skipped until seeded"
             )
         report.universes += 1
     if universes:

@@ -435,8 +435,8 @@ def check_worker(ctx: DoctorContext) -> list[Check]:
             Check(
                 "gateway",
                 OK,
-                f"pid {gw.get('pid')} at {gw.get('url')}, "
-                f"{'owns the schedule' if gw.get('worker') else 'API + dashboard only'}",
+                f"pid {gw.get('pid')} at {gw.get('url')} (API + dashboard; the compose worker "
+                "runs the schedule)",
             )
         )
     else:

@@ -445,46 +445,36 @@ hosted, switch the sidecar first** to Google Cloud's managed TimesFM (BigQuery M
 to the Apache-2.0 2.5 weights. The Dockerfile header carries the same text; `/health` carries the
 `license` field so a monitor can refuse to start a hosted deployment on it.
 
-## Two ways to run (gateway in a terminal, or the compose worker) - never both
+## One scheduler: the compose worker. `sova gateway` is the viewer (2026-11-08, S8)
 
-Both run the SAME scheduler code (`sova.worker.main.register_jobs`), write the same
-heartbeat (`data/worker-heartbeat.json`) and are seen by the same `make worker-status` /
-`sova doctor`. Pick one per machine:
+Until 2026-11-08 `sova gateway` could also run the scheduler in-process, which needed an
+owner guard (compose container, host process, another gateway, foreign heartbeat), a `--force`
+override and a watchdog that read `data/gateway.json`. Two schedulers at once would have
+doubled every LLM job and fought over the same rows (lessons/0013). That whole class of
+problem is gone: **the compose `worker` service is the only thing that runs the schedule**, and
+the gateway serves the API and the built dashboard, nothing else.
 
-| | `sova gateway` (interactive) | compose `worker` (headless / server) |
+| | compose `worker` (`make worker-up`) | `sova gateway` |
 |---|---|---|
-| Start | `sova gateway` in a tmux pane (`make gateway`) | `make worker-up` (+ `make api` / `sova gateway --no-worker` if you want the UI) |
-| What runs | scheduler + API + built dashboard in ONE process on `http://127.0.0.1:8000` | the scheduler only; the API/dashboard are optional viewers |
-| Stop | Ctrl-C (or SIGTERM): API and scheduler stop together, a last heartbeat records `scheduler_running: false` | `make worker-down` (sticks across reboots until `make worker-up`) |
-| Survives a reboot / crash | no - it lives as long as the terminal (tmux keeps it across SSH drops, not reboots) | yes - `restart: unless-stopped` + the cron watchdog restarts an `unhealthy` container |
-| Best for | a laptop, development, watching it work, the first weeks | the dev host that must keep running unattended (lessons/0014) |
-
-`sova gateway` refuses to start its in-process worker while another worker owns the
-schedule - the compose `worker` container is running, a `python -m sova.worker.main` process
-is alive, another gateway's `data/gateway.json` points at a live pid, or a FRESH heartbeat from
-another process says its scheduler is running - and prints the matching hint (`make
-worker-down`, `pkill -f sova.worker.main`, ...). `sova gateway --no-worker` keeps the compose
-worker and only serves the API + dashboard; `--force` overrides the check (two schedulers
-double every LLM job and contend for the same rows, lessons/0013). The cron watchdog knows
-about the gateway too: while `data/gateway.json` names a live pid with `"worker": true` it
-starts no host worker.
+| What runs | every scheduled job (`register_jobs`), heartbeat, health verdict | API + dashboard on `http://127.0.0.1:8000` |
+| Stop | `make worker-down` (sticks across reboots until `worker-up`) | Ctrl-C / SIGTERM; the worker keeps running |
+| Survives reboot / crash | yes (`restart: unless-stopped` + cron watchdog) | no; it is a viewer, start it when you want the UI |
+| Code changes | `make worker-up` (rebuilds the image) | restart the gateway |
 
 ```
-sova gateway [--port 8000] [--no-dashboard] [--no-worker] [--dev] [--force] [--db-wait S]
+sova gateway [--port 8000] [--no-dashboard] [--dev] [--db-wait S]
 ```
 
-Options: `--port` (default `SOVA_API_PORT`, 8000), `--no-dashboard` (API only),
-`--no-worker` (no scheduler in this process), `--dev` (do not serve `dashboard/dist`; prints
-the `VITE_API_PROXY=http://127.0.0.1:<port> pnpm dev` line for the Vite dev server on :5173),
-`--force`, `--db-wait` (seconds to wait for Postgres at start; default `SOVA_WORKER_DB_WAIT_S`).
-On start it prints one screen: URL, mode (paper), the model each agent would call (`sova
-agents list` logic), the daily budget and today's spend, the dashboard build date (or `make
-dash-build` when missing), the number of jobs registered and the next five fires, and how to
-stop. While it runs: `make worker-status` shows the heartbeat with the gateway's pid;
-`data/gateway.json` records pid, port and whether it owns the schedule (removed on exit).
-
-Changing `.env` (cadence, budget, model) while the gateway runs: stop it (Ctrl-C) and start it
-again - like `make worker-restart` for the compose worker.
+Options: `--port` (default `SOVA_API_PORT`, 8000), `--no-dashboard` (API only), `--dev` (do not
+serve `dashboard/dist`; prints the `VITE_API_PROXY=http://127.0.0.1:<port> pnpm dev` line for
+the Vite dev server on :5173), `--db-wait` (seconds to wait for Postgres at start; default
+`SOVA_WORKER_DB_WAIT_S`). The banner prints the URL, mode (paper), the model each agent would
+call, the daily budget and today's spend, the dashboard build date (or `make dash-build` when
+missing), **the worker heartbeat as `make worker-status` sees it** (fresh / stale / absent, so a
+dead scheduler is visible from the gateway too) and how to stop. `data/gateway.json` records
+pid, port and dashboard mode while it runs (removed on exit) so `sova doctor` can report it.
+`--no-worker` and `--force` no longer exist; the hosted shape runs the same `create_app` under
+any ASGI host (docs/design/deployment-shapes.md).
 
 ### `sova setup` (first run; safe to repeat)
 
@@ -569,14 +559,14 @@ sova doctor                     # all OK/WARN, no FAIL
 ```
 Then pick ONE scheduler shape:
 - **Always-on (recommended):** `make worker-up` (+ `make ml-up` for forecasts). Survives
-  reboots. Add `sova gateway --no-worker` in tmux whenever you want the UI on
+  reboots. Add `sova gateway` in tmux whenever you want the UI on
   http://127.0.0.1:8000; stop it with Ctrl-C without affecting the schedule.
 - **Everything in one terminal:** `sova gateway` in tmux (needs the compose worker down:
   `make worker-down`). Killing it stops the schedule too; nothing survives a reboot.
 
 **B. Restart after you stopped it (same machine).**
 - Stopped with `make worker-down` → `make worker-up` (and `make ml-up` if you stopped `ml`).
-- Stopped a `sova gateway` with Ctrl-C → run `sova gateway` again (or `--no-worker`).
+- Stopped a `sova gateway` with Ctrl-C → run `sova gateway` again.
 - Only `.env` changed → `make worker-restart` (no rebuild). Code changed → `make worker-up`.
 
 **C. After a host reboot.**
@@ -619,3 +609,7 @@ image); `make worker-restart` only re-reads `.env`.
 - **S5** model routing is two levels: `sova agents set-model` (DB) > `SOVA_BEDROCK_MODEL_ID`.
 - **B47** crypto entries are capped by notional (`liquidity_crypto_notional_usd`, default 5000,
   risk_limits field `usd`) instead of % of venue ADV; exits always pass.
+- **S8** (2026-11-08) `sova gateway` no longer runs the scheduler; the compose worker is the one
+  owner. Owner guard, `--force`, `--no-worker` and the watchdog's gateway check are gone.
+- **S10** (2026-11-08) `sova seed` prints a count and a few example names for universe symbols
+  without an instrument row instead of 477 symbols.

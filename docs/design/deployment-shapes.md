@@ -9,7 +9,7 @@ docs/operations.md "Two ways to run".
 | | (a) Self-hosted (built) | (b) Managed / hosted (later) |
 |---|---|---|
 | Who | one person, their own machine, their own `.env` and AWS account | many users behind a login; the operator runs the backend |
-| Process model | `sova gateway`: scheduler + API + static dashboard in ONE foreground process on one loopback port; or the compose `worker` service headless + `sova api` | API container(s) on a host (ECS/Fargate or a VM), the scheduler as its own service (one replica, or EventBridge behind `SchedulerPort`), a real Postgres (RDS + pgvector) |
+| Process model | the compose `worker` service runs the schedule; `sova gateway` serves the API + static dashboard on one loopback port (S8, 2026-11-08: the gateway never schedules) | API container(s) on a host (ECS/Fargate or a VM), the scheduler as its own service (one replica, or EventBridge behind `SchedulerPort`), a real Postgres (RDS + pgvector) |
 | Dashboard | `dashboard/dist` served by the gateway from the API origin (`/`, `/assets/*`, SPA fallback) | the same `pnpm build` output uploaded to S3 behind CloudFront; built with `VITE_API_BASE=https://api.example.com` |
 | Access | loopback bind, `SOVA_API_AUTH=none` | a login: Cognito / OIDC in front of the API (middleware swap), the dashboard's bucket only reachable through CloudFront |
 | Config | `.env` at the repo root (`Settings`) | the same `SOVA_*` names as task/container environment + a secrets manager |
@@ -44,15 +44,15 @@ docs/operations.md "Two ways to run".
    (`models/tenancy.py`) carry owner/invited roles and view/trade/manage scopes;
    `strategies.owner_user_id` is there. Shape (b) adds row-level filtering keyed on the
    authenticated user (P6 "multi-user activation"), not new tables.
-7. **Only one scheduler owns the schedule.** The gateway's owner guard, the compose
-   worker's healthcheck and the watchdog all read the same heartbeat / state files; in
-   shape (b) the single scheduler replica (or EventBridge) is the owner and `sova gateway
-   --no-worker` is how an API replica runs without one.
+7. **Only one scheduler, by construction.** The compose `worker` (one replica) is the
+   scheduler; `sova gateway` is an API replica and cannot run jobs, so no owner guard is
+   needed. In shape (b) the single scheduler replica (or EventBridge) plays the worker's role
+   and the gateway/API replicas stay stateless.
 
 ## Moving to (b): the checklist (no rewrite)
 
 - **Backend image**: `backend/Dockerfile` unchanged; run `uvicorn sova.api.main:app`
-  (API replicas, `--no-worker` semantics) and `python -m sova.worker.main` (one replica)
+  (API replicas) and `python -m sova.worker.main` (one replica)
   as two services of the same image. Health: `GET /health` for the API, the heartbeat
   file + `sova worker health` for the scheduler (mount `SOVA_DATA_DIR` on a volume or move
   the liveness probe to the `system.heartbeat` agent runs already written every 5 min).

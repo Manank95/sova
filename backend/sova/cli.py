@@ -1787,19 +1787,16 @@ def cmd_agents(args: argparse.Namespace) -> int:
 
 
 def cmd_gateway(args: argparse.Namespace) -> int:
-    """`sova gateway [--port N] [--no-dashboard] [--no-worker] [--dev] [--force]`: one
-    foreground process = in-process scheduler worker + API + the built dashboard on
-    127.0.0.1:<port> (sova.gateway). Refuses to start while the compose worker (or any
-    other worker) owns the schedule unless --no-worker / --force. Ctrl-C stops everything."""
+    """`sova gateway [--port N] [--no-dashboard] [--dev] [--db-wait S]`: the API and the
+    built dashboard in one foreground process on 127.0.0.1:<port> (sova.gateway). The
+    scheduler is the compose worker (`make worker-up`), never this process (S8)."""
     from sova.gateway import GatewayOptions, run_gateway
 
     opts = GatewayOptions(
         port=int(args.port or 0),
         host=args.host or "",
         dashboard=not args.no_dashboard,
-        worker=not args.no_worker,
         dev=bool(args.dev),
-        force=bool(args.force),
         db_wait_s=args.db_wait if args.db_wait is not None else None,
     )
     return run_gateway(opts)
@@ -2221,8 +2218,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser(
         "gateway",
-        help="run everything in this terminal: scheduler worker + API + built dashboard on "
-        "http://127.0.0.1:8000 (Ctrl-C stops all); refuses while another worker owns the schedule",
+        help="API + built dashboard on http://127.0.0.1:8000 in this terminal (Ctrl-C stops); "
+        "the compose worker runs the schedule (make worker-up)",
     )
     p.add_argument("--port", type=int, default=0, help="override SOVA_API_PORT (default 8000)")
     p.add_argument("--host", default="", help="override SOVA_API_HOST (default 127.0.0.1)")
@@ -2230,20 +2227,10 @@ def main(argv: list[str] | None = None) -> int:
         "--no-dashboard", action="store_true", help="serve the API only (no static dashboard)"
     )
     p.add_argument(
-        "--no-worker",
-        action="store_true",
-        help="do not run the scheduler in this process (the compose worker keeps the schedule)",
-    )
-    p.add_argument(
         "--dev",
         action="store_true",
         help="dashboard dev mode: print how to run `pnpm dev` against this port instead of "
         "serving dashboard/dist",
-    )
-    p.add_argument(
-        "--force",
-        action="store_true",
-        help="start the in-process worker even if another owns the schedule",
     )
     p.add_argument(
         "--db-wait",

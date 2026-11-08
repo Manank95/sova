@@ -28,11 +28,13 @@ an AWS profile on your **personal** account with Bedrock model access
 make install-cli         # ~/.local/bin/sova -> scripts/sova; `sova <cmd>` from any directory
 sova setup               # tools, .env from .env.example, db up, schema, seed, check-llm, dashboard build
 sova doctor              # OK / WARN / FAIL table with fix hints (add --llm for a real Bedrock call)
-sova gateway             # scheduler + API + dashboard in THIS terminal -> http://127.0.0.1:8000
+make worker-up           # the scheduler (compose worker; survives reboots and crashes)
+sova gateway             # API + dashboard in THIS terminal -> http://127.0.0.1:8000
 ```
 
-`sova gateway` is the whole app in one foreground process (run it in a tmux pane): every job
-runs on schedule while it runs, Ctrl-C stops everything, and the only URL you need is
+The compose `worker` is the scheduler (every job runs on its cron while the container is up);
+`sova gateway` is the viewer: the API and the dashboard in one foreground process (run it in
+a tmux pane), Ctrl-C stops it and the worker keeps running. The only URL you need is
 `http://127.0.0.1:8000` (dashboard; `/health`, `/api/v0/...`, `/docs` on the same port).
 Everything else is monitored and configured from the UI and `.env`. `sova setup` is
 idempotent and never overwrites `.env`; fill in the blank keys it lists (names only, grouped by
@@ -52,22 +54,21 @@ make dash-build          # dashboard/dist, what `sova gateway` serves
 are exported for boto3 at startup (lessons/0010). If `make check-llm` fails with an
 expired token: `aws sso login --profile <your-profile>`.
 
-**Headless / server instead?** Run the compose `worker` service (`make worker-up`: survives
-reboots and crashes) and, if you want the UI, `sova gateway --no-worker`. Never run the
-gateway's in-process worker and the compose worker together - the gateway refuses to start
-while the compose worker owns the schedule (docs/operations.md "Two ways to run"). Hosted
-shape (API on a host, dashboard on S3 behind a login): docs/design/deployment-shapes.md.
+**Laptop without Docker?** `make worker` runs the same scheduler process in the host venv
+(`make worker-watchdog-install` restarts it from cron); there is still exactly one scheduler
+per machine. Hosted shape (API on a host, dashboard on S3 behind a login):
+docs/design/deployment-shapes.md.
 
 ## Running it
 
 Owner runbook (schedule, pausing, manual day, downtime effects, space): `docs/operations.md`.
 
-`sova gateway` runs all of the below in one process; the rows are the pieces (and the
-headless way to run each). Everything else is ad-hoc.
+The compose worker runs every scheduled row below; `sova gateway` serves the API and the
+dashboard. Everything else is ad-hoc.
 
 | Command | What it does |
 |---|---|
-| `sova gateway` (`make gateway`) | Scheduler worker (in process) + API + built dashboard on `http://127.0.0.1:8000`; banner with model, budget, next fires; Ctrl-C stops all; `--no-worker` (API + UI next to the compose worker), `--dev` (Vite dev server on :5173 proxies here), `--port N`. Refuses while another worker owns the schedule |
+| `sova gateway` (`make gateway`) | API + built dashboard on `http://127.0.0.1:8000`; banner with model, budget and the worker heartbeat as `make worker-status` sees it; Ctrl-C stops the gateway only. The scheduler is the compose worker (S8, 2026-11-08: no in-process scheduler, no owner guard) | free |
 | `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`, `/cost`, `/decision/compare`) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |

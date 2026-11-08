@@ -35,7 +35,7 @@ Session memory (auto-loaded) summarises decisions; the docs above are the source
 - Standing pause points: before Phase 5 (owner go), before any live-broker work (P7).
 
 ## Commands (from the repo root; `make install-cli` puts `sova` on PATH)
-`sova doctor [--llm]` · `sova gateway` (API + scheduler + dashboard, one process) **or**
-`make worker-up` (headless compose worker — never both) · `make worker-status` ·
+`sova doctor [--llm]` · `make worker-up` (the compose worker is the ONLY scheduler) ·
+`sova gateway` (API + dashboard viewer) · `make worker-status` ·
 `sova agents list` · `sova cost` · `sova forecast compare` · `sova paper status` ·
 `cd backend && SOVA_REQUIRE_DB=1 uv run pytest -q` · `make lint`.

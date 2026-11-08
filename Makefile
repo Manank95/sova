@@ -213,8 +213,8 @@ install-cli:    ## symlink scripts/sova into ~/.local/bin so `sova <cmd>` works 
 dash-build:     ## build the dashboard bundle (dashboard/dist) that `sova gateway` serves on its port
 	cd dashboard && pnpm install --frozen-lockfile && pnpm build
 
-gateway:        ## everything in this terminal: scheduler worker + API + dashboard on http://127.0.0.1:8000 (Ctrl-C stops; refuses while `make worker-up` runs)
-	cd backend && uv run sova gateway $(if $(PORT),--port $(PORT),) $(if $(NO_WORKER),--no-worker,) $(if $(DEV),--dev,)
+gateway:        ## API + built dashboard on http://127.0.0.1:8000 in this terminal (Ctrl-C stops it; the compose worker runs the schedule)
+	cd backend && uv run sova gateway $(if $(PORT),--port $(PORT),) $(if $(DEV),--dev,)
 
 setup:          ## first run, idempotent: tools, .env, db up, alembic, seed, check-llm, dashboard build
 	cd backend && uv run sova setup $(if $(NON_INTERACTIVE),--non-interactive,)
