@@ -36,6 +36,9 @@ def resolve_instrument(
     return inst
 
 
+UPSERT_CHUNK_ROWS = 5000
+
+
 def upsert_bars(
     session: Session, instrument: Instrument, timeframe: str, bars: list[BarData], source: str
 ) -> int:
@@ -56,15 +59,18 @@ def upsert_bars(
         }
         for b in bars
     ]
-    stmt = insert(Bar).values(rows)
-    stmt = stmt.on_conflict_do_update(
-        index_elements=["instrument_id", "timeframe", "ts"],
-        set_={
-            c: getattr(stmt.excluded, c)
-            for c in ("open", "high", "low", "close", "volume", "source")
-        },
-    )
-    session.execute(stmt)
+    # Postgres takes at most 65,535 bind parameters per statement: 9 per row, so a year of
+    # 5m bars (~20k rows) in one INSERT failed outright (2026-11-21). 5,000 rows a chunk.
+    for i in range(0, len(rows), UPSERT_CHUNK_ROWS):
+        stmt = insert(Bar).values(rows[i : i + UPSERT_CHUNK_ROWS])
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["instrument_id", "timeframe", "ts"],
+            set_={
+                c: getattr(stmt.excluded, c)
+                for c in ("open", "high", "low", "close", "volume", "source")
+            },
+        )
+        session.execute(stmt)
     return len(rows)
 
 
