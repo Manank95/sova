@@ -1,0 +1,463 @@
+"""Direct Anthropic API adapter (Messages API via the official `anthropic` SDK).
+
+Why it exists: the owner's AWS account is not entitled to Claude Haiku 5.5 on Bedrock
+(ledger B33), so Bedrock bills every call on Haiku 4.5; the Anthropic API serves
+`claude-haiku-5-5` directly (owner decision 2026-11-21). Bedrock stays in the picture twice:
+
+- EMBEDDINGS. The Anthropic API has no embedding endpoint and `events.embedding` is
+  `vector(1024)` filled by Amazon Titan v2, so `embed()` always delegates to the Bedrock
+  provider passed in as `embedder` (same region / profile settings as SOVA_LLM_PROVIDER=bedrock).
+- BACKUP. When a chat call fails in a way a retry will not fix soon (`classify_outage`),
+  the call is answered by the Bedrock chat path (`backup`) with the REQUESTED model in
+  Bedrock's dialect, and the failure is remembered PROCESS-WIDE for `backup_cooldown_s`,
+  during which every provider instance sends calls straight to Bedrock; after it one call
+  probes Anthropic again (the cooldown pattern of BedrockLLM's entitlement fallback). The
+  response carries the model Bedrock actually billed and `raw["provider"] == "bedrock"`.
+  The last outcome is also written to `<data>/llm-provider-state.json` so `sova doctor`
+  can FAIL on a rejected key without a network call (`read_state`).
+  A `refusal` stop reason, a 400 and a 404 are NOT outages: they raise.
+
+API shape (checked against the SDK 2.x reference, not older habits):
+- Claude Haiku 5.5 runs adaptive thinking by default; depth is `output_config.effort`.
+  `thinking.budget_tokens`, `temperature` / `top_p` / `top_k` and an assistant prefill are
+  400s, so none is ever sent: the port's `temperature` argument is ignored here.
+- Thinking tokens count against `max_tokens` and the newer tokenizer counts ~30 % more
+  tokens for the same text, so a caller's cap is sent as cap x `max_tokens_scale` +
+  `max_tokens_headroom`; a call without a cap gets `default_max_tokens`.
+- `response.content` is a list of typed blocks; only `text` blocks are the answer.
+- `stop_reason` is read before the content: `refusal` raises `AnthropicRefusal`,
+  `max_tokens` is reported as `raw["stopReason"] == "max_tokens"` (`LLMResponse.truncated`).
+- `usage.input_tokens` is the UNCACHED remainder; cache reads / writes are separate
+  fields - the same split `LLMResponse` and the cost ledger use.
+- The SDK retries connection errors, 408, 409, 429 and >= 500 itself (twice by default);
+  nothing here retries on top of that.
+
+The API key is read by the factory from `ANTHROPIC_API_KEY` (exported from the repo-root
+.env by `config._export_aws_env`, lessons/0010) and is never logged or put in a repr.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sova.providers.base import LLMProvider, LLMRefusal, LLMResponse
+from sova.providers.llm.model_ids import to_anthropic_model_id, to_bedrock_model_id
+
+log = logging.getLogger(__name__)
+
+API_KEY_ENV = "ANTHROPIC_API_KEY"
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+# Models that reject `output_config.effort` (no effort parameter before the 4.6 line,
+# Opus 4.5 excepted).
+NO_EFFORT_PREFIXES = ("claude-haiku-4-5", "claude-sonnet-4-5", "claude-3")
+# Models on the tokenizer of the 4.6 line and earlier; every later model (Haiku 5.5
+# included) counts the same text as about 30 % more tokens.
+OLD_TOKENIZER_PREFIXES = (
+    "claude-haiku-4-5",
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5",
+    "claude-opus-4-6",
+    "claude-3",
+)
+MAX_CACHE_BREAKPOINTS = 4  # API limit per request
+STATE_FILENAME = "llm-provider-state.json"
+# Outage kinds: `auth` / `billing` do not heal by themselves (a revoked key, no credit) -
+# `sova doctor` FAILs on them; `no_key` and `transient` are a WARN.
+PERSISTENT_KINDS = ("auth", "billing")
+
+# PROCESS-WIDE outage memory: the worker builds a provider per job step, so "Anthropic is
+# down until T" must outlive the instance that found out - otherwise every step waits out
+# its own SDK retries before the backup answers. `since` is a reading of the injected clock.
+_OUTAGE: dict[str, Any] = {"since": None, "reason": None, "kind": None}
+_RECOVERY_CHECKED = {"done": False}  # stale state file cleared once per process
+
+
+def reset_outage_state() -> None:
+    """Forget the process-wide outage (tests; nothing in production calls this)."""
+    _OUTAGE.update(since=None, reason=None, kind=None)
+    _RECOVERY_CHECKED["done"] = False
+
+
+def read_state(path: Path | str | None) -> dict[str, Any]:
+    """The last recorded Anthropic outcome ({} when none): what `sova doctor` and
+    `sova check-llm` show without a network call. Written by the worker and the CLI alike
+    (the compose worker's /app/data is ./data on the host)."""
+    try:
+        data = json.loads(Path(path).read_text()) if path else {}
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_state(path: Path | None, state: dict[str, Any]) -> None:
+    if path is None:
+        return
+    try:  # best effort: bookkeeping must never fail a model call
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(state, sort_keys=True))
+        tmp.replace(path)
+    except OSError as exc:
+        log.debug("could not write %s: %s", path, type(exc).__name__)
+
+
+CACHE_CONTROL = {"type": "ephemeral"}  # 5-minute TTL: a worker pass sends its calls back to back
+
+
+class AnthropicKeyMissing(RuntimeError):
+    """ANTHROPIC_API_KEY is not set (an outage for backup purposes: Bedrock answers)."""
+
+
+class AnthropicRefusal(LLMRefusal):
+    """The model's safety classifiers declined the request (HTTP 200,
+    `stop_reason == "refusal"`). Not an outage: never retried on the backup provider.
+    Catch the provider-neutral `sova.providers.base.LLMRefusal`."""
+
+    def __init__(
+        self,
+        model: str,
+        category: str | None,
+        explanation: str | None = None,
+        usage: dict[str, int] | None = None,
+    ):
+        detail = f": {explanation}" if explanation else ""
+        super().__init__(
+            f"{model} refused the request (stop_reason=refusal, category={category}){detail}",
+            model=model,
+            provider="anthropic",
+            category=category,
+            explanation=explanation,
+            usage=usage,
+        )
+
+
+def supports_effort(model_id: str) -> bool:
+    return not (model_id or "").startswith(NO_EFFORT_PREFIXES)
+
+
+def classify_outage(exc: BaseException) -> tuple[str, str] | None:
+    """(kind, reason) when `exc` means "Anthropic cannot answer for a while" (-> use the
+    backup), None when it is the caller's problem (400 / 404 / 413 / 422) and must surface
+    as is. kind: no_key | auth | billing | transient (see PERSISTENT_KINDS)."""
+    if isinstance(exc, AnthropicKeyMissing):
+        return "no_key", "no API key"
+    import anthropic
+
+    if isinstance(exc, anthropic.APITimeoutError):
+        return "transient", "request timed out"
+    if isinstance(exc, anthropic.APIConnectionError):
+        return "transient", "connection failure"
+    if isinstance(exc, anthropic.AuthenticationError):
+        return "auth", "authentication error (401): the API key is invalid or revoked"
+    if isinstance(exc, anthropic.PermissionDeniedError):
+        return "auth", "permission error (403)"
+    spend = tuple(
+        cls
+        for name in (
+            "EnforcedSpendLimitReachedError",
+            "ContractSpendLimitReachedError",
+            "LinkedOrganizationSpendLimitReachedError",
+        )
+        if (cls := getattr(anthropic, name, None)) is not None
+    )
+    if spend and isinstance(exc, spend):
+        return "billing", "spend limit reached (429)"
+    if isinstance(exc, anthropic.RateLimitError):
+        return "transient", "rate limit (429) after the SDK's retries"
+    if isinstance(exc, anthropic.InternalServerError):
+        return "transient", f"server error ({exc.status_code}) after the SDK's retries"
+    on_hold = getattr(anthropic, "OrganizationOnHoldError", None)
+    if on_hold is not None and isinstance(exc, on_hold):
+        return "billing", "organization on hold"
+    if isinstance(exc, anthropic.APIStatusError) and exc.status_code == 402:
+        return "billing", "billing error (402)"
+    if isinstance(exc, anthropic.APIStatusError) and exc.status_code == 408:
+        return "transient", "request timeout (408)"
+    return None
+
+
+def outage_reason(exc: BaseException) -> str | None:
+    found = classify_outage(exc)
+    return found[1] if found else None
+
+
+class AnthropicLLM(LLMProvider):
+    name = "anthropic"
+
+    def __init__(
+        self,
+        chat_model: str,
+        *,
+        api_key: str | None = None,
+        client: Any = None,
+        effort: str | None = "low",
+        default_max_tokens: int = 8192,
+        max_tokens_headroom: int = 1024,
+        max_tokens_scale: float = 1.3,
+        timeout_s: float = 120.0,
+        max_retries: int = 2,
+        prompt_cache: bool = True,
+        embedder: LLMProvider | None = None,
+        backup: LLMProvider | None = None,
+        backup_model: str | None = None,
+        backup_cooldown_s: int = 600,
+        state_path: Path | str | None = None,
+        clock=time.monotonic,
+    ):
+        effort = (effort or "").strip().lower() or None
+        if effort is not None and effort not in EFFORT_LEVELS:
+            raise ValueError(
+                f"SOVA_ANTHROPIC_EFFORT={effort!r} is not one of {', '.join(EFFORT_LEVELS)} "
+                "(blank = the model's default)"
+            )
+        self._chat_model = to_anthropic_model_id(chat_model)
+        self._api_key = api_key or None
+        self._client = client
+        self._effort = effort
+        self._default_max_tokens = int(default_max_tokens)
+        self._headroom = max(0, int(max_tokens_headroom))
+        self._scale = max(1.0, float(max_tokens_scale))
+        self._timeout_s = float(timeout_s)
+        self._max_retries = int(max_retries)
+        self._prompt_cache = prompt_cache
+        self._embedder = embedder
+        self._backup = backup
+        self._backup_model = backup_model
+        self._backup_cooldown_s = backup_cooldown_s
+        self._state_path = Path(state_path) if state_path else None
+        self._clock = clock
+
+    def __repr__(self) -> str:  # never the key
+        return (
+            f"AnthropicLLM(model={self._chat_model!r}, effort={self._effort!r}, "
+            f"api_key={'set' if self._api_key or self._client is not None else 'missing'}, "
+            f"backup={'on' if self._backup is not None else 'off'})"
+        )
+
+    # ------------------------------------------------------------------ request
+    def _get_client(self) -> Any:
+        if self._client is None:
+            if not self._api_key:
+                raise AnthropicKeyMissing(
+                    f"{API_KEY_ENV} is not set: add `{API_KEY_ENV}=...` to the repo-root .env "
+                    "(platform.claude.com > API keys)"
+                )
+            import anthropic
+
+            self._client = anthropic.Anthropic(
+                api_key=self._api_key, timeout=self._timeout_s, max_retries=self._max_retries
+            )
+        return self._client
+
+    def build_request(
+        self, messages: list[dict[str, Any]], model: str, max_tokens: int | None = None
+    ) -> dict[str, Any]:
+        """`messages.create` keyword arguments for the port's message list: system
+        messages become `system` text blocks, consecutive same-role messages one turn with
+        several blocks, `"cache": True` a `cache_control` breakpoint on that block."""
+        system: list[dict[str, Any]] = []
+        turns: list[dict[str, Any]] = []
+        for m in messages:
+            role, text = m.get("role"), m.get("content") or ""
+            if not text.strip():
+                continue  # the API rejects empty text blocks (e.g. a thinking-only reply)
+            block: dict[str, Any] = {"type": "text", "text": text}
+            if self._prompt_cache and m.get("cache"):
+                block["cache_control"] = dict(CACHE_CONTROL)
+            if role == "system":
+                system.append(block)
+            elif role in ("user", "assistant"):
+                if turns and turns[-1]["role"] == role:
+                    turns[-1]["content"].append(block)
+                else:
+                    turns.append({"role": role, "content": [block]})
+        # The API allows 4 breakpoints per request; in prefix order (system, then messages)
+        # keep the last 4 - a later breakpoint still covers everything before it.
+        marked = [b for b in system if "cache_control" in b]
+        marked += [b for t in turns for b in t["content"] if "cache_control" in b]
+        for block in marked[:-MAX_CACHE_BREAKPOINTS]:
+            del block["cache_control"]
+        if max_tokens is None:
+            cap = self._default_max_tokens
+        else:
+            # A caller's cap was tuned in Haiku 4.5 tokens for the ANSWER alone. On the
+            # wire it is scaled for the newer tokenizer (~30 % more tokens for the same
+            # text) and gets headroom for thinking, which shares max_tokens.
+            scale = 1.0 if model.startswith(OLD_TOKENIZER_PREFIXES) else self._scale
+            cap = int(int(max_tokens) * scale + 0.999) + self._headroom
+        request: dict[str, Any] = {"model": model, "max_tokens": cap, "messages": turns}
+        if system:
+            request["system"] = system
+        if self._effort and supports_effort(model):
+            request["output_config"] = {"effort": self._effort}
+        return request
+
+    # --------------------------------------------------------------------- chat
+    def backup_active(self) -> bool:
+        """True while a remembered Anthropic outage is inside the cooldown (calls go to
+        the backup without probing Anthropic)."""
+        since = _OUTAGE["since"]
+        return (
+            self._backup is not None
+            and since is not None
+            and self._clock() - since < self._backup_cooldown_s
+        )
+
+    def _record_outage(self, exc: BaseException, kind: str, reason: str) -> None:
+        first_time = _OUTAGE["since"] is None
+        _OUTAGE.update(since=self._clock(), reason=reason, kind=kind)
+        backup = self._backup.name if self._backup is not None else None
+        _write_state(
+            self._state_path,
+            {
+                "provider": self.name,
+                "status": "down",
+                "kind": kind,
+                "reason": reason,
+                "error": type(exc).__name__,
+                "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "backup": backup,
+            },
+        )
+        if kind in PERSISTENT_KINDS:
+            # Not self-healing, and the backup bills at Bedrock rates: say so every time.
+            log.error(
+                "anthropic REJECTED the request (%s: %s); %s. `sova doctor` FAILs until an "
+                "Anthropic call succeeds - fix the key / billing, then `sova check-llm`",
+                type(exc).__name__,
+                reason,
+                f"chat is being answered by the {backup} backup at its (higher) rates"
+                if backup
+                else "no backup is configured, chat calls fail",
+            )
+        elif backup:
+            log.log(
+                logging.WARNING if first_time else logging.INFO,
+                "anthropic unavailable (%s: %s); this call and the next %ds of calls in this "
+                "process use the %s backup, then anthropic is probed again",
+                type(exc).__name__,
+                reason,
+                self._backup_cooldown_s,
+                backup,
+            )
+
+    def _record_success(self) -> None:
+        was_down = _OUTAGE["since"] is not None
+        if was_down:
+            log.warning("anthropic is answering again; the backup is no longer used")
+            _OUTAGE.update(since=None, reason=None, kind=None)
+        elif _RECOVERY_CHECKED["done"]:
+            return
+        _RECOVERY_CHECKED["done"] = True
+        # Clear a `down` left behind by this or another process (worker vs CLI).
+        if was_down or read_state(self._state_path).get("status") == "down":
+            _write_state(
+                self._state_path,
+                {
+                    "provider": self.name,
+                    "status": "ok",
+                    "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                },
+            )
+
+    def _chat_backup(
+        self,
+        messages: list[dict[str, Any]],
+        model: str,
+        max_tokens: int | None,
+        reason: str,
+        kind: str = "transient",
+    ) -> LLMResponse:
+        assert self._backup is not None
+        kwargs: dict[str, Any] = {"model": to_bedrock_model_id(model, like=self._backup_model)}
+        if max_tokens is not None:
+            kwargs["max_tokens"] = int(max_tokens)
+        resp = self._backup.chat(messages, **kwargs)
+        resp.raw.update(
+            provider=self._backup.name,
+            backup_for=self.name,
+            backup_requested=model,
+            backup_reason=reason,
+            backup_kind=kind,
+        )
+        return resp
+
+    def chat(
+        self,
+        messages: list[dict[str, str]],
+        model: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
+        # `temperature` is deliberately dropped: sampling parameters are a 400 on the
+        # current models (and on every model with the API version this SDK sends).
+        target = to_anthropic_model_id(model) if model else self._chat_model
+        if self.backup_active():
+            return self._chat_backup(
+                messages,
+                target,
+                max_tokens,
+                _OUTAGE["reason"] or "outage",
+                _OUTAGE["kind"] or "transient",
+            )
+        request = self.build_request(messages, target, max_tokens)
+        try:
+            resp = self._get_client().messages.create(**request)
+        except Exception as exc:
+            found = classify_outage(exc)
+            if found is None:
+                raise
+            kind, reason = found
+            self._record_outage(exc, kind, reason)
+            if self._backup is None:
+                raise
+            return self._chat_backup(messages, target, max_tokens, reason, kind)
+        self._record_success()
+
+        billed = getattr(resp, "model", None) or target
+        stop_reason = getattr(resp, "stop_reason", None)
+        usage = getattr(resp, "usage", None)
+        if stop_reason == "refusal":
+            details = getattr(resp, "stop_details", None)
+            raise AnthropicRefusal(
+                billed,
+                getattr(details, "category", None),
+                getattr(details, "explanation", None),
+                usage={
+                    "input": getattr(usage, "input_tokens", None) or 0,
+                    "output": getattr(usage, "output_tokens", None) or 0,
+                    "cache_read": getattr(usage, "cache_read_input_tokens", None) or 0,
+                    "cache_write": getattr(usage, "cache_creation_input_tokens", None) or 0,
+                },
+            )
+        text = "".join(
+            getattr(block, "text", "") or ""
+            for block in (getattr(resp, "content", None) or [])
+            if getattr(block, "type", None) == "text"
+        )
+        return LLMResponse(
+            text=text,
+            model=billed,
+            tokens_in=getattr(usage, "input_tokens", None),
+            tokens_out=getattr(usage, "output_tokens", None),
+            cache_read_tokens=getattr(usage, "cache_read_input_tokens", None),
+            cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None),
+            raw={"stopReason": stop_reason, "provider": self.name},
+        )
+
+    # ---------------------------------------------------------------- embeddings
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        """Always Bedrock Titan: the Anthropic API has no embedding endpoint."""
+        if self._embedder is None:
+            raise RuntimeError(
+                "the Anthropic API has no embedding endpoint and no Bedrock embedder is "
+                "configured (SOVA_BEDROCK_EMBED_MODEL_ID / SOVA_AWS_REGION)"
+            )
+        return self._embedder.embed(texts)

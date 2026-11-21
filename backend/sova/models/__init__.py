@@ -23,6 +23,7 @@ from sova.models.knowledge import (
 )
 from sova.models.markets import Bar, Instrument
 from sova.models.tenancy import Portfolio, PortfolioGrant, User
+from sova.models.themes import Theme, ThemeEvent
 from sova.models.trading import (
     Allocation,
     Backtest,
@@ -48,6 +49,8 @@ __all__ = [
     "Claim",
     "Decision",
     "DecisionShadow",
+    "Theme",
+    "ThemeEvent",
     "Document",
     "Edge",
     "Entity",

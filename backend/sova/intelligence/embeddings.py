@@ -43,6 +43,7 @@ def embed_pending_events(
     limit: int = 100,
     batch: int = 16,
     errors: list[str] | None = None,
+    commit_each: bool = False,
 ) -> int:
     """Fill events.embedding for pending events. A provider error on one batch is
     retried item-by-item; items that still fail are skipped and reported in `errors`
@@ -79,6 +80,10 @@ def embed_pending_events(
             ev.embedding = vec
             done += 1
         session.flush()
+        if commit_each and (i // batch) % 5 == 4:
+            # 2,000 events take ~5 minutes: commit every 80 so row locks on `events` live
+            # seconds, not the whole step (lessons/0013)
+            session.commit()
         if (i // batch) % 10 == 9:
             log.info("embedded %d/%d events", done, len(pending))
     return done
@@ -226,10 +231,15 @@ def process_new_events(
     limit: int = 100,
     since: datetime | None = None,
     link_min_importance: float = 0.5,
+    commit_each: bool = False,
 ) -> EmbedReport:
     """Embed, collapse duplicates, and surface history for recently embedded events."""
     report = EmbedReport()
-    report.embedded = embed_pending_events(session, llm, limit=limit, errors=report.errors)
+    report.embedded = embed_pending_events(
+        session, llm, limit=limit, errors=report.errors, commit_each=commit_each
+    )
+    if commit_each:
+        session.commit()
     since = since or (datetime.now(UTC) - timedelta(days=2))
     recent = (
         session.execute(
@@ -241,7 +251,9 @@ def process_new_events(
         .scalars()
         .all()
     )
-    for ev in recent:
+    for n, ev in enumerate(recent, start=1):
+        if commit_each and n % 200 == 0:
+            session.commit()
         if ev.attrs.get("duplicate_of"):
             continue
         canon = collapse_near_duplicates(session, ev)

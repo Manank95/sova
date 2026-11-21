@@ -4,13 +4,13 @@ under a per-job agent so the dashboard can show freshness and failures.
 Cadence is configuration: every cron string is a `SOVA_CRON_*` Settings field
 (config.py; rationale and the cost arithmetic in docs/operations.md). Defaults, UTC:
 - `ingest.news`  every 2 h at :00 (news strategies are latency-tolerant by design).
-- `intelligence.pass`  02:05 / 11:05 / 22:05 (`cron_triage`) - ONE sequential job: triage
-                 (<= `triage_limit` events) -> embed -> research swarms (<= `swarm_max_per_run`,
-                 highest triage importance first, items older than `swarm_max_age_h` expire;
-                 lessons/0019) -> decision shadow. Each step records its own agent run
-                 (`triage.job`, `embeddings.job`, `swarm.consumer`, `decision.shadow.job`) and
-                 commits on its own; a failing step is recorded and the next still runs. One
-                 job instead of four minute-offset crons: nothing can overlap (lessons/0013).
+- `intelligence.pass`  02:05 / 11:05 / 22:05 (`cron_triage`) - ONE sequential job:
+                 prescore (decision model on fresh untriaged events) -> embed (<= `embed_limit`
+                 events, duplicates collapsed) -> triage (<= `triage_limit` highest-ranked
+                 events) -> themes (storylines, theme map, analyses) -> research swarms
+                 (<= `swarm_max_per_run`, highest priority first, items older than
+                 `swarm_max_age_h` expire; lessons/0019, 0021) -> decision shadow. Each step
+                 records its own agent run and a failing step does not stop the next.
 
 Bars (UTC):
 - `bars.us`          21:15 weekdays — 1d bars for USD equities/ETFs/indices/futures.
@@ -260,12 +260,14 @@ def job_triage(limit: int | None = None) -> None:
 
 def job_embed(limit: int | None = None) -> None:
     """Embeddings are ~$0.02/M tokens (well under a cent per pass): not budget-guarded.
-    The limit (default `embed_limit`, 500) must cover a full triage pass."""
+    The limit (default `embed_limit`, 2000) covers a pass's fresh events; it runs BEFORE triage."""
     from sova.intelligence.embeddings import process_new_events
 
     def run(session):
         settings = get_settings()
-        return process_new_events(session, _llm(), limit=limit or settings.embed_limit).__dict__
+        return process_new_events(
+            session, _llm(), limit=limit or settings.embed_limit, commit_each=True
+        ).__dict__
 
     _record_run("embeddings.job", "Embeddings job", run)
 
@@ -308,6 +310,35 @@ def storyline_twin(session, event, window_h: float, max_distance: float):
     if row is None or row.dist is None or float(row.dist) > max_distance:
         return None
     return str(row.id), round(float(row.dist), 3)
+
+
+def job_themes() -> None:
+    """Theme layer (intelligence/themes.py): storylines -> theme map -> theme analyses with
+    history. At most 1 + `themes_max_analyses` model calls per pass; budget-guarded."""
+    from sova.intelligence.cost import budget_guard
+    from sova.intelligence.themes import update_themes
+
+    def run(session):
+        s = get_settings()
+        if not s.themes_enabled:
+            return {"skipped": "theme layer disabled (SOVA_THEMES_ENABLED=0)"}
+        if not budget_guard(session, "themes"):
+            return {"skipped": BUDGET_SKIP}
+        rep = update_themes(
+            session,
+            _llm(),
+            window_h=s.themes_window_h,
+            min_importance=s.themes_min_importance,
+            storyline_distance=s.themes_storyline_distance,
+            max_analyses=s.themes_max_analyses,
+            max_calls=s.themes_max_calls,
+            dormant_days=s.themes_dormant_days,
+        )
+        if rep.failed:  # the map call failed: a green run would hide a dead theme layer
+            raise JobFailed("theme map call failed: " + "; ".join(rep.errors)[:300], rep.as_dict())
+        return rep.as_dict()
+
+    _record_run("themes.job", "Theme layer job", run)
 
 
 def consume_swarms(
@@ -432,7 +463,7 @@ def job_score() -> None:
     _record_run("scorer.job", "Retrospection scorer", run)
 
 
-INTELLIGENCE_STEPS = ("prescore", "triage", "embed", "swarm", "decision_shadow")
+INTELLIGENCE_STEPS = ("prescore", "embed", "triage", "themes", "swarm", "decision_shadow")
 
 
 def job_intelligence_pass() -> None:
@@ -444,8 +475,11 @@ def job_intelligence_pass() -> None:
     (`SOVA_CRON_TRIAGE`) instead of four minute offsets."""
     steps = (
         ("prescore", job_prescore),
-        ("triage", job_triage),
+        # embed BEFORE triage (2026-11-21): duplicates collapse first, so triage's slots go
+        # to distinct stories, and the theme layer has embeddings for everything it reads
         ("embed", job_embed),
+        ("triage", job_triage),
+        ("themes", job_themes),
         ("swarm", job_swarm_consumer),
         ("decision_shadow", job_decision_shadow),
     )

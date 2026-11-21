@@ -187,6 +187,7 @@ class _Context:
     alias_index: dict[str, uuid.UUID] = field(default_factory=dict)  # lower(name|alias) -> id
     analogues: list[tuple[Event, float]] = field(default_factory=list)
     snapshot: list[str] = field(default_factory=list)  # market_context.snapshot_lines
+    themes: list[str] = field(default_factory=list)  # themes.active_theme_lines (live only)
     recent_calls: list[str] = field(default_factory=list)  # market_context.recent_call_lines
 
     def render(self) -> str:
@@ -234,6 +235,12 @@ class _Context:
         )
         if self.as_of is None:
             lines += _section(
+                "## Active market themes (Sova's cross-event view, derived from untrusted news: "
+                "place this event in a theme or say why it stands alone; a theme marked peaking "
+                "or fading is a reason for caution, not a tailwind)",
+                self.themes,
+            )
+            lines += _section(
                 "## Recent swarm calls on these instruments (your own record; do not repeat a "
                 "call already made on this storyline)",
                 self.recent_calls,
@@ -279,6 +286,9 @@ def _build_context(
     try:
         ctx.snapshot = snapshot_lines(session, ctx.instruments, as_of)
         ctx.recent_calls = recent_call_lines(session, ctx.instruments, as_of)
+        from sova.intelligence.themes import active_theme_lines
+
+        ctx.themes = active_theme_lines(session, as_of)
     except Exception as exc:  # context only: a bars problem must not cost the swarm
         notes.append(f"market context skipped: {type(exc).__name__}: {exc}"[:300])
     for ent in session.execute(select(Entity).order_by(Entity.kind, Entity.name)).scalars():
@@ -372,6 +382,7 @@ class _Swarm:
             raise
         out = res.data.model_dump(mode="json")
         out["_usage"] = res.usage  # input (uncached) / output / cache_read / cache_write
+        out["_usage_by_model"] = res.usage_by_model  # priced per model (backup-aware)
         out["_model"] = res.model  # priced by intelligence/cost.py
         context = res.usage["input"] + res.usage["cache_read"] + res.usage["cache_write"]
         finish_run(run, output=out, tokens_in=context, tokens_out=res.tokens_out)

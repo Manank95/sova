@@ -197,7 +197,14 @@ def _yahoo_news(symbol: str, count: int, name: str | None = None) -> list[dict]:
         if name:
             rows = search(name)
     if not rows:
-        rows = list(yf.Ticker(symbol).get_news(count=count) or [])
+        # Legacy call, kept as a last resort. Its endpoint returned HTTP 404 for every
+        # symbol on 2026-11-21 (yfinance raises "YAHOO! FINANCE IS CURRENTLY DOWN"): a dead
+        # last resort means "no headlines", not a failed source.
+        try:
+            rows = list(yf.Ticker(symbol).get_news(count=count) or [])
+        except Exception as exc:
+            log.info("yfinance get_news unavailable for %s (%s)", symbol, type(exc).__name__)
+            rows = []
     return rows
 
 

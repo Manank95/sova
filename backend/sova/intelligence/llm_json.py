@@ -11,12 +11,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from sova.providers.base import LLMProvider, LLMResponse
+from sova.providers.base import LLMProvider, LLMRefusal, LLMResponse
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +38,13 @@ class StructuredResult:
     attempts: int
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # Per-model accounting of the same tokens: {model id: {input, output, cache_read,
+    # cache_write, calls, max_prompt}}. One entry unless the attempts were answered by
+    # different models (the backup provider took over mid-call). Store it as
+    # `output._usage_by_model` next to `_usage` and the cost ledger prices each model at
+    # its own rate; accumulate over several calls with `merge_usage_by_model`.
+    usage_by_model: dict[str, dict[str, int]] = field(default_factory=dict)
+    backup_used: bool = False  # at least one attempt was answered by the backup provider
 
     @property
     def usage(self) -> dict[str, int]:
@@ -51,6 +58,36 @@ class StructuredResult:
 
 class StructuredOutputError(RuntimeError):
     pass
+
+
+USAGE_BY_MODEL_SUM_KEYS = ("input", "output", "cache_read", "cache_write", "calls")
+
+
+def merge_usage_by_model(
+    into: dict[str, dict[str, int]], more: dict[str, dict[str, int]] | None
+) -> dict[str, dict[str, int]]:
+    """Add `more` ({model: usage}) to `into` in place and return it: token counts and
+    `calls` are summed, `max_prompt` (the largest single-request prompt, which decides a
+    prompt-length rate card) is a maximum - never a sum."""
+    for model, usage in (more or {}).items():
+        row = into.setdefault(model, dict.fromkeys(USAGE_BY_MODEL_SUM_KEYS, 0) | {"max_prompt": 0})
+        for key in USAGE_BY_MODEL_SUM_KEYS:
+            row[key] = row.get(key, 0) + int(usage.get(key) or 0)
+        row["max_prompt"] = max(row.get("max_prompt", 0), int(usage.get("max_prompt") or 0))
+    return into
+
+
+def _call_usage(resp: LLMResponse) -> dict[str, dict[str, int]]:
+    return {
+        resp.model: {
+            "input": resp.tokens_in or 0,
+            "output": resp.tokens_out or 0,
+            "cache_read": resp.cache_read_tokens or 0,
+            "cache_write": resp.cache_write_tokens or 0,
+            "calls": 1,
+            "max_prompt": resp.context_tokens,
+        }
+    }
 
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
@@ -115,8 +152,24 @@ def call_structured[T: BaseModel](
     truncated_last = False
     tokens_in = tokens_out = cache_read = cache_write = 0
     resp: LLMResponse | None = None
+    by_model: dict[str, dict[str, int]] = {}
+    backup_used = False
     for attempt in range(1, max_attempts + 1):
-        resp = llm.chat(messages, **chat_kwargs)
+        try:
+            resp = llm.chat(messages, **chat_kwargs)
+        except LLMRefusal as refusal:
+            # Not retried. The exception leaves with everything this structured call cost:
+            # the refused request plus any earlier attempt.
+            refused = dict(refusal.usage) | {
+                "calls": 1,
+                "max_prompt": sum(
+                    int(refusal.usage.get(k) or 0) for k in ("input", "cache_read", "cache_write")
+                ),
+            }
+            refusal.usage_by_model = merge_usage_by_model(by_model, {refusal.model: refused})
+            raise
+        merge_usage_by_model(by_model, _call_usage(resp))
+        backup_used = backup_used or bool(resp.raw.get("backup_for"))
         tokens_in += resp.tokens_in or 0
         tokens_out += resp.tokens_out or 0
         cache_read += resp.cache_read_tokens or 0
@@ -133,6 +186,8 @@ def call_structured[T: BaseModel](
                 attempts=attempt,
                 cache_read_tokens=cache_read,
                 cache_write_tokens=cache_write,
+                usage_by_model=by_model,
+                backup_used=backup_used,
             )
         except (StructuredOutputError, ValidationError) as exc:
             last_err = exc

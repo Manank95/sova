@@ -19,7 +19,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://sova:sova@localhost:5433/sova"
 
-    # LLM provider: bedrock (default) | ollama | echo. Pluggable per ADR-0001;
+    # LLM provider: bedrock (default) | anthropic | ollama | echo. Pluggable per ADR-0001;
     # individual agents can override the model via agents.default_model.
     llm_provider: str = "bedrock"
 
@@ -40,6 +40,38 @@ class Settings(BaseSettings):
     # worker probes the primary model about once an hour, not on every call. Empty = off.
     bedrock_fallback_model_id: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
     bedrock_fallback_cooldown_s: int = 3600
+
+    # --- Direct Anthropic API (SOVA_LLM_PROVIDER=anthropic; providers/llm/anthropic_api.py;
+    # owner decision 2026-11-21, ledger B33). CHAT goes to the Anthropic API; EMBEDDINGS
+    # stay on Bedrock Titan (the Anthropic API has none), so the aws_region / AWS_PROFILE /
+    # bedrock_embed_model_id settings above are still needed. The key is NOT a setting:
+    # put `ANTHROPIC_API_KEY=...` in the repo-root .env (the name the SDK reads; exported
+    # by _export_aws_env below, passed into the worker container by compose `env_file`).
+    # Model ids are the Anthropic form (no "us.anthropic." prefix, no date suffix); ids in
+    # either form are translated at the provider boundary (providers/llm/model_ids.py).
+    anthropic_model_id: str = "claude-haiku-5-5"
+    # output_config.effort: low | medium | high | xhigh | max; blank = the model default
+    # (medium on Haiku 5.5). `low` because every Sova call is a short structured-JSON reply
+    # from a batch worker and thinking tokens bill as output; raise it here if a baseline
+    # comparison (lessons/0017) shows triage or swarm quality dropping. Changing it
+    # invalidates the prompt cache once. Not sent to models without effort (Haiku 4.5).
+    anthropic_effort: str = "low"
+    # Thinking counts against max_tokens on Haiku 5.5: a call without a cap gets
+    # `anthropic_max_tokens`; a caller's own cap gets the headroom added on the wire.
+    anthropic_max_tokens: int = 8192
+    anthropic_max_tokens_headroom: int = 1024
+    anthropic_max_tokens_scale: float = 1.3
+    anthropic_timeout_s: float = 120.0  # per attempt; the SDK retries 429/5xx/network twice
+    anthropic_prompt_cache: bool = True  # `cache` flags -> cache_control (512-token minimum)
+    # Backup: when Anthropic fails in a way a retry will not fix soon (401/403, no key,
+    # 402, 429/5xx after the SDK's retries, connection failure) the call is answered on
+    # Bedrock by the REQUESTED model in Bedrock form (the default is bedrock_model_id above)
+    # and Anthropic is left alone for the cooldown, process-wide. A refusal or a 400/404
+    # never falls back. The last outcome is written to <data>/llm-provider-state.json:
+    # `sova doctor` FAILs while the last attempt was a rejected key / billing error, because
+    # the backup bills at Bedrock rates. Needs bedrock_model_id + aws_region; False = fail.
+    anthropic_backup_bedrock: bool = True
+    anthropic_backup_cooldown_s: int = 600
 
     ollama_host: str = "http://localhost:11434"
     ollama_chat_model: str = "qwen3:8b"
@@ -129,7 +161,10 @@ class Settings(BaseSettings):
     cron_bars_24x7: str = "5 */4 * * *"
     cron_bars_24x7_daily: str = "10 0 * * *"
     triage_limit: int = 150  # events per triage pass (15 per LLM call -> 10 calls)
-    embed_limit: int = 500  # events per embed pass; must cover a full triage pass
+    # Events per embed pass. 500 left half of a day's 2,000-4,300 events without an
+    # embedding, so they were never duplicate-checked or available to the theme layer; 2,000
+    # covers a pass (~$0.02/day on Titan). Embedding now runs BEFORE triage.
+    embed_limit: int = 2000
     swarm_max_per_run: int = 2  # research swarms per pass (3 passes -> 6 a day, ~$0.14 each)
     # Triage selection (lessons/0021): candidates are events discovered in the last
     # `triage_window_h` hours, highest pre-score first; events pre-scored below
@@ -145,6 +180,13 @@ class Settings(BaseSettings):
     # measured pairs 0.28-0.34; a new development on the same theme sits at 0.43+).
     swarm_storyline_distance: float = 0.35
     swarm_storyline_window_h: float = 24.0
+    themes_enabled: bool = True
+    themes_window_h: float = 72.0
+    themes_min_importance: float = 0.4
+    themes_storyline_distance: float = 0.45
+    themes_max_analyses: int = 3
+    themes_max_calls: int = 2  # scoreable predictions per analysed theme
+    themes_dormant_days: float = 7.0
 
     # --- LLM cost (intelligence/cost.py; `sova cost`, GET /api/v0/cost) ---
     # Today's spend (UTC) is summed from agent_runs at LIST prices; every LLM-calling job
@@ -236,7 +278,8 @@ def _export_aws_env() -> None:
     for path in (REPO_ROOT / ".env", Path(".env")):
         if path.is_file():
             for key, value in dotenv_values(path).items():
-                if key.startswith("AWS_") and value:
+                # ANTHROPIC_API_KEY: the anthropic SDK has the same blind spot as boto3.
+                if (key.startswith("AWS_") or key == "ANTHROPIC_API_KEY") and value:
                     os.environ.setdefault(key, value)
 
 

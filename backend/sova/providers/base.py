@@ -37,6 +37,33 @@ class LLMResponse:
         return self.raw.get("stopReason") == "max_tokens" or self.raw.get("done_reason") == "length"
 
 
+class LLMRefusal(RuntimeError):
+    """The model declined the request (a safety-classifier refusal, not an outage and not
+    a malformed reply): retrying the same prompt is pointless. Provider-neutral, so callers
+    catch `sova.providers.base.LLMRefusal` without importing an adapter. `model` is the
+    model that refused, `usage` what that call still cost ({input, output, cache_read,
+    cache_write}); `call_structured` adds `usage_by_model` (the refused call plus any
+    earlier attempt of the same structured call) before re-raising."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        model: str,
+        provider: str = "",
+        category: str | None = None,
+        explanation: str | None = None,
+        usage: dict[str, int] | None = None,
+    ):
+        super().__init__(message)
+        self.model = model
+        self.provider = provider
+        self.category = category
+        self.explanation = explanation
+        self.usage: dict[str, int] = dict(usage or {})
+        self.usage_by_model: dict[str, dict[str, int]] = {}
+
+
 class LLMProvider(ABC):
     """Chat + embeddings. Implementations: Bedrock (default), Ollama, echo.
 

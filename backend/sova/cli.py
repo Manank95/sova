@@ -70,15 +70,38 @@ def cmd_check_sources(args: argparse.Namespace) -> int:
 
 def cmd_check_llm(args: argparse.Namespace) -> int:
     """Prove the configured LLM provider works: one short chat + one embedding."""
-    from sova.providers.llm import get_llm_provider
+    from sova.providers.llm import describe_llm, get_llm_provider
 
     settings = get_settings()
     print(f"provider={settings.llm_provider} region={settings.aws_region}")
+    info = describe_llm(settings)
+    print(f"chat   via {info['chat']}")
+    print(f"embed  via {info['embed']}")
+    if info["key_env"]:  # the variable NAME and whether it is set - never the value
+        state = "present" if info["key_present"] else "MISSING (add it to the repo-root .env)"
+        print(f"key    {info['key_env']} {state}")
+    if info["backup"]:
+        print(f"backup {info['backup']}")
+    if info.get("state"):  # recorded by the worker or an earlier run; no network needed
+        print(f"state  {info['state']} (cleared by the next successful call)")
     try:
         llm = get_llm_provider(settings)
         resp = llm.chat([{"role": "user", "content": "Reply with the single word: ready"}])
         preview = resp.text.strip()[:60]
         print(f"chat  OK   model={resp.model} tokens_in={resp.tokens_in} -> {preview!r}")
+        if resp.raw.get("backup_for"):
+            print(
+                f"WARN  {resp.raw['backup_for']} did NOT answer ({resp.raw.get('backup_reason')}"
+                f"); this reply came from the {resp.raw.get('provider')} backup and is billed "
+                f"there as {resp.model}. Fix the cause and run check-llm again."
+            )
+            if resp.raw.get("backup_kind") in ("auth", "billing"):
+                print(
+                    "FAIL  Anthropic rejected the key or the account (not a passing outage): "
+                    "every chat call is billed at Bedrock rates until ANTHROPIC_API_KEY / "
+                    "billing is fixed."
+                )
+                return 1
         if resp.raw.get("fallback_from"):
             print(
                 f"WARN  {resp.raw['fallback_from']} is not available for this account "
@@ -99,6 +122,12 @@ def cmd_check_llm(args: argparse.Namespace) -> int:
             "hint: Bedrock needs model access enabled for both the chat and Titan v2 embed "
             "model ids in your region, and valid AWS credentials (AWS_PROFILE or keys)."
         )
+        if settings.llm_provider == "anthropic":
+            print(
+                "hint: anthropic needs ANTHROPIC_API_KEY in the repo-root .env (chat) AND the "
+                "Bedrock Titan embed model above (embeddings); a 404 means the model id is "
+                "wrong or not available to the key's organization."
+            )
         return 1
 
 
@@ -1428,6 +1457,14 @@ def cmd_worker(args: argparse.Namespace) -> int:
     print(text)
     for line in ws.render_repeated_rejections(repeated):
         print(line)
+    try:  # call_follower exits are retried once a session, so they never repeat 3x in 24 h
+        from sova.strategies import call_follower as cf
+
+        with session_scope() as session:
+            for line in cf.render_overdue(cf.overdue_positions(session)):
+                print(line)
+    except Exception as exc:  # a summary, never a reason to hide the status table
+        logging.getLogger("sova.cli").debug("call_follower overdue unavailable: %s", exc)
     return 0 if healthy else 1
 
 
@@ -1891,6 +1928,71 @@ def cmd_macro_event(args: argparse.Namespace) -> int:
     return 1 if run.llm_error else 0
 
 
+def cmd_themes(args: argparse.Namespace) -> int:
+    """`sova themes [show|update]`: the cross-event theme layer (intelligence/themes.py).
+    `show` (default) prints the tracked themes with their causal chain, history links and
+    what to watch; `update` runs one pass now (1 + up to `themes_max_analyses` model calls)."""
+    from sqlalchemy import select
+
+    from sova.intelligence.themes import update_themes
+    from sova.models import Event, Theme, ThemeEvent
+
+    if args.action == "update":
+        s = get_settings()
+        with session_scope() as session:
+            rep = update_themes(
+                session,
+                _llm_for(args),
+                window_h=s.themes_window_h,
+                min_importance=s.themes_min_importance,
+                storyline_distance=s.themes_storyline_distance,
+                max_analyses=s.themes_max_analyses,
+                max_calls=s.themes_max_calls,
+                dormant_days=s.themes_dormant_days,
+            )
+        print(
+        )
+        for e in rep.errors:
+            print(f"  error: {e}")
+    with session_scope() as session:
+        stmt = select(Theme).order_by(Theme.status, Theme.last_event_at.desc()).limit(args.limit)
+        if not args.all:
+            stmt = stmt.where(Theme.status == "active")
+        themes = session.execute(stmt).scalars().all()
+        if not themes:
+            print("no themes yet (the layer runs in every intelligence pass; `sova themes update`)")
+        for t in themes:
+            a = t.attrs or {}
+            print(
+                f"\n[{t.status}/{t.stage or '?'}] {t.title}  "
+                f"({t.first_seen_at.date()} .. {t.last_event_at.date()})"
+            )
+            print(f"  cause: {t.summary or '-'}")
+            for link in a.get("causal_chain", []):
+                print(f"  chain: {link}")
+            if a.get("affected"):
+                print(
+                    "  affected: "
+                    + ", ".join(f"{x['symbol']} {x['direction']}" for x in a["affected"])
+                )
+            for x in a.get("outliers", []):
+                print(f"  outlier: {x['symbol']} - {x['why']}")
+            for w in a.get("watch_next", []):
+                by = f" (by {w['by_when']})" if w.get("by_when") else ""
+                print(f"  watch: {w['what']}{by}")
+            rows = session.execute(
+                select(ThemeEvent.role, ThemeEvent.note, Event.discovered_at, Event.title)
+                .join(Event, Event.id == ThemeEvent.event_id)
+                .where(ThemeEvent.theme_id == t.id)
+                .order_by(ThemeEvent.role, Event.discovered_at.desc())
+                .limit(args.events)
+            ).all()
+            for role, note, at, title in rows:
+                tag = "history" if role == "antecedent" else "event  "
+                print(f"  {tag} {at.date()} {title[:100]}" + (f"  <- {note}" if note else ""))
+    return 0
+
+
 def cmd_bars_audit(args: argparse.Namespace) -> int:
     """`sova bars-audit [--days 150] [--threshold 0.35]`: close-to-close jumps beyond the
     threshold in the stored 1d bars — the signature of an unadjusted split or a bad print
@@ -1910,6 +2012,38 @@ def cmd_bars_audit(args: argparse.Namespace) -> int:
         )
     print(
     )
+    return 0
+
+
+def cmd_calls(args: argparse.Namespace) -> int:
+    """`sova calls report [--since YYYY-MM-DD] [--calls]`: per source agent, the calls the
+    paper call follower followed / could not express / skipped / had rejected, and their
+    realised plus open P&L net of fees. `sova calls coverage [--days 30]`: what the
+    proxy / inverse maps can express for the followed agents' recent calls. `sova calls
+    init [--target-pct 30]`: create the strategy row (status backtest) and an owner base
+    allocation for this strategy only; promotion stays `sova paper promote`."""
+    from sova.execution import portfolio as pf
+    from sova.execution.registry import ensure_strategy_row
+    from sova.strategies import call_follower as cf
+
+    with session_scope() as session:
+        if args.action == "coverage":
+            print(cf.format_coverage(cf.expression_coverage(session, days=args.days)))
+            return 0
+        portfolio = pf.ensure_default_portfolio(session)
+        if args.action == "init":
+            row = ensure_strategy_row(session, cf.CallFollower)
+            alloc = _ensure_base_allocation(session, portfolio, row, args.target_pct)
+            print(
+                f"strategy {row.key} status={row.status} target={alloc.target_pct}% "
+                f"[{alloc.min_pct}-{alloc.max_pct}] portfolio={portfolio.name}"
+            )
+            return 0
+        since = None
+        if args.since:
+            since = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=UTC)
+        report = cf.follow_report(session, portfolio, since=since)
+        print(cf.format_report(report, show_calls=args.calls))
     return 0
 
 
@@ -2272,7 +2406,7 @@ def main(argv: list[str] | None = None) -> int:
         "keys, heartbeat, data/, disk, jobs, budget, strategies; exit 1 on any FAIL",
     )
     p.add_argument(
-        "--llm", action="store_true", help="also make one tiny Bedrock chat + embed call"
+        "--llm", action="store_true", help="also make one tiny chat + embed call (a provider call)"
     )
     p.set_defaults(fn=cmd_doctor)
 
@@ -2299,6 +2433,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=150)
     p.add_argument("--threshold", type=float, default=0.35, help="fraction, 0.35 = 35%%")
     p.set_defaults(fn=cmd_bars_audit)
+
+    p = sub.add_parser("themes", help="cross-event market themes: show | update")
+    p.add_argument("action", nargs="?", default="show", choices=["show", "update"])
+    p.add_argument("--all", action="store_true", help="include dormant themes")
+    p.add_argument("--limit", type=int, default=12)
+    p.add_argument("--events", type=int, default=8, help="events listed per theme")
+    p.add_argument("--provider", default=None)
+    p.set_defaults(fn=cmd_themes)
+
+    p = sub.add_parser(
+        "calls", help="paper call follower: report | coverage | init (learning mode)"
+    )
+    p.add_argument("action", nargs="?", default="report", choices=["report", "coverage", "init"])
+    p.add_argument("--since", default="", help="report: calls registered on/after YYYY-MM-DD")
+    p.add_argument("--calls", action="store_true", help="report: list every call")
+    p.add_argument("--days", type=int, default=30, help="coverage: look-back window")
+    p.add_argument(
+        "--target-pct", type=Decimal, default=Decimal("30"), help="init: owner base target"
+    )
+    p.set_defaults(fn=cmd_calls)
 
     args = parser.parse_args(argv)
     return args.fn(args)

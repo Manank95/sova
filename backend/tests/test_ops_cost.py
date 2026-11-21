@@ -66,7 +66,7 @@ def test_default_cadence_is_three_llm_passes_a_day():
     assert crons["bars.24x7"] == "5 */4 * * *" and crons["bars.24x7.daily"] == "10 0 * * *"
     for cron in crons.values():  # every default must be a valid crontab for APScheduler
         CronTrigger.from_crontab(cron, timezone="UTC")
-    assert SETTINGS.triage_limit == 150 and SETTINGS.embed_limit == 500
+    assert SETTINGS.triage_limit == 150 and SETTINGS.embed_limit == 2000
     assert SETTINGS.swarm_max_per_run == 2 and SETTINGS.swarm_max_age_h == 36.0
     assert SETTINGS.llm_daily_budget_usd == 3.0 and SETTINGS.llm_budget_hard_stop is True
 
@@ -88,6 +88,7 @@ def test_intelligence_pass_runs_every_step_and_survives_a_failing_one(monkeypatc
     minute offsets; a step that raises is logged and the next step still runs."""
     order: list[str] = []
     monkeypatch.setattr(jobs, "job_prescore", lambda: order.append("prescore"))
+    monkeypatch.setattr(jobs, "job_themes", lambda: order.append("themes"))
     monkeypatch.setattr(jobs, "job_triage", lambda: order.append("triage"))
 
     def boom():
@@ -99,7 +100,8 @@ def test_intelligence_pass_runs_every_step_and_survives_a_failing_one(monkeypatc
     monkeypatch.setattr(jobs, "job_decision_shadow", lambda: order.append("shadow"))
     jobs.job_intelligence_pass()
     # prescore first: triage ranks by it (lessons/0021)
-    assert order == ["prescore", "triage", "embed", "swarm", "shadow"]
+    # embed before triage (duplicates collapse first); themes before the swarm reads them
+    assert order == ["prescore", "embed", "triage", "themes", "swarm", "shadow"]
     assert jobs.INTELLIGENCE_STEPS[0] == "prescore"
 
 
@@ -134,7 +136,7 @@ def test_triage_and_embed_jobs_use_the_settings_limits_and_the_budget_guard(monk
     jobs.job_triage(limit=5)
     assert seen["limit"] == 5
 
-    def fake_embed(session, llm, limit):
+    def fake_embed(session, llm, limit, **kw):
         seen["embed_limit"] = limit
         return Rep(embedded=2)
 
@@ -433,8 +435,8 @@ def test_haiku_5_5_ids_price_at_the_placeholder_not_the_unverified_5x_row():
         "us.anthropic.claude-haiku-5-5",
         "anthropic.claude-haiku-5-5",
         "global.anthropic.claude-haiku-5-5-20260401-v1:0",
-        "claude-haiku-5-5",
-    ):
+    ):  # the bare first-party id "claude-haiku-5-5" has its own Anthropic API row
+        # (tests/test_anthropic_provider.py)
         price, known = cost.price_for(mid)
         assert known, mid
         assert (price.input, price.output, price.cache_read, price.cache_write) == (

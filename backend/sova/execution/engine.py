@@ -957,12 +957,20 @@ class ExecutionEngine:
         return rep
 
     def _cancel_pending_buys(
-        self, row, symbols: list[str], at: datetime, reason: str
+        self,
+        row,
+        symbols: list[str],
+        at: datetime,
+        reason: str,
+        order_ids: set[uuid.UUID] | None = None,
+        phase: str = "flatten",
     ) -> list[uuid.UUID]:
         """Cancel this strategy's deferred buys ('new', never submitted) through THIS
         broker for `symbols`: status 'cancelled', the decision keeps 'approved' with the
         reason appended (as for a broker cancel), one `order.cancelled` audit row each.
-        Nothing is sent to the broker — the order never reached it."""
+        Nothing is sent to the broker — the order never reached it. `order_ids` narrows
+        the cancel to those orders (call_follower: only the buys whose call has ended,
+        not another call's buy on the same symbol); `phase` labels who asked."""
         stmt = (
             select(Order, Decision, Instrument)
             .join(Decision, Decision.id == Order.decision_id)
@@ -980,11 +988,13 @@ class ExecutionEngine:
         broker = self._broker_name()
         if broker is not None:
             stmt = stmt.where(Order.broker == broker)
+        if order_ids is not None:
+            stmt = stmt.where(Order.id.in_(order_ids))
         out: list[uuid.UUID] = []
         for order, decision, inst in self.session.execute(stmt).all():
             order.status = "cancelled"
             order.updated_at = at
-            why = f"cancelled by engine flatten ({reason}) before submission"
+            why = f"cancelled by engine {phase} ({reason}) before submission"
             decision.reason = f"{decision.reason} | {why}"
             audit.record(
                 self.session,
@@ -994,7 +1004,7 @@ class ExecutionEngine:
                 object_type="order",
                 object_id=str(order.id),
                 after={
-                    "reason": f"flatten: {reason}",
+                    "reason": f"{phase}: {reason}",
                     "symbol": inst.symbol,
                     "quantity": str(order.quantity),
                     "filled": "0",
@@ -1002,7 +1012,7 @@ class ExecutionEngine:
                 context={
                     **self._order_context(order, decision),
                     "strategy": row.key,
-                    "phase": "flatten",
+                    "phase": phase,
                 },
             )
             out.append(order.id)

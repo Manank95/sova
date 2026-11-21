@@ -266,3 +266,16 @@ instruments:
   - {symbol: IONQ, exchange: NYSE,   asset_class: equity, currency: USD, name: IonQ}
   - {symbol: TEM,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Tempus AI}
   - {symbol: ALAB, exchange: NASDAQ, asset_class: equity, currency: USD, name: Astera Labs}
+  # Unleveraged (-1x, daily reset) inverse ETFs: how the long-only book expresses a `down`
+  # call (call_follower `inverse_map`). No holding limit; daily-reset drift over a
+  # ten-session hold is small at -1x, unlike the 3x funds above.
+  - {symbol: SH,   exchange: ARCA, asset_class: etf, currency: USD, name: ProShares Short S&P500,
+     constraints: {direction: bear, underlying: SPY}}
+  - {symbol: PSQ,  exchange: ARCA, asset_class: etf, currency: USD, name: ProShares Short QQQ,
+     constraints: {direction: bear, underlying: QQQ}}
+  - {symbol: RWM,  exchange: ARCA, asset_class: etf, currency: USD, name: ProShares Short Russell2000,
+     constraints: {direction: bear, underlying: IWM}}
+  - {symbol: EUM,  exchange: ARCA, asset_class: etf, currency: USD, name: ProShares Short MSCI Emerging Markets,
+     constraints: {direction: bear, underlying: EEM}}
+  - {symbol: TBF,  exchange: ARCA, asset_class: etf, currency: USD, name: ProShares Short 20+ Year Treasury,
+     constraints: {direction: bear, underlying: TLT}}

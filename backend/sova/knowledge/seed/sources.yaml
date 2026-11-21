@@ -41,6 +41,14 @@ rss:
   - name: rss.economictimes.markets
     url: https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms
     tags: [india, finance]
+  # Exchange corporate announcements (orders, capex, fund-raises, open offers, results
+  # absent from the store until 2026-11-21. Rolling windows, so they must be polled.
+  - name: rss.nse.announcements
+    url: https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml
+    tags: [india, corporate, filings]
+  - name: rss.bse.announcements
+    url: https://www.bseindia.com/data/xml/announcements.xml
+    tags: [india, corporate, filings]
   - name: rss.moneycontrol.markets
     url: https://www.moneycontrol.com/rss/marketreports.xml
     tags: [india, finance]

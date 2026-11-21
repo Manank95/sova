@@ -63,6 +63,11 @@ class ModelPrice:
     cache_read: float
     cache_write: float
     label: str = ""
+    # Prompt-length rate card (Claude Haiku 5.5 on the Anthropic API): a request whose
+    # prompt (uncached + cache reads + cache writes) exceeds `long_prompt_tokens` bills
+    # every token class at `long_prompt_multiplier` x these rates. 0 = flat pricing.
+    long_prompt_tokens: int = 0
+    long_prompt_multiplier: float = 1.0
 
 
 def _claude(label: str, inp: float, out: float, read: float, write: float) -> ModelPrice:
@@ -71,7 +76,9 @@ def _claude(label: str, inp: float, out: float, read: float, write: float) -> Mo
 
 # Longest matching prefix wins, so "claude-opus-4-5" beats "claude-opus-4". Bedrock ids
 # look like "us.anthropic.claude-haiku-4-5-20251001-v1:0"; the geo prefix is stripped and
-# first-party ids ("claude-haiku-4-5") get "anthropic." prepended before matching.
+# first-party ids ("claude-haiku-4-5") get "anthropic." prepended before matching - unless
+# one of the Anthropic API rows at the end of the table (keys starting "claude-") matches
+# the bare id first.
 PRICE_TABLE: dict[str, ModelPrice] = {
     # Haiku
     "anthropic.claude-haiku-4-5": _claude("Claude Haiku 4.5", 1.00, 5.00, 0.10, 1.25),
@@ -117,6 +124,30 @@ PRICE_TABLE: dict[str, ModelPrice] = {
     "anthropic.claude-opus-4-8": _claude("Claude Opus 4.8", 5.00, 25.00, 0.50, 6.25),
     "anthropic.claude-opus-5": _claude("Claude Opus 5", 5.00, 25.00, 0.50, 6.25),
     "anthropic.claude-opus-5-5": _claude("Claude Opus 5.5", 4.00, 20.00, 0.20, 5.00),
+    # --- Anthropic API (first-party) ids, SOVA_LLM_PROVIDER=anthropic. Keys WITHOUT the
+    # "anthropic." prefix match only bare first-party ids ("claude-haiku-5-5"), which
+    # `price_for` checks before the rows above; a Bedrock id never lands here, so the
+    # Bedrock Haiku 5.5 placeholder stays as it is. Verified 2026-11-21 against
+    # platform.claude.com/docs/en/about-claude/pricing (input / output / cache hit / 5-minute
+    # cache write per MTok). NOT modelled: the 1-hour cache write (2x; Sova uses the 5-minute
+    # TTL), the Batch API discount, the 1.1x US-only `inference_geo` multiplier.
+    # Haiku 5.5 has two rate cards: $0.10 / $0.50 up to a 100,000-token prompt, $0.50 / $2.50
+    # (5x on every class) above - "prompt" counts all input tokens, cache reads and writes
+    # included, PER REQUEST. Applied only from a recorded per-request maximum
+    # (`max_prompt`, see estimate_cost_usd), never from a run's summed tokens.
+    "claude-haiku-5-5": ModelPrice(
+        0.10,
+        0.50,
+        0.01,
+        0.125,
+        "Claude Haiku 5.5 (Anthropic API; 5x above a 100K-token prompt)",
+        long_prompt_tokens=100_000,
+        long_prompt_multiplier=5.0,
+    ),
+    "claude-haiku-4-5": _claude("Claude Haiku 4.5 (Anthropic API)", 1.00, 5.00, 0.10, 1.25),
+    # Cache hits on Sonnet 5.5 and Opus 5.5 are 0.05x input, not the usual 0.1x.
+    "claude-sonnet-5-5": _claude("Claude Sonnet 5.5 (Anthropic API)", 2.00, 10.00, 0.10, 2.50),
+    "claude-opus-5-5": _claude("Claude Opus 5.5 (Anthropic API)", 4.00, 20.00, 0.20, 5.00),
     # Embeddings
     "amazon.titan-embed": ModelPrice(0.02, 0.0, 0.0, 0.0, "Titan Text Embeddings v2"),
     # TypeSafe Jev decision model (providers/decision/jev.py). List price per
@@ -158,6 +189,11 @@ def default_price(settings: Settings | None = None) -> ModelPrice:
 def price_for(model: str | None, settings: Settings | None = None) -> tuple[ModelPrice, bool]:
     """(price, known): longest PRICE_TABLE prefix matching the normalized id, else the
     configurable default with known=False."""
+    raw = (model or "").strip().lower()
+    if raw.startswith("claude-"):  # a bare first-party id: the Anthropic API rows first
+        direct = [p for p in PRICE_TABLE if p.startswith("claude-") and raw.startswith(p)]
+        if direct:
+            return PRICE_TABLE[max(direct, key=len)], True
     mid = normalize_model_id(model)
     best: tuple[str, ModelPrice] | None = None
     for prefix, price in PRICE_TABLE.items():
@@ -198,12 +234,28 @@ def estimate_cost_usd(
 ) -> float:
     price, _ = price_for(model, settings)
     u = normalize_usage(usage)
+    # The prompt-length rate card is PER REQUEST. A run's usage is a sum over its calls
+    # (triage: ten 15-event calls, 144k-173k tokens in total, none near 100K), so the sum
+    # says nothing about any one request; the higher card applies only when the usage
+    # carries `max_prompt` - the largest single-request prompt, recorded per model by
+    # `call_structured` (`_usage_by_model`) - and that exceeds the threshold. It then
+    # covers all of that model's tokens in the run: an over-estimate, and only for runs
+    # that really sent a long prompt.
+    try:
+        max_prompt = int((usage or {}).get("max_prompt") or 0)
+    except (TypeError, ValueError, AttributeError):
+        max_prompt = 0
+    long_prompt = price.long_prompt_tokens and max_prompt > price.long_prompt_tokens
     return (
-        u["input"] * price.input
-        + u["output"] * price.output
-        + u["cache_read"] * price.cache_read
-        + u["cache_write"] * price.cache_write
-    ) / 1_000_000
+        (
+            u["input"] * price.input
+            + u["output"] * price.output
+            + u["cache_read"] * price.cache_read
+            + u["cache_write"] * price.cache_write
+        )
+        * (price.long_prompt_multiplier if long_prompt else 1.0)
+        / 1_000_000
+    )
 
 
 # ---------------------------------------------------------------------- ledger
@@ -218,6 +270,22 @@ def run_usage(run: AgentRun) -> dict[str, int] | None:
     return None
 
 
+def run_parts(
+    run: AgentRun, agent_default_model: str | None, settings: Settings
+) -> list[tuple[str, dict[str, Any]]]:
+    """[(model id, usage)] to price for one run: `output._usage_by_model` when the run
+    recorded it (each model at its own rate - a run that straddled the backup provider,
+    or a refusal), else the run's single `_model` / `_usage`."""
+    out = run.output if isinstance(run.output, dict) else {}
+    by_model = out.get("_usage_by_model")
+    if isinstance(by_model, dict):
+        parts = [(str(m), u) for m, u in by_model.items() if m and isinstance(u, dict)]
+        if parts:
+            return parts
+    usage = run_usage(run)
+    return [(run_model(run, agent_default_model, settings), usage)] if usage is not None else []
+
+
 def run_model(run: AgentRun, agent_default_model: str | None, settings: Settings) -> str:
     out = run.output if isinstance(run.output, dict) else {}
     model = out.get("_model") or agent_default_model
@@ -226,6 +294,8 @@ def run_model(run: AgentRun, agent_default_model: str | None, settings: Settings
     # Runs recorded before `_model` existed: the configured chat model is the best guess.
     if settings.llm_provider == "bedrock":
         return settings.bedrock_model_id
+    if settings.llm_provider == "anthropic":
+        return settings.anthropic_model_id
     return settings.llm_provider
 
 
@@ -322,23 +392,27 @@ def spend(
     report = SpendReport(since=since, until=until, by=by)
     groups: dict[str, SpendRow] = {}
     unknown: set[str] = set()
-    for run, agent_key, agent_model, usage in priced:
+    for run, agent_key, agent_model, _usage in priced:
         if run.id in parents_with_children:
             continue
-        model = run_model(run, agent_model, s)
-        price, known = price_for(model, s)
-        if not known:
-            unknown.add(model)
-        cost = estimate_cost_usd(usage, model, settings=s)
-        if by == "agent":
-            group = agent_key
-        elif by == "model":
-            group = model
-        else:
-            group = run.started_at.astimezone(UTC).date().isoformat()
-        groups.setdefault(group, SpendRow(group)).add(usage, cost)
+        counted: set[str] = set()  # a run with two models is still one run per group
+        for model, part in run_parts(run, agent_model, s):
+            if not price_for(model, s)[1]:
+                unknown.add(model)
+            cost = estimate_cost_usd(part, model, settings=s)
+            if by == "agent":
+                group = agent_key
+            elif by == "model":
+                group = model
+            else:
+                group = run.started_at.astimezone(UTC).date().isoformat()
+            row = groups.setdefault(group, SpendRow(group))
+            row.add(normalize_usage(part), cost)
+            if group in counted:
+                row.runs -= 1
+            counted.add(group)
+            report.total_usd += cost
         report.runs += 1
-        report.total_usd += cost
     report.rows = sorted(groups.values(), key=lambda r: (-r.cost_usd, r.key))
     if by == "day":
         report.rows.sort(key=lambda r: r.key)

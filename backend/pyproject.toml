@@ -19,6 +19,7 @@ dependencies = [
     "feedparser>=6.0",
     "pyyaml>=6.0",
     "exchange-calendars>=4.13.2",
+    "anthropic>=2.12.0",
 ]
 
 [project.scripts]

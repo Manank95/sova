@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from sova.providers.base import LLMProvider, LLMResponse
+from sova.providers.llm.model_ids import to_bedrock_model_id
 
 log = logging.getLogger(__name__)
 
@@ -163,7 +164,10 @@ class BedrockLLM(LLMProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> LLMResponse:
-        requested = model or self._chat_model
+        # A bare first-party id ("claude-haiku-5-5", e.g. an agents.default_model override
+        # set while on the Anthropic provider) is put into Bedrock's dialect; anything
+        # else passes through unchanged (providers/llm/model_ids.py).
+        requested = to_bedrock_model_id(model, like=self._chat_model) if model else self._chat_model
         model = self.effective_model(requested)
         cache_ok = self._prompt_cache and supports_prompt_cache(model)
         system: list[dict[str, Any]] = []

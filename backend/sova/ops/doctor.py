@@ -306,13 +306,59 @@ def check_env(ctx: DoctorContext) -> list[Check]:
     values = env_values(path)
     rows = [Check(".env", OK, f"{path} ({len([v for v in values.values() if v])} keys set)")]
     s = ctx.settings
-    if s.llm_provider == "bedrock":
+    if s.llm_provider == "anthropic":
+        from sova.providers.llm import describe_llm
+
+        key_set = bool(
+            (values.get("ANTHROPIC_API_KEY") or ctx.environ.get("ANTHROPIC_API_KEY") or "").strip()
+        )
+        info = describe_llm(s, ctx.environ)
+        backup_on = str(info["backup"]).startswith("on")
+        if key_set:  # the name and where it was found - never the value
+            where = ".env" if (values.get("ANTHROPIC_API_KEY") or "").strip() else "environment"
+            rows.append(Check("anthropic key", OK, f"ANTHROPIC_API_KEY present ({where})"))
+        else:
+            rows.append(
+                Check(
+                    "anthropic key",
+                    WARN if backup_on else FAIL,
+                    "ANTHROPIC_API_KEY missing"
+                    + (" - every chat call is answered by the Bedrock backup" if backup_on else ""),
+                    "add ANTHROPIC_API_KEY=... to the repo-root .env, then make worker-up",
+                )
+            )
+        rows.append(Check("llm chat", OK, info["chat"]))
+        from sova.providers.llm import anthropic_state
+
+        state = anthropic_state(s)  # written by the worker / CLI; read without a call
+        if state.get("status") == "down":
+            rows.append(
+                Check(
+                    "anthropic state",
+                    FAIL if state["persistent"] else WARN,
+                    info["state"],
+                    "fix ANTHROPIC_API_KEY / billing in the Claude Console, then `sova "
+                    "check-llm` (a successful call clears this); the backup bills at "
+                    "Bedrock rates"
+                    if state["persistent"]
+                    else "a passing outage; clears on the next successful Anthropic call",
+                )
+            )
+        elif state:
+            rows.append(Check("anthropic state", OK, f"last attempt ok at {state.get('at')}"))
+        rows.append(Check("llm backup", OK, info["backup"]))
+    if s.llm_provider in ("bedrock", "anthropic"):  # anthropic embeds on Bedrock Titan
         creds = any(
             (values.get(k) or ctx.environ.get(k) or "").strip()
             for k in ("AWS_PROFILE", "AWS_ACCESS_KEY_ID")
         )
         rows.append(
-            Check("aws creds", OK, "AWS_PROFILE or access keys present")
+            Check(
+                "aws creds",
+                OK,
+                "AWS_PROFILE or access keys present"
+                + (" (Titan embeddings + backup)" if s.llm_provider == "anthropic" else ""),
+            )
             if creds
             else Check(
                 "aws creds",
@@ -376,6 +422,8 @@ def check_api_bind(ctx: DoctorContext) -> list[Check]:
 
 
 def check_llm(ctx: DoctorContext) -> list[Check]:
+    if ctx.settings.llm_provider == "anthropic":
+        return _check_llm_anthropic(ctx)
     if not ctx.llm:
         return [
             Check(
@@ -422,6 +470,62 @@ def check_llm(ctx: DoctorContext) -> list[Check]:
             )
         ]
     return [Check("bedrock call", OK, f"chat {resp.model} ok; embed dim {len(vec)}")]
+
+
+def _check_llm_anthropic(ctx: DoctorContext) -> list[Check]:
+    """`--llm` on the anthropic provider: chat on the Anthropic API, embedding on Bedrock
+    Titan; a reply that came from the Bedrock backup is a WARN naming the reason."""
+    if not ctx.llm:
+        return [
+            Check(
+                "llm call",
+                SKIP,
+                "pass --llm for one tiny Anthropic chat + Bedrock Titan embedding call",
+            )
+        ]
+    try:
+        from sova.providers.llm import get_llm_provider
+
+        llm = get_llm_provider(ctx.settings)
+        resp = llm.chat([{"role": "user", "content": "Reply with the single word: ready"}])
+        vec = llm.embed(["crude oil supply shock"])[0]
+    except Exception as exc:
+        return [
+            Check(
+                "llm call",
+                FAIL,
+                f"{type(exc).__name__}: {str(exc).splitlines()[0][:120]}",
+                "chat: ANTHROPIC_API_KEY valid, model id available to the key? embeddings: "
+                "Bedrock Titan access + AWS credentials (the sova-worker profile)?",
+            )
+        ]
+    if len(vec) != ctx.settings.embedding_dim:
+        return [
+            Check(
+                "llm call",
+                FAIL,
+                f"embedding dim {len(vec)} != {ctx.settings.embedding_dim}",
+                "SOVA_EMBEDDING_DIM must match the vector columns (ADR-0002)",
+            )
+        ]
+    raw = getattr(resp, "raw", None) or {}
+    if raw.get("backup_for"):
+        return [
+            Check(
+                "llm call",
+                FAIL if raw.get("backup_kind") in ("auth", "billing") else WARN,
+                f"anthropic did not answer ({raw.get('backup_reason')}); chat came from the "
+                f"{raw.get('provider')} backup as {resp.model}; embed dim {len(vec)}",
+                "fix the cause (key, billing, outage) - the backup bills at Bedrock rates",
+            )
+        ]
+    return [
+        Check(
+            "llm call",
+            OK,
+            f"chat anthropic {resp.model} ok; embed bedrock dim {len(vec)}",
+        )
+    ]
 
 
 def check_worker(ctx: DoctorContext) -> list[Check]:

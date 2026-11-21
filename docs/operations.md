@@ -668,4 +668,3 @@ audit row with the age, the decision keeps `approved` with the reason appended. 
 re-emits at its next tick if it still wants the position. This closes B18 — the "cancel stale
 decisions by hand before `paper fill`" step in "If the system is down for a week" is no longer
 needed.
-

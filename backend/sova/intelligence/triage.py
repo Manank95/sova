@@ -19,10 +19,14 @@ from sqlalchemy.orm import Session
 
 from sova.ingestion.events.canonicalizer import TAXONOMY
 from sova.intelligence.agents import ensure_agent, finish_run, publish, start_run
-from sova.intelligence.llm_json import StructuredOutputError, call_structured
+from sova.intelligence.llm_json import (
+    StructuredOutputError,
+    call_structured,
+    merge_usage_by_model,
+)
 from sova.intelligence.skills import load_skills
 from sova.models import DecisionShadow, Entity, Event, EventEntity
-from sova.providers.base import LLMProvider
+from sova.providers.base import LLMProvider, LLMRefusal
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +74,10 @@ class TriageReport:
     prescored: int = 0
     below_floor: int = 0
     not_relevant: int = 0
+    refused: int = 0  # events in batches the model declined to score
+    # per-model token usage (a run can straddle the Bedrock backup) and whether it did
+    usage_by_model: dict = field(default_factory=dict)
+    backup_used: bool = False
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -254,11 +262,27 @@ def triage_pending(
             except StructuredOutputError as exc:
                 report.errors.append(str(exc)[:300])
                 continue
+            except LLMRefusal as exc:
+                # A declined batch must not abort the pass, and must not be picked again
+                # next pass with the same rank: mark its events triaged, unscored, with
+                # the reason, and keep what the refused call cost.
+                merge_usage_by_model(report.usage_by_model, getattr(exc, "usage_by_model", {}))
+                report.errors.append(f"refusal: {exc}"[:300])
+                for ev in chunk:
+                    ev.attrs = {**ev.attrs, "triage_refused": str(exc)[:200]}
+                    ev.triaged_at = now
+                report.refused += len(chunk)
+                if commit_each_batch:
+                    session.flush()
+                    session.commit()
+                continue
             report.tokens_in += result.tokens_in or 0
             report.tokens_out += result.tokens_out or 0
             report.cache_read += result.cache_read_tokens
             report.cache_write += result.cache_write_tokens
             report.model = report.model or result.model
+            merge_usage_by_model(report.usage_by_model, result.usage_by_model)
+            report.backup_used = report.backup_used or bool(result.backup_used)
             for item in result.data.items:
                 ev = by_id.get(item.event_id)
                 if ev is None:
@@ -312,6 +336,11 @@ def triage_pending(
                         },
                     )
                     report.swarms_opened += 1
+            if commit_each_batch:
+                # Commit per batch (lessons/0013 said so; until 2026-11-21 only the failure
+                # path did): locks on the 15 events live for one model call, not the pass.
+                session.flush()
+                session.commit()
     except Exception as exc:  # provider/network failure: never leave a zombie 'running' run
         finish_run(
             run,
@@ -319,6 +348,8 @@ def triage_pending(
                 "partial": report.triaged,
                 "errors": report.errors[:5],
                 "_usage": report.usage,  # what the failed run still cost
+                "_usage_by_model": report.usage_by_model,
+                "backup_used": report.backup_used,
                 "_model": report.model,
             },
             error=f"{type(exc).__name__}: {exc}"[:500],
@@ -333,7 +364,12 @@ def triage_pending(
     finish_run(
         run,
         output={k: v for k, v in report.__dict__.items() if k != "errors"}
-        | {"errors": report.errors[:5], "_usage": report.usage, "_model": report.model},
+        | {
+            "errors": report.errors[:5],
+            "_usage": report.usage,
+            "_model": report.model,
+            "_usage_by_model": report.usage_by_model,
+        },
         tokens_in=report.tokens_in,
         tokens_out=report.tokens_out,
     )

@@ -2,8 +2,14 @@
 
 1. `agents.default_model` for the agent's row (DB) - what `sova agents set-model` writes
    and `sova agents list` shows; audited as `agent.model_changed`.
-2. The provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_OLLAMA_CHAT_MODEL` on
-   ollama, nothing on echo (the provider then uses its own default).
+2. The provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_ANTHROPIC_MODEL_ID` on
+   anthropic, `SOVA_OLLAMA_CHAT_MODEL` on ollama, nothing on echo (the provider then uses
+   its own default).
+A DB override may be written in either Claude dialect ("us.anthropic.claude-haiku-5-5" or
+"claude-haiku-5-5"); `provider_model_id` shows it in the active provider's dialect, which is
+what the provider would do with it anyway (providers/llm/model_ids.py has the rule). A
+non-Claude override on the anthropic provider is returned as written and the provider
+refuses it with a message naming the fix.
 A caller that needs a one-off model (a CLI `--model`, a test) passes it explicitly instead of
 going through routing.
 
@@ -23,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from sova.config import Settings, get_settings
 from sova.models import Agent, AgentRun
+from sova.providers.llm.model_ids import is_claude_model, to_anthropic_model_id, to_bedrock_model_id
 from sova.services import audit
 
 log = logging.getLogger(__name__)
@@ -48,9 +55,21 @@ def provider_default_model(settings: Settings | None = None) -> str | None:
     s = settings or get_settings()
     if s.llm_provider == "bedrock":
         return s.bedrock_model_id or None
+    if s.llm_provider == "anthropic":
+        return s.anthropic_model_id or None
     if s.llm_provider == "ollama":
         return s.ollama_chat_model or None
     return None
+
+
+def provider_model_id(model: str, settings: Settings | None = None) -> str:
+    """`model` in the active provider's dialect (Claude ids only; anything else unchanged)."""
+    s = settings or get_settings()
+    if s.llm_provider == "bedrock":
+        return to_bedrock_model_id(model, like=s.bedrock_model_id)
+    if s.llm_provider == "anthropic" and is_claude_model(model):
+        return to_anthropic_model_id(model)
+    return model
 
 
 def _clean(value: Any) -> str | None:
@@ -67,7 +86,7 @@ def explain_model(
     if session is not None:
         row = session.execute(select(Agent).where(Agent.key == agent_key)).scalar_one_or_none()
         if row is not None and _clean(row.default_model):
-            return {"model": _clean(row.default_model), "source": "db"}
+            return {"model": provider_model_id(_clean(row.default_model), s), "source": "db"}
     default = provider_default_model(s)
     if default:
         return {"model": default, "source": "provider_default"}

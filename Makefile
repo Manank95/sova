@@ -76,6 +76,10 @@ paper-init:    ## create the default paper portfolio (100k, 20k reserve) + strat
 paper-status:  ## equity, cash, positions, last decisions of the paper portfolio
 	cd backend && uv run sova paper status
 
+.PHONY: calls-report
+calls-report:  ## call follower (paper learning mode): per-agent outcomes and P&L; SINCE=YYYY-MM-DD CALLS=1
+	cd backend && uv run sova calls report $(if $(SINCE),--since $(SINCE),) $(if $(CALLS),--calls,)
+
 paper-run:     ## reconcile + submit deferred, then one on_schedule tick: make paper-run STRATEGY=baseline_momentum [BROKER=alpaca_paper]
 	cd backend && uv run sova paper run $(STRATEGY) --broker $(or $(BROKER),sim)
 
