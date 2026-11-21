@@ -131,6 +131,20 @@ class Settings(BaseSettings):
     triage_limit: int = 150  # events per triage pass (15 per LLM call -> 10 calls)
     embed_limit: int = 500  # events per embed pass; must cover a full triage pass
     swarm_max_per_run: int = 2  # research swarms per pass (3 passes -> 6 a day, ~$0.14 each)
+    # Triage selection (lessons/0021): candidates are events discovered in the last
+    # `triage_window_h` hours, highest pre-score first; events pre-scored below
+    # `triage_min_prescore` (importance x market-relevance probability) are not sent to
+    # the LLM: 0 of 4,872 paired events under 0.1 were triaged >= 0.6. Without pre-scores
+    # the order is newest-first, as before.
+    triage_window_h: float = 48.0
+    triage_min_prescore: float = 0.1
+    # A swarm opens on importance >= 0.6 AND market_relevance >= this (triage skill rule 1).
+    swarm_min_relevance: float = 0.5
+    # Storyline guard: a queued event within this cosine distance of an event researched
+    # in the last `swarm_storyline_window_h` hours is skipped (same story, another outlet:
+    # measured pairs 0.28-0.34; a new development on the same theme sits at 0.43+).
+    swarm_storyline_distance: float = 0.35
+    swarm_storyline_window_h: float = 24.0
 
     # --- LLM cost (intelligence/cost.py; `sova cost`, GET /api/v0/cost) ---
     # Today's spend (UTC) is summed from agent_runs at LIST prices; every LLM-calling job
@@ -152,7 +166,11 @@ class Settings(BaseSettings):
     typesafe_api_key: str = ""
     typesafe_model: str = "jev-latest"  # pin "jev-1.13.0" to freeze behaviour across releases
     decision_shadow_enabled: bool = True
-    decision_daily_cap: int = 600  # events per UTC day sent to Jev in shadow mode
+    # Events per UTC day sent to Jev. 600 covered the shadow of triaged events; since
+    # 2026-11-21 Jev also PRE-SCORES every fresh untriaged event (2,000-4,300 a day,
+    # ~$0.00005 each = ~$0.20/day) so triage can rank instead of taking the newest.
+    decision_daily_cap: int = 6000
+    prescore_limit: int = 2000  # untriaged events pre-scored per intelligence pass
     # Jev list price (docs.typesafe.ai/models, 2026-10-12): $0.042 per M INPUT tokens,
     # output free. Override to match the TypeSafe dashboard; cost.price_for reads these.
     typesafe_price_in_per_m: float = 0.042
@@ -203,6 +221,10 @@ class Settings(BaseSettings):
     # in the backlog) and expires anything queued longer than this many hours — stale news
     # is not worth a swarm. 0 disables the expiry.
     swarm_max_age_h: float = 36.0
+    # A deferred paper order still unsubmitted after this many days is cancelled by
+    # `paper.fill` (audited) instead of filling a stale decision at today's price (B18).
+    # 5 covers a holiday weekend (Friday close -> Tuesday open = 3.7 days). 0 disables.
+    paper_order_max_age_days: float = 5.0
 
 
 def _export_aws_env() -> None:

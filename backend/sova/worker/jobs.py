@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
@@ -244,7 +245,14 @@ def job_triage(limit: int | None = None) -> None:
         settings = get_settings()
         if not budget_guard(session, "triage"):
             return {"skipped": BUDGET_SKIP}
-        rep = triage_pending(session, _llm(), limit=limit or settings.triage_limit)
+        rep = triage_pending(
+            session,
+            _llm(),
+            limit=limit or settings.triage_limit,
+            window_h=settings.triage_window_h,
+            min_prescore=settings.triage_min_prescore,
+            swarm_min_relevance=settings.swarm_min_relevance,
+        )
         return dict(rep.__dict__)
 
     _record_run("triage.job", "Triage job", run)
@@ -262,23 +270,89 @@ def job_embed(limit: int | None = None) -> None:
     _record_run("embeddings.job", "Embeddings job", run)
 
 
+def storyline_twin(session, event, window_h: float, max_distance: float):
+    """(event_id, distance) of the nearest event a swarm already researched in the last
+    `window_h` hours, when it is within `max_distance` (cosine) of `event` - the same story
+    from another outlet. None when the event has no embedding or nothing is that close.
+    Triage has no novelty input, so five outlets on one story opened five swarms; the
+    embedding decides it deterministically here (lessons/0021)."""
+    from sova.models import AgentMessage, Event
+
+    if event is None or event.embedding is None or window_h <= 0 or max_distance <= 0:
+        return None
+    since = datetime.now(UTC) - timedelta(hours=float(window_h))
+    ids = set()
+    for m in session.execute(
+        select(AgentMessage).where(
+            AgentMessage.topic == "research.completed", AgentMessage.created_at >= since
+        )
+    ).scalars():
+        body = m.body or {}
+        if body.get("mode", "live") != "live":
+            continue  # a retrodiction replay is not research on today's storyline
+        try:
+            eid = uuid.UUID(str(body.get("event_id")))
+        except (ValueError, TypeError):
+            continue
+        if eid != event.id:
+            ids.add(eid)
+    if not ids:
+        return None
+    dist = Event.embedding.cosine_distance(event.embedding).label("dist")
+    row = session.execute(
+        select(Event.id, dist)
+        .where(Event.id.in_(ids), Event.embedding.is_not(None))
+        .order_by(dist)
+        .limit(1)
+    ).first()
+    if row is None or row.dist is None or float(row.dist) > max_distance:
+        return None
+    return str(row.id), round(float(row.dist), 3)
+
+
 def consume_swarms(
-    session, llm, max_swarms: int = 3, swarm_fn=None, max_age_h: float | None = None
+    session,
+    llm,
+    max_swarms: int = 3,
+    swarm_fn=None,
+    max_age_h: float | None = None,
+    storyline_window_h: float = 0.0,
+    storyline_distance: float = 0.0,
 ) -> dict:
-    """Claim `event.triaged` messages (highest importance first) and run one swarm per
+    """Claim `event.triaged` messages (highest priority first) and run one swarm per
     message, each inside a SAVEPOINT so a failing swarm (Python or DB error) cannot poison
     the batch. Messages queued longer than `max_age_h` expire first (stale news is not
-    worth a swarm); the count is reported as `expired`."""
+    worth a swarm); the count is reported as `expired`. A message whose event repeats a
+    storyline researched in the last `storyline_window_h` hours is consumed without a
+    swarm (reported under `skipped_storyline`) and the next message takes its slot."""
     from sova.intelligence.agents import expire_messages, take_messages
+    from sova.models import Event
 
     if swarm_fn is None:
         from sova.intelligence.swarm import run_swarm as swarm_fn
     expired = 0
     if max_age_h is not None and max_age_h > 0:
         expired = expire_messages(session, "event.triaged", timedelta(hours=float(max_age_h)))
-    results = []
-    for msg in take_messages(session, "event.triaged", limit=max_swarms, prioritize=True):
+    results, skipped = [], []
+    ran = 0
+    while ran < max_swarms and len(skipped) < max_swarms * 10:
+        claimed = take_messages(session, "event.triaged", limit=1, prioritize=True)
+        if not claimed:
+            break
+        msg = claimed[0]
         event_id = msg.body.get("event_id")
+        twin = None
+        if storyline_window_h > 0 and storyline_distance > 0:
+            try:
+                event = session.get(Event, uuid.UUID(str(event_id)))
+            except (ValueError, TypeError):
+                event = None
+            twin = storyline_twin(session, event, storyline_window_h, storyline_distance)
+        if twin is not None:
+            msg.body = {**(msg.body or {}), "skipped_storyline": twin[0], "distance": twin[1]}
+            skipped.append({"event_id": event_id, "same_story_as": twin[0], "distance": twin[1]})
+            continue
+        ran += 1
         try:
             with session.begin_nested():
                 res = swarm_fn(session, llm, event_id)
@@ -296,6 +370,7 @@ def consume_swarms(
         "swarms": results,
         "failed": sum(1 for r in results if "error" in r),
         "expired": expired,
+        "skipped_storyline": skipped,
     }
 
 
@@ -332,7 +407,12 @@ def job_swarm_consumer(max_swarms: int | None = None) -> None:
         if allowed <= 0:
             return {"swarms": [], "failed": 0, "skipped": "swarm_max_per_run is 0"}
         out = consume_swarms(
-            session, _llm(), max_swarms=allowed, max_age_h=settings.swarm_max_age_h
+            session,
+            _llm(),
+            max_swarms=allowed,
+            max_age_h=settings.swarm_max_age_h,
+            storyline_window_h=settings.swarm_storyline_window_h,
+            storyline_distance=settings.swarm_storyline_distance,
         )
         out["pending"] = pending_swarm_messages(session)
         return out
@@ -352,7 +432,7 @@ def job_score() -> None:
     _record_run("scorer.job", "Retrospection scorer", run)
 
 
-INTELLIGENCE_STEPS = ("triage", "embed", "swarm", "decision_shadow")
+INTELLIGENCE_STEPS = ("prescore", "triage", "embed", "swarm", "decision_shadow")
 
 
 def job_intelligence_pass() -> None:
@@ -363,6 +443,7 @@ def job_intelligence_pass() -> None:
     can never overlap on the events table (lessons/0013) and there is one cron string
     (`SOVA_CRON_TRIAGE`) instead of four minute offsets."""
     steps = (
+        ("prescore", job_prescore),
         ("triage", job_triage),
         ("embed", job_embed),
         ("swarm", job_swarm_consumer),
@@ -384,6 +465,35 @@ def register_intelligence_jobs(scheduler: SchedulerPort, settings: Settings | No
 
 
 # ------------------------------------------------------------ decision shadow
+def job_prescore(limit: int | None = None) -> None:
+    """Decision-model PRE-score of fresh untriaged events (lessons/0021): one Jev call per
+    event discovered in the last `triage_window_h` hours that has no row yet, at most
+    `prescore_limit` per pass and `decision_daily_cap` per day. The triage step that
+    follows ranks by these scores. Skipped (recorded, not failed) without a TypeSafe key
+    or when disabled - triage then falls back to newest-first."""
+    from sova.intelligence.decision_shadow import pending_prescore_events, shadow_score
+    from sova.providers.decision import get_decision_provider
+
+    def run(session):
+        settings = get_settings()
+        if not settings.decision_shadow_enabled:
+            return {"skipped": "decision model disabled (SOVA_DECISION_SHADOW_ENABLED=0)"}
+        if not settings.typesafe_api_key:
+            return {"skipped": "SOVA_TYPESAFE_API_KEY not set; triage ranks newest-first"}
+        provider = get_decision_provider(settings)
+        events = pending_prescore_events(
+            session,
+            provider.name,
+            limit=limit or settings.prescore_limit,
+            window_h=settings.triage_window_h,
+        )
+        # 2,000 healthy calls take ~2 minutes; an outage stops after five failures in a
+        # row, a slow provider after ten minutes - triage must still run this pass.
+        return shadow_score(session, provider, events, settings=settings, max_seconds=600).as_dict()
+
+    _record_run("prescore.job", "Decision-model pre-score job", run)
+
+
 def job_decision_shadow(limit: int | None = None) -> None:
     """Jev shadow of triage (docs/research/jev-typesafe-2026-10.md): one decision-model
     call per event triaged since yesterday that has no shadow row yet; the answers land in

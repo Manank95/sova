@@ -87,6 +87,7 @@ def test_intelligence_pass_runs_every_step_and_survives_a_failing_one(monkeypatc
     """S1 (docs/simplification-candidates.md): one sequential job replaces four crons with
     minute offsets; a step that raises is logged and the next step still runs."""
     order: list[str] = []
+    monkeypatch.setattr(jobs, "job_prescore", lambda: order.append("prescore"))
     monkeypatch.setattr(jobs, "job_triage", lambda: order.append("triage"))
 
     def boom():
@@ -97,7 +98,9 @@ def test_intelligence_pass_runs_every_step_and_survives_a_failing_one(monkeypatc
     monkeypatch.setattr(jobs, "job_swarm_consumer", lambda: order.append("swarm"))
     monkeypatch.setattr(jobs, "job_decision_shadow", lambda: order.append("shadow"))
     jobs.job_intelligence_pass()
-    assert order == ["triage", "embed", "swarm", "shadow"]
+    # prescore first: triage ranks by it (lessons/0021)
+    assert order == ["prescore", "triage", "embed", "swarm", "shadow"]
+    assert jobs.INTELLIGENCE_STEPS[0] == "prescore"
 
 
 def test_triage_and_embed_jobs_use_the_settings_limits_and_the_budget_guard(monkeypatch):
@@ -118,14 +121,16 @@ def test_triage_and_embed_jobs_use_the_settings_limits_and_the_budget_guard(monk
         def __init__(self, **kw):
             self.__dict__.update(kw)
 
-    def fake_triage(session, llm, limit):
+    def fake_triage(session, llm, limit, **kw):
         seen["limit"] = limit
+        seen["kw"] = kw
         return Rep(triaged=1)
 
     monkeypatch.setattr(triage_mod, "triage_pending", fake_triage)
     monkeypatch.setattr(cost, "budget_guard", lambda session, job, **kw: True)
     jobs.job_triage()
     assert seen["limit"] == 77 and seen["out"] == {"triaged": 1}
+    assert seen["kw"] == {"window_h": 48.0, "min_prescore": 0.1, "swarm_min_relevance": 0.5}
     jobs.job_triage(limit=5)
     assert seen["limit"] == 5
 
@@ -160,7 +165,7 @@ def test_swarm_consumer_respects_the_per_run_cap(db_session, monkeypatch):
     monkeypatch.setattr(
         jobs,
         "consume_swarms",
-        lambda session, llm, max_swarms, max_age_h=None: {
+        lambda session, llm, max_swarms, max_age_h=None, **kw: {
             "swarms": [],
             "failed": 0,
             "max": max_swarms,

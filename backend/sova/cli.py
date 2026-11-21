@@ -193,7 +193,15 @@ def cmd_triage(args: argparse.Namespace) -> int:
     from sova.intelligence.triage import triage_pending
 
     with session_scope() as session:
-        rep = triage_pending(session, _llm_for(args), limit=args.limit)
+        s = get_settings()  # same selection as the worker's triage step (lessons/0021)
+        rep = triage_pending(
+            session,
+            _llm_for(args),
+            limit=args.limit,
+            window_h=s.triage_window_h,
+            min_prescore=s.triage_min_prescore,
+            swarm_min_relevance=s.swarm_min_relevance,
+        )
     print(
         f"considered={rep.considered} triaged={rep.triaged} swarms_opened={rep.swarms_opened} "
         f"injections={rep.injections_flagged} tokens={rep.tokens_in}/{rep.tokens_out} "
@@ -252,7 +260,10 @@ def cmd_swarm(args: argparse.Namespace) -> int:
             session,
             _llm_for(args),
             max_swarms=args.max,
-            max_age_h=get_settings().swarm_max_age_h,  # same ordering + expiry as the worker
+            # same ordering, expiry and storyline guard as the worker
+            max_age_h=get_settings().swarm_max_age_h,
+            storyline_window_h=get_settings().swarm_storyline_window_h,
+            storyline_distance=get_settings().swarm_storyline_distance,
         )
     print(f"swarms={len(rep['swarms'])} failed={rep['failed']}")
     for r in rep["swarms"]:
@@ -621,6 +632,10 @@ def cmd_paper(args: argparse.Namespace) -> int:
             )
             broker = engine.broker
             _print_reconcile(engine.reconcile_submitted(now))
+            max_age_days = float(get_settings().paper_order_max_age_days)
+            if max_age_days > 0:  # as the worker's paper.fill does (B18)
+                for note in engine.expire_stale_orders(timedelta(days=max_age_days)).notes:
+                    print(f"expired order: {note}")
             pend = engine.fill_pending(args.strategy_key)
             if pend.order_ids or pend.pending:
                 print(

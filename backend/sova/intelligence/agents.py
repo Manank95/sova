@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from sova.models import Agent, AgentMessage, AgentRun
@@ -77,16 +77,23 @@ def take_messages(
 ) -> list[AgentMessage]:
     """Claim unprocessed messages for a topic (FOR UPDATE SKIP LOCKED) and mark them processed.
 
-    FIFO by default. `prioritize=True` orders by `body.importance` (highest first, oldest
-    first within a tie) so a capped consumer spends its budget on the most consequential
-    item queued, not the oldest one (lessons/0019: the FIFO consumer researched Nov 2
-    earnings transcripts on Nov 4 while the midterm sweep waited in the backlog)."""
+    FIFO by default. `prioritize=True` orders by `body.priority` (importance x market
+    relevance, triage.swarm_priority), falling back to `body.importance` for messages
+    queued before 2026-11-21 - highest first, oldest first within a tie - so a capped
+    consumer spends its budget on the most consequential item queued, not the oldest one
+    (lessons/0019: the FIFO consumer researched Nov 2 earnings transcripts on Nov 4 while
+    the midterm sweep waited; lessons/0021: importance alone ties at 0.65)."""
     stmt = select(AgentMessage).where(
         AgentMessage.topic == topic, AgentMessage.processed_at.is_(None)
     )
     if prioritize:
         stmt = stmt.order_by(
-            AgentMessage.body["importance"].as_float().desc().nulls_last(),
+            func.coalesce(
+                AgentMessage.body["priority"].as_float(),
+                AgentMessage.body["importance"].as_float(),
+            )
+            .desc()
+            .nulls_last(),
             AgentMessage.created_at,
         )
     else:

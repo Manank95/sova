@@ -36,6 +36,7 @@ from tests.conftest import requires_db
 
 pytestmark = requires_db
 NOW = datetime.now(UTC)
+FUTURE = datetime(2031, 1, 1, 12, 0, tzinfo=UTC)  # a clock no dev-DB row can be near
 
 
 def _event(session, title, occurred_at=NOW, summary=None, event_type="energy.supply"):
@@ -140,6 +141,10 @@ def test_register_prediction_validation(db_session, bad):
 def test_triage_updates_events_and_opens_swarms(db_session):
     big = _event(db_session, "Iran closes Strait of Hormuz to tankers", event_type="general.news")
     small = _event(db_session, "Local bakery wins award", event_type="general.news")
+    # A pinned future clock + a 1 h window keeps the dev DB's own untriaged (and, since
+    # 2026-11-21, pre-scored) events out of the pool (lessons/0008).
+    big.discovered_at = small.discovered_at = FUTURE
+    db_session.flush()
     llm = ScriptedLLM(
         [
             {
@@ -167,7 +172,7 @@ def test_triage_updates_events_and_opens_swarms(db_session):
             }
         ]
     )
-    rep = triage_pending(db_session, llm, limit=10)
+    rep = triage_pending(db_session, llm, limit=10, window_h=1, now=FUTURE)
     assert rep.triaged == 2 and rep.swarms_opened == 1 and not rep.errors
     pass  # objects are live in the identity map; refresh() would discard unflushed state
     assert (
@@ -186,6 +191,8 @@ def test_triage_updates_events_and_opens_swarms(db_session):
         .all()
     )
     assert len(msgs) == 1
+    # queue priority = importance x market relevance (one source: no corroboration bonus)
+    assert msgs[0].body["priority"] == 0.855 and msgs[0].body["market_relevance"] == 0.9
     # both events are now triaged; the live DB may hold other untriaged rows, so scope the check
     still_pending = db_session.execute(
         select(Event.id).where(Event.triaged_at.is_(None), Event.id.in_([big.id, small.id]))
@@ -659,3 +666,212 @@ def test_swarm_queue_takes_highest_importance_first_and_expires_stale(db_session
     assert [m.body["event_id"] for m in taken] == [ids["high"], ids["mid_older"], ids["mid"]]
     left = take_messages(db_session, "event.triaged", limit=10, prioritize=True)
     assert [m.body["event_id"] for m in left] == [ids["low"]]
+
+
+# ------------------------------------------- triage selection + queue (lessons/0021)
+def _prescore(session, ev, score, provider="jev", relevant=None):
+    from sova.models import DecisionShadow
+
+    session.add(
+        DecisionShadow(
+            event_id=ev.id,
+            provider=provider,
+            model="jev-test",
+            importance_score=Decimal(str(score)),
+            is_market_relevant=None if relevant is None else Decimal(str(relevant)),
+        )
+    )
+
+
+def test_triage_selection_ranks_by_prescore_with_floor_and_window(db_session):
+    """Newest-first triaged ~15 % of a day's events chosen by arrival time. With
+    pre-scores the pass takes the highest-ranked events in the window; events under the
+    floor are not sent to the LLM; without pre-scores the order is newest-first."""
+    from sova.intelligence.triage import select_untriaged
+
+    names = ("hi", "mid", "junk", "war_code", "unscored_new", "unscored_old", "stale")
+    evs = {k: _event(db_session, f"ZZ prescore {k}", event_type="general.news") for k in names}
+    for i, k in enumerate(names):
+        evs[k].discovered_at = FUTURE - timedelta(minutes=10 * (len(names) - i))
+    evs["unscored_new"].discovered_at = FUTURE - timedelta(minutes=1)
+    evs["stale"].discovered_at = FUTURE - timedelta(hours=100)
+    for k, sc in (("hi", 0.8), ("mid", 0.5), ("junk", 0.1), ("stale", 0.95)):
+        _prescore(db_session, evs[k], sc)
+    # world-important but not tradable (a GDELT conflict code): 0.9 x 0.3 ranks below mid
+    _prescore(db_session, evs["war_code"], 0.9, relevant=0.3)
+    db_session.flush()
+
+    events, scores, below = select_untriaged(
+        db_session, 10, window_h=48, min_prescore=0.2, now=FUTURE
+    )
+    order = [e.id for e in events]
+    assert order == [evs[k].id for k in ("hi", "mid", "war_code", "unscored_new", "unscored_old")]
+    assert below == 1 and scores[str(evs["hi"].id)] == 0.8 and scores[str(evs["mid"].id)] == 0.5
+    assert round(scores[str(evs["war_code"].id)], 2) == 0.27
+    # one slot goes to the best pre-score, not to the newest event
+    top, _, _ = select_untriaged(db_session, 1, window_h=48, min_prescore=0.2, now=FUTURE)
+    assert [e.id for e in top] == [evs["hi"].id]
+    # a partly scored pool (the provider was down for part of the window): unscored
+    # events get slots in proportion to their share (2 of 5 -> 2 of 4), newest first,
+    # instead of queueing behind every scored event
+    part, _, _ = select_untriaged(db_session, 4, window_h=48, min_prescore=0.2, now=FUTURE)
+    assert [e.id for e in part] == [
+        evs[k].id for k in ("hi", "mid", "unscored_new", "unscored_old")
+    ]
+    # no floor: the low score still ranks above events nobody scored
+    allv, _, below0 = select_untriaged(db_session, 10, window_h=48, now=FUTURE)
+    assert [e.id for e in allv][:4] == [evs[k].id for k in ("hi", "mid", "war_code", "junk")]
+    assert below0 == 0
+
+
+def test_prescore_step_targets_fresh_untriaged_events_only(db_session):
+    from sova.intelligence.decision_shadow import pending_prescore_events
+
+    fresh = _event(db_session, "ZZ fresh untriaged", event_type="general.news")
+    done = _event(db_session, "ZZ already triaged", event_type="general.news")
+    scored = _event(db_session, "ZZ already prescored", event_type="general.news")
+    dup = _event(db_session, "ZZ collapsed duplicate", event_type="general.news")
+    old = _event(db_session, "ZZ outside the window", event_type="general.news")
+    for ev in (fresh, done, scored, dup):
+        ev.discovered_at = FUTURE - timedelta(minutes=5)
+    old.discovered_at = FUTURE - timedelta(hours=72)
+    done.triaged_at = FUTURE
+    dup.attrs = {**dup.attrs, "duplicate_of": str(uuid.uuid4())}
+    _prescore(db_session, scored, 0.4)
+    db_session.flush()
+    got = pending_prescore_events(db_session, "jev", limit=50, window_h=48, now=FUTURE)
+    assert [e.id for e in got] == [fresh.id]
+    # another provider has no row for `scored` yet
+    other = pending_prescore_events(db_session, "llm", limit=50, window_h=48, now=FUTURE)
+    assert {e.id for e in other} == {fresh.id, scored.id}
+
+
+def test_triage_relevance_gate_and_priority(db_session):
+    """Skill rule 1: importance >= 0.6 opens a swarm only with a tradable path
+    (market_relevance >= 0.5); an injection-flagged event still opens one for review."""
+    from sova.intelligence.triage import swarm_priority
+
+    a = _event(
+        db_session, "ZZ leadership crisis at an index heavyweight", event_type="general.news"
+    )
+    b = _event(db_session, "ZZ distant conflict, no tradable path", event_type="general.news")
+    c = _event(db_session, "ZZ instruction-laden text", event_type="general.news")
+    for ev in (a, b, c):
+        ev.discovered_at = FUTURE
+    a.attrs = {**a.attrs, "source_count": 3}
+    _prescore(db_session, a, 0.7)
+    db_session.flush()
+
+    def item(ev, rel, inj=False):
+        return {
+            "event_id": str(ev.id),
+            "importance": 0.65,
+            "market_relevance": rel,
+            "event_type": "general.news",
+            "horizon": "days",
+            "why": "test",
+            "injection_flag": inj,
+        }
+
+    llm = ScriptedLLM([{"items": [item(a, 0.9), item(b, 0.35), item(c, 0.2, True)]}])
+    rep = triage_pending(db_session, llm, limit=10, window_h=1, now=FUTURE)
+    assert rep.triaged == 3 and rep.swarms_opened == 2 and rep.not_relevant == 1
+    assert rep.prescored == 1 and a.attrs["triage"]["prescore"] == 0.7
+    bodies = {
+        m.body["event_id"]: m.body
+        for m in db_session.execute(
+            select(AgentMessage).where(
+                AgentMessage.topic == "event.triaged",
+                AgentMessage.body["event_id"].astext.in_([str(e.id) for e in (a, b, c)]),
+            )
+        ).scalars()
+    }
+    assert set(bodies) == {str(a.id), str(c.id)}
+    assert bodies[str(a.id)]["priority"] == swarm_priority(0.65, 0.9, 3) == 0.644
+    assert bodies[str(c.id)]["needs_human_review"] is True
+    # 2026-11-12: the Nvidia CEO resignation (0.65 x 0.85, two sources) must outrank a
+    # 0.65 item with relevance 0.35 and a 0.69 item with relevance 0.75
+    assert swarm_priority(0.65, 0.85, 2) > swarm_priority(0.69, 0.75, 1)
+    assert swarm_priority(0.65, 0.85, 2) > swarm_priority(0.65, 0.35, 1)
+
+
+def test_swarm_queue_orders_by_priority_and_skips_a_repeated_storyline(db_session):
+    from sqlalchemy import text
+
+    from sova.intelligence.agents import ensure_agent, publish
+    from sova.worker.jobs import consume_swarms, storyline_twin
+
+    agent = ensure_agent(db_session, "triage", "Triage analyst", "research")
+    orch = ensure_agent(db_session, "orchestrator", "Orchestrator", "orchestrator")
+    db_session.execute(
+        text("UPDATE agent_messages SET processed_at = now() WHERE processed_at IS NULL")
+    )
+    llm = ScriptedLLM([])
+    va, vb = llm.embed(["nebius ai cloud revenue growth", "fed governor rate hike warning"])
+    researched = _event(db_session, "ZZ Nebius growth story (outlet one)")
+    twin = _event(db_session, "ZZ Nebius growth story (outlet two)")
+    other = _event(db_session, "ZZ Fed governor signals a hike")
+    plain = _event(db_session, "ZZ no embedding yet")
+    researched.embedding, twin.embedding, other.embedding = va, va, vb
+    db_session.flush()
+    publish(db_session, orch, "research.completed", {"event_id": str(researched.id)})
+    # legacy body (importance only) still sorts; priority wins where present
+    publish(db_session, agent, "event.triaged", {"event_id": str(plain.id), "importance": 0.6})
+    publish(
+        db_session,
+        agent,
+        "event.triaged",
+        {"event_id": str(twin.id), "importance": 0.65, "priority": 0.62},
+    )
+    publish(
+        db_session,
+        agent,
+        "event.triaged",
+        {"event_id": str(other.id), "importance": 0.7, "priority": 0.35},
+    )
+    db_session.flush()
+    assert storyline_twin(db_session, twin, 24, 0.35) == (str(researched.id), 0.0)
+    assert storyline_twin(db_session, other, 24, 0.35) is None
+    assert storyline_twin(db_session, plain, 24, 0.35) is None
+    # a retrodiction replay (and a malformed body) is not research on today's storyline
+    retro = _event(db_session, "ZZ replayed Fed story")
+    retro.embedding = vb
+    db_session.flush()
+    publish(
+        db_session,
+        orch,
+        "research.completed",
+        {"event_id": str(retro.id), "mode": "retrodiction"},
+    )
+    publish(db_session, orch, "research.completed", {"event_id": "not-a-uuid"})
+    db_session.flush()
+    assert storyline_twin(db_session, other, 24, 0.35) is None
+
+    ran: list[str] = []
+
+    class Res:
+        registered_prediction_ids = []
+        rejected = []
+
+    def fake(session, llm, event_id):
+        ran.append(event_id)
+        return Res()
+
+    out = consume_swarms(
+        db_session, llm, max_swarms=2, swarm_fn=fake, storyline_window_h=24, storyline_distance=0.35
+    )
+    # the twin had the top priority but repeats a researched story: skipped, slot refilled
+    assert ran == [str(plain.id), str(other.id)]
+    assert [s["event_id"] for s in out["skipped_storyline"]] == [str(twin.id)]
+    assert out["skipped_storyline"][0]["same_story_as"] == str(researched.id)
+    # guard off (the default for direct callers): the twin runs first
+    publish(
+        db_session,
+        agent,
+        "event.triaged",
+        {"event_id": str(twin.id), "importance": 0.65, "priority": 0.62},
+    )
+    db_session.flush()
+    ran.clear()
+    consume_swarms(db_session, llm, max_swarms=2, swarm_fn=fake)
+    assert ran == [str(twin.id)]

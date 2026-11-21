@@ -20,11 +20,12 @@ computation from Saturday 2026-10-31 in `tests/test_scheduler_cron.py`.
 | UTC | Job | Setting | Manual equivalent |
 |---|---|---|---|
 | every 2 h at :00 | `ingest.news`: news/OSINT ingest | `SOVA_CRON_NEWS_INGEST` | `make ingest` (`sova ingest --hours N`) |
-| 02:05 / 11:05 / 22:05 | `intelligence.pass`: ONE sequential job (2026-11-07, S1) — triage of the newest ≤150 untriaged events (≈ $0.37 per full pass) → embeddings (≤500), duplicate collapse, history links → research swarms (≤2 per pass, ≈ $0.14 each; highest triage importance first, items queued > 36 h expire; lessons/0019) → Jev decision shadow (one call per triaged event, ≈ $0.00005, only with a TypeSafe key). Each step records its own agent run (`triage.job`, `embeddings.job`, `swarm.consumer`, `decision.shadow.job`); a failing step is recorded and the next still runs | `SOVA_CRON_TRIAGE`, `SOVA_TRIAGE_LIMIT`, `SOVA_EMBED_LIMIT`, `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_MAX_AGE_H` | `sova triage --limit N` / `make embed` / `sova swarm --max N` / `sova decision shadow` |
+| 02:05 / 11:05 / 22:05 | `intelligence.pass`: ONE sequential job (2026-11-07, S1) — **since 2026-11-21 it starts with `prescore`** (Jev scores every fresh untriaged event, ≤2,000 per pass, ≈ $0.10) and triage takes the ≤150 highest-ranked events of the last 48 h, not the newest (see "Triage selection, swarm queue and order expiry"); then triage of ≤150 untriaged events (≈ $0.37 per full pass) → embeddings (≤500), duplicate collapse, history links → research swarms (≤2 per pass, ≈ $0.14 each; highest triage importance first, items queued > 36 h expire; lessons/0019) → Jev decision shadow (one call per triaged event, ≈ $0.00005, only with a TypeSafe key). Each step records its own agent run (`triage.job`, `embeddings.job`, `swarm.consumer`, `decision.shadow.job`); a failing step is recorded and the next still runs | `SOVA_CRON_TRIAGE`, `SOVA_TRIAGE_LIMIT`, `SOVA_EMBED_LIMIT`, `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_MAX_AGE_H` | `sova triage --limit N` / `make embed` / `sova swarm --max N` / `sova decision shadow` |
 | 00:10 daily | crypto + forex daily bars | `SOVA_CRON_BARS_24X7_DAILY` | `sova bars <symbol>` |
 | 05 past every 4 h | crypto + forex hourly bars | `SOVA_CRON_BARS_24X7` | `sova bars <symbol> --timeframe 1h` |
 | 10:15 Mon–Fri | India daily bars (after NSE close) | `SOVA_CRON_BARS_IN` | `sova bars <symbol>` |
-| 14:35 Mon–Fri | `paper.fill`: reconcile broker fills, submit deferred orders at the open | — | `sova paper fill` |
+| 03:50 Mon–Fri | `paper.fill.nse` (09:20 IST): the same fill job inside the NSE session — before 2026-11-21 India orders had no slot and never filled | — | `sova paper fill` |
+| 14:35 Mon–Fri | `paper.fill`: reconcile broker fills, cancel deferred orders older than `SOVA_PAPER_ORDER_MAX_AGE_DAYS` (5), submit the rest at the open | — | `sova paper fill` |
 | 21:15 Mon–Fri | US daily bars | `SOVA_CRON_BARS_US` | `sova bars <symbol>` (paper run/score also backfill on demand) |
 | 21:30 Mon–Fri | `paper.run`: one strategy tick for every strategy in `paper` status | — | `make paper-run STRATEGY=<key>` |
 | 22:40 Mon–Fri | `forecast.daily`: TimesFM 2.5 (when the `ml` sidecar is up) + persistence-null forecasts for the `forecast_core` universe, registered as scoreable predictions; no LLM, $0 (see "Forecast sidecar") | `SOVA_CRON_FORECAST`, `SOVA_FORECAST_URL` | `make forecast-run` (`sova forecast run`) |
@@ -48,7 +49,8 @@ or multiple times?"):
   (835 events) is the kind of day where that bites, and `sova triage --limit 500` is the
   manual answer.
 - **The swarm queue persists** (`event.triaged` messages). Since 2026-11-06 the consumer
-  takes the **highest triage importance first** (oldest first within a tie) and expires
+  takes the **highest priority first** (importance × market relevance since 2026-11-21, was
+  importance; oldest first within a tie) and expires
   anything queued longer than `SOVA_SWARM_MAX_AGE_H` (36 h) unresearched — it was FIFO, and
   on 2026-11-04 it researched Nov 2 earnings transcripts while the midterm sweep waited
   (lessons/0019). The run output reports `pending` and `expired`; a steadily non-zero
@@ -136,7 +138,7 @@ the decisive line — Brier by importance band per provider plus `jev-only-high`
 `haiku-only-high` (the predictions on events only one of them would have promoted). Promote
 Jev to the live pre-filter (a later change, not a setting) only if band agreement is high,
 Brier in Jev's high band is no worse than in Haiku's, and the cost is lower. Knobs:
-`SOVA_DECISION_DAILY_CAP` (600 events/day), `SOVA_DECISION_SHADOW_ENABLED=0` to pause,
+`SOVA_DECISION_DAILY_CAP` (6,000 events/day since 2026-11-21, was 600), `SOVA_DECISION_SHADOW_ENABLED=0` to pause,
 `SOVA_TYPESAFE_MODEL=jev-1.13.0` to pin a release. `sova decision probe "<text>"` or
 `--event <uuid>` runs one state through Jev and the LLM adapter side by side. The state sent
 to Jev is public news text only — never owner portfolio data.
@@ -613,3 +615,57 @@ image); `make worker-restart` only re-reads `.env`.
   owner. Owner guard, `--force`, `--no-worker` and the watchdog's gateway check are gone.
 - **S10** (2026-11-08) `sova seed` prints a count and a few example names for universe symbols
   without an instrument row instead of 477 symbols.
+
+## Triage selection, swarm queue and order expiry (2026-11-21, lessons/0021)
+
+What changed, and why, after the pre-P5 review measured the pipeline against the database.
+
+**Which events triage reads.** Ingestion is 2,000–4,300 events a day; a pass scores 150. The
+pass now begins with `prescore`: the decision model (Jev, `SOVA_TYPESAFE_API_KEY`) answers the
+four pre-filter questions for every untriaged event discovered in the last `SOVA_TRIAGE_WINDOW_H`
+(48) hours that has no row yet — at most `SOVA_PRESCORE_LIMIT` (2,000) per pass and
+`SOVA_DECISION_DAILY_CAP` (6,000) per day, ≈ 45 ms and ≈ $0.00005 each (≈ $0.10 per 2,000). Triage
+then takes the `SOVA_TRIAGE_LIMIT` events with the highest *importance × market-relevance
+probability*, newest first within a tie, and does not send events under
+`SOVA_TRIAGE_MIN_PRESCORE` (0.1) to the LLM at all. Measured on 8,583 events both models had
+scored: the top 10 % by that product held 158 of the 184 events triage scored ≥ 0.6 (top 25 %:
+179), and none of the 4,872 events under 0.1 was one. Without the key, or when the step is
+skipped, triage is newest-first as before. `triage.job` output reports `prescored`,
+`below_floor` and `not_relevant`; each triaged event keeps `attrs.triage.prescore`.
+Events nobody pre-scored (the key is missing, the step was skipped or capped, or the provider was
+down) get slots in proportion to their share of the pool, newest first — so a fully unscored pool
+is the old newest-first order and a partly scored one does not starve the fresh events. The step
+stops after five provider failures in a row or ten minutes, so an outage cannot hold up triage.
+Knobs: raise `SOVA_TRIAGE_LIMIT` to read deeper into the ranking; lower it to save (the ranking
+makes a smaller pass much less lossy than it was). `sova triage --limit N`, `sova swarm` and
+`sova paper fill` use the same selection, guard and expiry settings as the worker.
+
+**Which events get a swarm.** A swarm opens on importance ≥ 0.6 **and** market relevance ≥
+`SOVA_SWARM_MIN_RELEVANCE` (0.5) — the triage skill's rule 1, now enforced (an injection-flagged
+event still opens one, marked for review). The queue is ordered by `priority` = importance ×
+market relevance × (1 + 5 % per extra source, at most 20 %), not by importance alone, which ties
+at 0.65. Before a swarm runs, the consumer checks the event against the events researched in the
+last `SOVA_SWARM_STORYLINE_WINDOW_H` (24) hours: within cosine distance
+`SOVA_SWARM_STORYLINE_DISTANCE` (0.35) it is the same story from another outlet, the message is
+consumed without a swarm (`skipped_storyline` in the `swarm.consumer` output, with the twin's id)
+and the next message takes the slot. Set the distance to 0 to switch the guard off.
+
+**What the swarm is shown.** Two new pack sections: *Market snapshot* — for every instrument in
+scope the last stored daily close with its date, 1/5/20-session changes, the 20-session range and
+daily volatility (only sessions that had closed: at the cutoff under retrodiction, at "now" live,
+so a 24/7 bar still forming is not shown as a close) — and *Recent swarm calls* —
+the swarm's own predictions on those instruments in the last 7 days with HIT/MISS once scored and
+the trigger headline of each (live mode only). The chain and synthesizer tasks require every quoted level to come from the
+snapshot or a source and `priced_in_check` to state the move already made. ≈ 2.7k extra input
+tokens per role call (≈ $0.013 per swarm at Haiku 4.5 prices).
+
+**Paper orders.** `paper.fill.nse` runs the fill job at 03:50 UTC, inside the NSE session, for
+NSE/BSE orders only (US orders are left to the 14:35 slot without a deferral audit row).
+`paper.fill` (both slots) first cancels deferred orders that were never submitted and are older
+than `SOVA_PAPER_ORDER_MAX_AGE_DAYS` (5; 0 disables) — **buys only**; a deferred sell is an exit
+and still fills, however old: status `cancelled`, an `order.cancelled`
+audit row with the age, the decision keeps `approved` with the reason appended. The strategy
+re-emits at its next tick if it still wants the position. This closes B18 — the "cancel stale
+decisions by hand before `paper fill`" step in "If the system is down for a week" is no longer
+needed.
+

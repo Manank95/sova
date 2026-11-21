@@ -263,7 +263,7 @@ def test_seed_loader_loads_agent_skills(db_session):
         .scalars()
         .all()
     )
-    assert len(active) == 1 and "Last reviewed: 2026-11-06" in active[0].content
+    assert len(active) == 1 and "Last reviewed: 2026-11-21" in active[0].content
     again = run_seed(db_session)  # idempotent: nothing new, everything unchanged
     assert again.skill_versions_created == 0
     total = report.skill_versions_unchanged + report.skill_versions_created
@@ -634,3 +634,85 @@ def test_edges_resolve_seed_aliases(db_session):
     )
     assert {e.dst_id for e in edges} >= {yen.id, em.id}
     assert dollar.id in {e.src_id for e in edges}
+
+
+# ------------------------------------------------- market context (lessons/0021)
+def _daily_bars(session, inst, closes, end: datetime):
+    """One 1d bar per calendar day ending at `end` (stamped 04:00 UTC like yfinance)."""
+    from sova.models import Bar
+
+    day = end.replace(hour=4, minute=0, second=0, microsecond=0)
+    for k, close in enumerate(reversed(closes)):
+        c = Decimal(str(close))
+        ts = day - timedelta(days=k)
+        session.add(
+            Bar(instrument_id=inst.id, ts=ts, timeframe="1d", open=c, high=c, low=c, close=c)
+        )
+    session.flush()
+
+
+def test_pack_carries_stored_prices_and_the_price_rule(db_session):
+    sc = _scenario(db_session)
+    closes = [100 + i for i in range(24)] + [98.32]  # last stored close 98.32
+    _daily_bars(db_session, sc.inst, closes, NOW - timedelta(days=3))  # closed whatever the weekday
+    llm = script()
+    res = run_swarm(db_session, llm, sc.event.id)
+    prompts = _user_prompts(llm)
+    assert all("## Market snapshot" in p for p in prompts)
+    line = next(ln for ln in prompts[0].splitlines() if ln.startswith(f"- {SYMBOL}: last close"))
+    assert "98.32" in line and "1d -20.1%" in line and "20d range" in line and "daily vol" in line
+    # chain and synthesizer are told to quote only snapshot levels and to check priced-in
+    assert "never from memory" in prompts[-1] and "never from memory" in prompts[-3]
+    assert not any("market context skipped" in n for n in res.notes)
+
+
+def test_snapshot_under_retrodiction_uses_only_closes_known_at_the_cutoff(db_session):
+    from sova.intelligence.market_context import snapshot_lines
+
+    sc = _scenario(db_session)
+    as_of = datetime(2026, 9, 16, 15, 0, tzinfo=UTC)  # Wednesday, US session still open
+    # bars stamped Sep 1..Sep 17: Sep 16's close (16:00 ET) and Sep 17 are in the future
+    _daily_bars(db_session, sc.inst, [50 + i for i in range(17)], datetime(2026, 9, 17, tzinfo=UTC))
+    lines = snapshot_lines(db_session, [sc.inst], as_of)
+    assert len(lines) == 1 and "(2026-09-15)" in lines[0] and "64.00" in lines[0]
+    assert "65.00" not in lines[0] and "66.00" not in lines[0]
+    assert snapshot_lines(db_session, [], as_of) == []
+
+
+def test_live_snapshot_ignores_a_session_still_in_progress_and_dates_by_session(db_session):
+    """A 24/7 daily bar stamped today is still forming: live, the last CLOSE is yesterday's.
+    The date shown is the session's, not the stamp's (India bars are stamped 18:30 UTC the
+    day before)."""
+    from sova.intelligence.market_context import snapshot_lines
+    from sova.models import Bar
+
+    crypto = Instrument(symbol="ZZBTC", exchange="TEST", asset_class="crypto", currency="USD")
+    db_session.add(crypto)
+    db_session.flush()
+    today = NOW.replace(hour=0, minute=0, second=0, microsecond=0)
+    for k, close in enumerate([100, 110, 121, 999]):  # 999 = the forming bar
+        c = Decimal(str(close))
+        ts = today - timedelta(days=3 - k)
+        db_session.add(
+            Bar(instrument_id=crypto.id, ts=ts, timeframe="1d", open=c, high=c, low=c, close=c)
+        )
+    db_session.flush()
+    (line,) = snapshot_lines(db_session, [crypto])
+    assert "last close 121.00" in line and "999" not in line and "1d +10.0%" in line
+    assert f"({(today - timedelta(days=1)).date().isoformat()})" in line
+
+
+def test_pack_shows_the_swarms_own_recent_calls_live_only(db_session):
+    sc = _scenario(db_session)
+    first = run_swarm(db_session, script(), sc.event.id)
+    assert len(first.registered_prediction_ids) == 1
+    llm = script()
+    run_swarm(db_session, llm, sc.event.id)
+    prompt = _user_prompts(llm)[0]
+    assert "## Recent swarm calls on these instruments" in prompt
+    assert f"- {SYMBOL}: 1 call(s) in 7d" in prompt and "none scored" in prompt
+    assert f"| trigger: {DOC1_TITLE[:90]}" in prompt  # which storyline the call was made on
+    # under retrodiction the live ledger is the future: the section is absent
+    retro = script()
+    run_swarm(db_session, retro, sc.event.id, as_of=NOW, mode="retrodiction")
+    assert all("## Recent swarm calls" not in p for p in _user_prompts(retro))

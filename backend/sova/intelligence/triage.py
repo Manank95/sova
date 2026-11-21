@@ -9,19 +9,19 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from sova.ingestion.events.canonicalizer import TAXONOMY
 from sova.intelligence.agents import ensure_agent, finish_run, publish, start_run
 from sova.intelligence.llm_json import StructuredOutputError, call_structured
 from sova.intelligence.skills import load_skills
-from sova.models import Entity, Event, EventEntity
+from sova.models import DecisionShadow, Entity, Event, EventEntity
 from sova.providers.base import LLMProvider
 
 log = logging.getLogger(__name__)
@@ -65,6 +65,11 @@ class TriageReport:
     cache_read: int = 0
     cache_write: int = 0
     model: str | None = None
+    # how the batch was chosen (lessons/0021): events carrying a pre-score, how many the
+    # floor left out, and how many high-importance events failed the relevance gate
+    prescored: int = 0
+    below_floor: int = 0
+    not_relevant: int = 0
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -96,6 +101,100 @@ def _event_block(session: Session, ev: Event) -> str:
     )
 
 
+def swarm_priority(importance: float, market_relevance: float, source_count: int = 1) -> float:
+    """Queue priority for the research swarm: consequence x tradability, nudged up by
+    corroboration (5 % per extra outlet, at most 20 %). Importance alone bunches at
+    0.60-0.70, which made the queue order arbitrary: on 2026-11-12 the Nvidia CEO
+    resignation (0.65, relevance 0.85-0.9) lost its slot to a 0.65 item with relevance
+    0.35 (lessons/0021)."""
+    extra = min(max(int(source_count or 1) - 1, 0), 4)
+    return round(float(importance) * float(market_relevance) * (1 + 0.05 * extra), 3)
+
+
+def select_untriaged(
+    session: Session,
+    limit: int,
+    *,
+    window_h: float | None = None,
+    min_prescore: float = 0.0,
+    now: datetime | None = None,
+) -> tuple[list[Event], dict[str, float], int]:
+    """The events one triage pass scores: untriaged, not collapsed duplicates, highest
+    decision-model pre-score first (`decision_shadow`: importance x market-relevance
+    probability, written by the `prescore` step), newest first within a tie and for
+    events without a pre-score - so with no pre-scores at all this is the old
+    newest-first order. `window_h` limits the
+    pool to recently discovered events (a stale high score must not outrank today's
+    news); events pre-scored below `min_prescore` are left out and counted.
+
+    Why (lessons/0021): ingestion is 2,000-4,300 events a day and a pass scores 150, so
+    newest-first triaged ~15 % chosen by arrival time; GDELT and EDGAR took 59 % of the
+    calls for 7 of 159 high-importance events. On 8,583 paired events the pre-score's
+    top 25 % held 179 of the 184 events triage scored >= 0.6, and none of the 4,872
+    events pre-scored under 0.1 was one."""
+    # importance x P(market relevant): by importance alone GDELT's coded conflict rows
+    # ("Russia fought Ukraine") took 58 of 150 slots on 2026-11-21; the product put the
+    # top 10 % of 8,583 paired events on 158 of triage's 184 high-importance events
+    # (importance alone: 127) and left 23 GDELT rows in the 150.
+    score = (
+        select(
+            func.max(
+                DecisionShadow.importance_score
+                * func.coalesce(DecisionShadow.is_market_relevant, 1)
+            )
+        )
+        .where(DecisionShadow.event_id == Event.id)
+        .correlate(Event)
+        .scalar_subquery()
+    )
+    where = [Event.triaged_at.is_(None), ~Event.attrs.has_key("duplicate_of")]
+    if window_h is not None and window_h > 0:
+        where.append(
+            Event.discovered_at >= (now or datetime.now(UTC)) - timedelta(hours=float(window_h))
+        )
+    below = 0
+    if min_prescore > 0:
+        below = int(
+            session.execute(
+                select(func.count(Event.id)).where(*where, score < min_prescore)
+            ).scalar_one()
+        )
+    # Events nobody pre-scored (the step was skipped, capped, or the provider was down)
+    # must not queue behind every scored event: they get slots in proportion to their
+    # share of the pool, newest first. All scored -> pure ranking; none scored -> the old
+    # newest-first order.
+    n_scored = int(
+        session.execute(
+            select(func.count(Event.id)).where(*where, score >= min_prescore)
+        ).scalar_one()
+    )
+    n_unscored = int(
+        session.execute(select(func.count(Event.id)).where(*where, score.is_(None))).scalar_one()
+    )
+    pool = n_scored + n_unscored
+    unscored_slots = 0 if pool == 0 else min(n_unscored, round(limit * n_unscored / pool))
+    scored_slots = min(n_scored, limit - unscored_slots)
+    unscored_slots = min(n_unscored, limit - scored_slots)  # hand back what scored cannot fill
+    rows = []
+    if scored_slots:
+        rows += session.execute(
+            select(Event, score.label("prescore"))
+            .where(*where, score >= min_prescore)
+            .order_by(score.desc(), Event.discovered_at.desc())
+            .limit(scored_slots)
+        ).all()
+    if unscored_slots:
+        rows += session.execute(
+            select(Event, score.label("prescore"))
+            .where(*where, score.is_(None))
+            .order_by(Event.discovered_at.desc())
+            .limit(unscored_slots)
+        ).all()
+    events = [e for e, _ in rows if not e.attrs.get("duplicate_of")]
+    scores = {str(e.id): float(sc) for e, sc in rows if sc is not None}
+    return events, scores, below
+
+
 def triage_pending(
     session: Session,
     llm: LLMProvider,
@@ -104,23 +203,21 @@ def triage_pending(
     open_swarm_threshold: float = 0.6,
     commit_each_batch: bool = True,
     model: str | None = None,
+    *,
+    window_h: float | None = None,
+    min_prescore: float = 0.0,
+    swarm_min_relevance: float = 0.5,
+    now: datetime | None = None,
 ) -> TriageReport:
     report = TriageReport()
     if model is None:
         from sova.intelligence.models import resolve_model
 
         model = resolve_model(session, TRIAGE_AGENT_KEY)
-    events = (
-        session.execute(
-            select(Event)
-            .where(Event.triaged_at.is_(None), ~Event.attrs.has_key("duplicate_of"))
-            .order_by(Event.discovered_at.desc())
-            .limit(limit)
-        )
-        .scalars()
-        .all()
+    events, prescores, report.below_floor = select_untriaged(
+        session, limit, window_h=window_h, min_prescore=min_prescore, now=now
     )
-    events = [e for e in events if not e.attrs.get("duplicate_of")]
+    report.prescored = len(prescores)
     report.considered = len(events)
     if not events:
         return report
@@ -143,7 +240,7 @@ def triage_pending(
     run = start_run(
         session, agent, "schedule", {"events": len(events), "skills": skills.version_ids}
     )
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
 
     try:
         for i in range(0, len(events), batch_size):
@@ -187,7 +284,15 @@ def triage_pending(
                 ev.tags = sorted(set(ev.tags) | {f"horizon:{item.horizon}"})
                 ev.triaged_at = now
                 report.triaged += 1
-                if item.importance >= open_swarm_threshold:
+                if str(ev.id) in prescores:
+                    attrs["triage"]["prescore"] = round(prescores[str(ev.id)], 4)
+                    ev.attrs = attrs
+                # Skill rule 1: a swarm needs importance AND a tradable path. An event
+                # flagged for injection still opens one, marked for human review.
+                relevant = item.market_relevance >= swarm_min_relevance or item.injection_flag
+                if item.importance >= open_swarm_threshold and not relevant:
+                    report.not_relevant += 1
+                if item.importance >= open_swarm_threshold and relevant:
                     publish(
                         session,
                         agent,
@@ -195,6 +300,12 @@ def triage_pending(
                         {
                             "event_id": str(ev.id),
                             "importance": round(item.importance, 2),
+                            "market_relevance": round(item.market_relevance, 2),
+                            "priority": swarm_priority(
+                                item.importance,
+                                item.market_relevance,
+                                int(ev.attrs.get("source_count", 1) or 1),
+                            ),
                             "horizon": item.horizon,
                             "event_type": ev.event_type,
                             "needs_human_review": bool(item.injection_flag),

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -216,6 +217,34 @@ def pending_shadow_events(
     return list(session.execute(stmt).scalars().all())
 
 
+def pending_prescore_events(
+    session: Session,
+    provider_name: str,
+    limit: int = 2000,
+    window_h: float = 48.0,
+    now: datetime | None = None,
+) -> list[Event]:
+    """Events NOT yet triaged, discovered in the last `window_h` hours, not collapsed
+    duplicates, without a row from this provider - newest first. The `prescore` step
+    scores them so `triage.select_untriaged` can spend the LLM pass on the highest-ranked
+    events instead of the newest ones (lessons/0021). Same `shadow_score` path, same
+    table: a pre-scored event that triage then scores is a compare pair like any other."""
+    now = now or datetime.now(UTC)
+    shadowed = select(DecisionShadow.event_id).where(DecisionShadow.provider == provider_name)
+    stmt = (
+        select(Event)
+        .where(
+            Event.triaged_at.is_(None),
+            Event.discovered_at >= now - timedelta(hours=float(window_h)),
+            ~Event.attrs.has_key("duplicate_of"),
+            Event.id.not_in(shadowed),
+        )
+        .order_by(Event.discovered_at.desc())
+        .limit(limit)
+    )
+    return list(session.execute(stmt).scalars().all())
+
+
 def _row_from_result(ev: Event, res: DecisionResult) -> ShadowRow:
     a = res.answers
 
@@ -269,6 +298,8 @@ def shadow_score(
     now: datetime | None = None,
     commit_every: int = 25,
     guard_budget: bool = True,
+    max_consecutive_errors: int = 5,
+    max_seconds: float | None = None,
 ) -> ShadowReport:
     """Ask `provider` the pre-filter questions about each event (one call per event) and
     persist a `decision_shadow` row each. Honours `decision_daily_cap` (rows per UTC day
@@ -300,17 +331,32 @@ def shadow_score(
         {"events": len(todo), "provider": provider.name, "cap_used_today": used},
     )
     questions = triage_questions()
+    # An outage must not stall the caller: each failing call costs up to ~87 s (retries +
+    # timeouts), and the pre-score step runs BEFORE triage on up to 2,000 events. Stop
+    # after `max_consecutive_errors` failures in a row or `max_seconds` of wall clock.
+    started = time.monotonic()
+    consecutive = 0
     try:
         for i, ev in enumerate(todo, start=1):
+            if max_seconds is not None and time.monotonic() - started > max_seconds:
+                report.skipped = f"time budget {max_seconds:.0f}s reached after {i - 1} event(s)"
+                break
             state = event_state(session, ev)
             try:
                 res = provider.decide(state, questions)
             except DecisionUnavailable as exc:
                 msg = str(exc)[:300]
                 report.errors.append(f"{ev.id}: {msg}")
+                consecutive += 1
                 if "authentication" in msg or "request rejected" in msg:
                     break  # the next call would fail the same way
+                if consecutive >= max_consecutive_errors:
+                    report.skipped = (
+                        f"provider unavailable: {consecutive} consecutive failures, stopped"
+                    )
+                    break
                 continue
+            consecutive = 0
             row = _row_from_result(ev, res)
             _persist(session, row)
             report.rows.append(row)

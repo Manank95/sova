@@ -1087,7 +1087,9 @@ class ExecutionEngine:
             if getattr(other, name) is not None:
                 setattr(into, name, getattr(other, name))
 
-    def fill_pending(self, strategy_key: str | None = None) -> RunReport:
+    def fill_pending(
+        self, strategy_key: str | None = None, markets: set[str] | None = None
+    ) -> RunReport:
         """Submit orders left in status 'new' (deferred while the market was closed)
         that belong to THIS broker. An order whose market is still closed at `now`
         (weekday holiday, early close) is left 'new' — re-deferred, audited once —
@@ -1118,6 +1120,8 @@ class ExecutionEngine:
         submitted = 0
         for order, decision, inst in rows:
             market = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange)
+            if markets is not None and market not in markets:
+                continue  # another fill slot owns this market; no deferral audit row here
             if not accepts_closed and not mcal.is_open(market, now):
                 self._redefer(order, decision, market, now, report)
                 continue
@@ -1126,6 +1130,61 @@ class ExecutionEngine:
             self._submit(order, decision, inst, now, report, defer=False)
         if submitted and self.write_snapshot:
             self._snapshot(report.strategy_key, now, report)
+        self.session.flush()
+        return report
+
+    def expire_stale_orders(self, max_age: timedelta) -> RunReport:
+        """Cancel orders still 'new' (deferred, never submitted) through THIS broker that
+        were placed more than `max_age` ago: the decision behind them is stale, and
+        filling it at today's price would trade on old information (ledger B18; the
+        2026-11 India orders waited 16 days for a fill slot that never came). Status
+        'cancelled', the decision keeps 'approved' with the reason appended, one
+        `order.cancelled` audit row each. The strategy re-emits at its next tick if it
+        still wants the position. BUYS only: a deferred sell is an exit or a flatten the
+        strategy may never re-emit (a retired strategy has no next tick), and leaving a
+        position open is the worse failure - a stale exit still fills."""
+        now = self.now()
+        report = RunReport(strategy_key="*", portfolio_id=self.portfolio.id)
+        stmt = (
+            select(Order, Decision, Instrument)
+            .join(Decision, Decision.id == Order.decision_id)
+            .join(Instrument, Instrument.id == Order.instrument_id)
+            .where(
+                Order.portfolio_id == self.portfolio.id,
+                Order.broker == self.broker.name,
+                Order.status == "new",
+                Order.broker_order_id.is_(None),
+                Order.side == "buy",
+                Order.placed_at < now - max_age,
+            )
+            .order_by(Order.placed_at)
+        )
+        for order, decision, inst in self.session.execute(stmt).all():
+            age_days = (now - order.placed_at).total_seconds() / 86400
+            why = (
+                f"expired unsubmitted after {age_days:.1f} days "
+                f"(max {max_age.total_seconds() / 86400:.1f})"
+            )
+            order.status = "cancelled"
+            order.updated_at = now
+            decision.reason = f"{decision.reason} | {why}"
+            audit.record(
+                self.session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action="order.cancelled",
+                object_type="order",
+                object_id=str(order.id),
+                after={
+                    "reason": why,
+                    "symbol": inst.symbol,
+                    "quantity": str(order.quantity),
+                    "filled": "0",
+                },
+                context={**self._order_context(order, decision), "phase": "expire_stale"},
+            )
+            report.cancelled += 1
+            report.notes.append(f"{inst.symbol}: {why}")
         self.session.flush()
         return report
 

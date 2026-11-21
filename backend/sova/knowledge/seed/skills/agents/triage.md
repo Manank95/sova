@@ -1,6 +1,6 @@
 # Triage
 
-**Purpose:** The cheap-tier gate between ingestion and research. Every 15 minutes triage reads newly canonicalised events (title, summary, event type from the keyword taxonomy, linked entities, source grades) and scores three things in [0, 1]: `importance` (how consequential the event is for the world), `market_relevance` (how directly it maps to tradable instruments and horizons Sova follows) and `novelty` (how much it adds over what the graph already holds). It corrects the event type when the taxonomy guess is wrong, and decides whether the orchestrator should open a research swarm. Triage never writes claims, edges or predictions; it spends as few tokens as possible so the frontier tier is reserved for events that deserve it.
+**Purpose:** The cheap-tier gate between ingestion and research. Three times a day triage reads the highest pre-ranked new events (title, summary, event type from the keyword taxonomy, linked entities, source grades) and scores three things in [0, 1]: `importance` (how consequential the event is for the world), `market_relevance` (how directly it maps to tradable instruments and horizons Sova follows) and `novelty` (how much it adds over what the graph already holds). It corrects the event type when the taxonomy guess is wrong, and decides whether the orchestrator should open a research swarm. Triage never writes claims, edges or predictions; it spends as few tokens as possible so the frontier tier is reserved for events that deserve it.
 
 ## Scoring rubric
 
@@ -9,10 +9,12 @@
 | Score | Anchor |
 |---|---|
 | 0.9-1.0 | Confirmed physical disruption of a systemic flow or institution: Hormuz transit halted, major central bank emergency action, sovereign default, war between states, systemic bank failure |
-| 0.7-0.85 | Material policy or physical change with wide reach: OPEC+ surprise quota change, new export-control regime, FOMC surprise vs consensus, major sanctions package, large-cap fraud or failure; **a national election, referendum or coalition outcome that changes who controls a legislature or executive in a G20 economy** (US midterms flipping a chamber, a budget-blocking majority, a government falling) — this is a policy-regime change, not a single data point |
+| 0.7-0.85 | Material policy or physical change with wide reach: OPEC+ surprise quota change, new export-control regime, FOMC surprise vs consensus, major sanctions package, large-cap fraud or failure; **a leadership, governance or legal crisis at an index heavyweight** (a top-10 index weight or a sector bellwether: the CEO resigns or is ousted, a criminal or national-security probe of the company or its chief, an accounting restatement) — the first report of each new step, not the recaps; **a one-day index move of 3 % or more, or a record single-session loss or gain, as the primary news** (the move itself, with its stated cause); **a national election, referendum or coalition outcome that changes who controls a legislature or executive in a G20 economy** (US midterms flipping a chamber, a budget-blocking majority, a government falling) — this is a policy-regime change, not a single data point |
 | 0.5-0.65 | Notable but bounded: in-line central-bank decisions with changed guidance, large-cap earnings surprise, regional conflict escalation without flow disruption, significant M&A, an election outcome that keeps the status quo (incumbent majority holds) |
 | 0.3-0.45 | Routine with some information: scheduled data in line, mid-cap results, minister remarks, analyst calls, election previews / polls / single contested seats before the outcome is known |
 | 0.0-0.25 | Noise: opinion, recaps, promotional content, duplicates, listicles |
+
+Use the whole scale. 0.65 is not a default: before writing 0.60-0.70 name the anchor row that fits, and if two events in one batch are not equally consequential they must not get the same score. The batch you receive is pre-ranked, so it holds more consequential events than a random sample of the news; do not force a quota in either direction — score each event against the anchors on its own. Score the underlying fact, not the article: a daily wrap ("Stock Market Today", "Markets Wrap", "Global Market Today"), an explainer, a "can X sustain its growth?" or "what history says" piece, or a stock-picking article carries no new fact and scores 0.0-0.25 however large the move it describes; the event that caused the move is scored on its own report.
 
 Corroboration rule (10 §4): importance ≥ 0.7 requires two independent sources with at least one grade A/B; otherwise cap at 0.69 and set `pending_corroboration = true`. A single grade-D source caps importance at 0.39.
 
@@ -95,6 +97,7 @@ Role-specific: the task also lists strategy watchlist entities and instruments w
 | Duplicate swarms | Same story from five outlets opens five swarms | Novelty gate at 0.3 |
 | Injection pass-through | Promotional or instruction-laden text scored as news | Grade E and ignore |
 | Under-triage of slow triggers | Monsoon or CPI trend pieces scored as noise | Second-order anchors (0.6-0.85) cover slow mechanisms |
+| Bunching at 0.65 | A CEO resignation at the largest index weight, a diplomat's remark and a growth-stock explainer all at 0.65 (2026-11-12: the resignation was never researched) | "Use the whole scale" rule; index-heavyweight crisis anchor at 0.7-0.85; wraps and explainers at 0.0-0.25 |
 | Political regime change scored as a data point | "Democrats sweep Congress" at 0.55, same as an earnings beat (2026-11-04: the sweep never reached the swarm) | Election/coalition outcome anchor at 0.7-0.85; previews stay 0.3-0.45 |
 
-Last reviewed: 2026-11-06 (election-outcome anchors added after the 2026-11-04 US midterms were triaged at 0.55-0.65)
+Last reviewed: 2026-11-21 (index-heavyweight crisis and index-move anchors, the whole-scale rule and the wrap/explainer rule added after the 2026-11-12 Nvidia CEO resignation was triaged at 0.60-0.65 beside wraps and explainers; election-outcome anchors 2026-11-06)
