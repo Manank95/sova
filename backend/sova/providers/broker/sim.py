@@ -182,6 +182,11 @@ class SimulatedPaperBroker(BrokerAdapter):
 
     # -------------------------------------------------------- engine-facing facts
     @property
+    def supports_reference_price(self) -> bool:
+        """The engine may hand this broker the price a deferred order should fill at."""
+        return True
+
+    @property
     def accepts_when_closed(self) -> bool:
         """Whether a market order may be submitted while the calendar says closed
         (only with `allow_closed`); the engine re-defers otherwise instead of taking a
@@ -225,7 +230,10 @@ class SimulatedPaperBroker(BrokerAdapter):
 
         at = _aware(self._now())
         market = calendar.market_for(request.symbol, asset_class, exchange)
-        if not self._allow_closed and not calendar.is_open(market, at):
+        given = request.reference_price  # a session open the engine already resolved
+        if given is not None and request.reference_at is not None:
+            at = _aware(request.reference_at)
+        if given is None and not self._allow_closed and not calendar.is_open(market, at):
             if request.order_type == "market":
                 return OrderResult(status="rejected", reason=self._closed_reason(market, at))
             # Limit orders rest until the session opens (no order book to fill them).
@@ -235,7 +243,7 @@ class SimulatedPaperBroker(BrokerAdapter):
                 reason=f"{market} closed; limit order resting",
             )
 
-        ref = self._price(request.symbol, at)
+        ref = given if given is not None else self._price(request.symbol, at)
         if ref is None:
             return OrderResult(
                 status="rejected",

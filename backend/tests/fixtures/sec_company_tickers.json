@@ -1,0 +1,217 @@
+{
+"0": {
+"cik_str": 320193,
+"ticker": "AAPL",
+"title": "Apple Inc."
+},
+"1": {
+"cik_str": 1652044,
+"ticker": "GOOGL",
+"title": "Alphabet Inc."
+},
+"2": {
+"cik_str": 1067983,
+"ticker": "BRK-B",
+"title": "BERKSHIRE HATHAWAY INC"
+},
+"3": {
+"cik_str": 2488,
+"ticker": "AMD",
+"title": "ADVANCED MICRO DEVICES INC"
+},
+"4": {
+"cik_str": 70858,
+"ticker": "BAC",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"5": {
+"cik_str": 1858681,
+"ticker": "APO",
+"title": "Apollo Global Management, Inc."
+},
+"6": {
+"cik_str": 1123360,
+"ticker": "GPN",
+"title": "GLOBAL PAYMENTS INC"
+},
+"7": {
+"cik_str": 1144879,
+"ticker": "APLD",
+"title": "Applied Digital Corp."
+},
+"8": {
+"cik_str": 1646188,
+"ticker": "ONDS",
+"title": "Ondas Inc."
+},
+"9": {
+"cik_str": 1549084,
+"ticker": "CHRN",
+"title": "ChronoScale Holdings Corp"
+},
+"10": {
+"cik_str": 1782303,
+"ticker": "BOLD",
+"title": "Boundless Bio, Inc."
+},
+"11": {
+"cik_str": 1449792,
+"ticker": "PPSI",
+"title": "PIONEER POWER SOLUTIONS, INC."
+},
+"12": {
+"cik_str": 22701,
+"ticker": "SUNE",
+"title": "SUNation Energy, Inc."
+},
+"13": {
+"cik_str": 1014763,
+"ticker": "AIMD",
+"title": "Ainos, Inc."
+},
+"14": {
+"cik_str": 1157075,
+"ticker": "PMCB",
+"title": "PharmaCyte Biotech, Inc."
+},
+"15": {
+"cik_str": 1321834,
+"ticker": "QCLS",
+"title": "Q/C TECHNOLOGIES, INC."
+},
+"16": {
+"cik_str": 1857086,
+"ticker": "TRUG",
+"title": "TruGolf Holdings, Inc."
+},
+"17": {
+"cik_str": 1706524,
+"ticker": "FLZH",
+"title": "Flash Sports & Media Holdings, Inc."
+},
+"18": {
+"cik_str": 2094256,
+"ticker": "CLYD",
+"title": "BEACON TOPCO, INC."
+},
+"19": {
+"cik_str": 1652044,
+"ticker": "GOOG",
+"title": "Alphabet Inc."
+},
+"20": {
+"cik_str": 1067983,
+"ticker": "BRK-A",
+"title": "BERKSHIRE HATHAWAY INC"
+},
+"21": {
+"cik_str": 70858,
+"ticker": "BML-PG",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"22": {
+"cik_str": 70858,
+"ticker": "BML-PL",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"23": {
+"cik_str": 70858,
+"ticker": "BAC-PB",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"24": {
+"cik_str": 70858,
+"ticker": "BAC-PK",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"25": {
+"cik_str": 1739566,
+"ticker": "UTZ",
+"title": "Utz Brands, Inc."
+},
+"26": {
+"cik_str": 1858681,
+"ticker": "APOS",
+"title": "Apollo Global Management, Inc."
+},
+"27": {
+"cik_str": 1980295,
+"ticker": "IMAA",
+"title": "IMA Tech"
+},
+"28": {
+"cik_str": 1014763,
+"ticker": "AIMDW",
+"title": "Ainos, Inc."
+},
+"29": {
+"cik_str": 70858,
+"ticker": "BAC-PL",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"30": {
+"cik_str": 70858,
+"ticker": "MER-PK",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"31": {
+"cik_str": 70858,
+"ticker": "BACRP",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"32": {
+"cik_str": 70858,
+"ticker": "BAC-PE",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"33": {
+"cik_str": 70858,
+"ticker": "BML-PH",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"34": {
+"cik_str": 70858,
+"ticker": "BML-PJ",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"35": {
+"cik_str": 70858,
+"ticker": "BAC-PM",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"36": {
+"cik_str": 70858,
+"ticker": "BAC-PN",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"37": {
+"cik_str": 70858,
+"ticker": "BAC-PO",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"38": {
+"cik_str": 70858,
+"ticker": "BAC-PP",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"39": {
+"cik_str": 70858,
+"ticker": "BAC-PQ",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"40": {
+"cik_str": 70858,
+"ticker": "BAC-PS",
+"title": "BANK OF AMERICA CORP /DE/"
+},
+"41": {
+"cik_str": 1711269,
+"ticker": "EVRG",
+"title": "Evergy, Inc."
+},
+"42": {
+"cik_str": 1692115,
+"ticker": "SWX",
+"title": "Southwest Gas Holdings, Inc."
+}
+}

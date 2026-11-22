@@ -395,6 +395,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             if args.source and args.source not in source.name:
                 continue
             stats = ingest_source_safe(session, source, since=since, limit=args.limit)
+            session.commit()  # per source, as the worker job does (lessons/0013)
             if stats.fetched == 0 and stats.errors:
                 print(f"FAIL {source.name}: {stats.errors[0]}")
                 continue
@@ -665,7 +666,10 @@ def cmd_paper(args: argparse.Namespace) -> int:
             if max_age_days > 0:  # as the worker's paper.fill does (B18)
                 for note in engine.expire_stale_orders(timedelta(days=max_age_days)).notes:
                     print(f"expired order: {note}")
-            pend = engine.fill_pending(args.strategy_key)
+            pend = engine.fill_pending(
+                args.strategy_key,
+                next_open=get_settings().paper_deferred_fill == "next_open",
+            )
             if pend.order_ids or pend.pending:
                 print(
                     f"deferred orders: submitted={len(pend.order_ids)} filled={pend.filled} "
@@ -895,6 +899,69 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def set_owner_allocation(session, portfolio, strategy, target_pct: float):
+    """Owner base target for one strategy: closes the owner/system rows in force and writes
+    a new `set_by_kind='user'` row (audited `allocation.changed`). The owner's command only
+    - no job or agent calls this (design §5: agents never change allocations)."""
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from sova.models import Allocation
+    from sova.services import audit
+
+    if not 0 <= float(target_pct) <= 100:
+        raise ValueError("target must be between 0 and 100 %")
+    now = datetime.now(UTC)
+    target = Decimal(str(target_pct))
+    rows = (
+        session.execute(
+            select(Allocation).where(
+                Allocation.portfolio_id == portfolio.id,
+                Allocation.strategy_id == strategy.id,
+                Allocation.effective_from <= now,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    current = [r for r in rows if r.effective_to is None or r.effective_to > now]
+    ordered = sorted(current, key=lambda r: r.effective_from)
+    before = str(ordered[-1].target_pct) if ordered else None
+    # the owner's own limits and reserve flag travel with the strategy, not with one row
+    owner_rows = [r for r in ordered if r.set_by_kind != "system"]
+    keep = owner_rows[-1] if owner_rows else (ordered[-1] if ordered else None)
+    for r in current:
+        r.effective_to = now
+    alloc = Allocation(
+        portfolio_id=portfolio.id,
+        strategy_id=strategy.id,
+        target_pct=target,
+        min_pct=Decimal("0"),
+        max_pct=min(Decimal("100"), target * 2),
+        loss_limit_pct=keep.loss_limit_pct if keep else None,
+        profit_limit_pct=keep.profit_limit_pct if keep else None,
+        is_user_reserved=bool(keep.is_user_reserved) if keep else False,
+        set_by_kind="user",
+        set_by_id="owner",
+        effective_from=now,
+        rationale="owner base target via `sova allocate set`",
+    )
+    session.add(alloc)
+    session.flush()
+    audit.record(
+        session,
+        actor_kind="user",
+        actor_id="owner",
+        action="allocation.changed",
+        object_type="allocation",
+        object_id=str(alloc.id),
+        before={"target_pct": before},
+        after={"strategy": strategy.key, "target_pct": str(target), "via": "allocate set"},
+    )
+    return before, alloc
+
+
 def cmd_allocate(args: argparse.Namespace) -> int:
     """`sova allocate show|review [--portfolio NAME] [--apply]`: deterministic allocator
     (design §5/§9). `show` prints base/tilt/effective targets per strategy; `review`
@@ -919,6 +986,43 @@ def cmd_allocate(args: argparse.Namespace) -> int:
                 else "no active portfolio; run `sova paper init` first"
             )
             return 1
+        if args.action == "set":
+            from sqlalchemy import func
+
+            from sova.models import Allocation, Strategy
+
+            row = session.execute(
+                select(Strategy).where(Strategy.key == args.strategy)
+            ).scalar_one_or_none()
+            if row is None or args.target_pct is None:
+                print("usage: sova allocate set <strategy> --target-pct N (unknown strategy?)")
+                return 2
+            try:
+                before, alloc = set_owner_allocation(session, portfolio, row, args.target_pct)
+            except ValueError as exc:
+                print(f"error: {exc}")
+                return 2
+            print(f"{row.key}: owner base target {before or 'none'}% -> {alloc.target_pct}%")
+            session.flush()
+            allocator = Allocator(session)
+            budget = allocator.budget_pct(portfolio, datetime.now(UTC))
+            deployed = session.execute(
+                select(func.coalesce(func.sum(Allocation.target_pct), 0))
+                .join(Strategy, Strategy.id == Allocation.strategy_id)
+                .where(
+                    Allocation.portfolio_id == portfolio.id,
+                    Allocation.effective_to.is_(None),
+                    Allocation.set_by_kind != "system",
+                    Strategy.status.in_(("paper", "live")),
+                )
+            ).scalar_one()
+            if float(deployed) > float(budget) + 0.5:
+                print(
+                    f"WARN: owner targets of trading strategies sum to {float(deployed):.1f}% but "
+                    f"only {float(budget):.1f}% is outside the reserve; every bucket is scaled "
+                    "down pro rata. Lower another strategy to keep the numbers you set."
+                )
+            return 0
         alloc = Allocator(session)
         equity, equity_note = alloc.equity(portfolio)
         budget = alloc.budget_pct(portfolio, now)
@@ -2218,7 +2322,9 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_backtest)
 
     p = sub.add_parser("allocate", help="allocator targets: show, or review [--apply] a rebalance")
-    p.add_argument("action", choices=["show", "review"])
+    p.add_argument("action", choices=["show", "review", "set"])
+    p.add_argument("strategy", nargs="?", default="", help="set: strategy key")
+    p.add_argument("--target-pct", type=float, default=None, help="set: owner base target, %%")
     p.add_argument("--portfolio", default="", help="portfolio name (default: oldest active)")
     p.add_argument("--apply", action="store_true", help="review: write system allocation rows")
     p.set_defaults(fn=cmd_allocate)

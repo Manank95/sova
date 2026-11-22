@@ -154,11 +154,13 @@ No new scheduler job.
 | every 15 min | `predictions.dispatch` | `on_event`: follow the calls citing the evidence event; run the exit checks |
 | 21:30 Mon–Fri | `paper.run` | `on_schedule`: exit checks; follow any call the event path did not see |
 | 14:35 Mon–Fri | `paper.fill` | orders decided while the market was closed fill (US, others) |
-| 03:50 Mon–Fri | `paper.fill.nse` | the same for NSE |
+| 10:19 Mon–Fri | `paper.fill.nse` | NSE/BSE deferred orders, at that session's open |
+| 21:20 Mon–Fri | `paper.fill.us` | US deferred orders, at that session's open |
 | 19:45 / 20:45 Mon–Fri | `etf.flatten` | engine closes leveraged positions (`max_holding_days`) |
 
 Consequences: an entry decided while the market is closed fills at the next fill slot at
-the latest stored close plus slippage; an exit is decided at the first dispatch or tick
+the open of the first session after the call (since 2026-11-22; before that, the latest
+stored close) plus slippage; an exit is decided at the first dispatch or tick
 after the horizon ends and fills at the next slot. Stops and targets are checked on
 daily bars, so they act one session late compared with a resting order. Nothing ticks
 at weekends; a crypto position whose horizon ends on Saturday closes on Monday.

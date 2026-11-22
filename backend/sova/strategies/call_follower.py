@@ -49,7 +49,8 @@ while a market is closed fill at the next `paper.fill` / `paper.fill.nse` slot.
 
 A refused exit is re-proposed at most once per `exit_retry_hours` and listed by the
 report as past its horizon; a deferred buy whose call ended before the fill is
-cancelled. The simulator fills at the last stored close, which predates the call, so
+cancelled. Until 2026-11-22 the simulator filled at the last stored close, which predates the call
+(it now fills at the next session's open), so
 the report also re-prices every entry at the first session open after the call.
 
 `follow_report()` answers "would following these calls have made or lost money, net of
@@ -1042,7 +1043,7 @@ def reference_entry(
     instrument whose session OPENED after the prediction was registered — its open, or
     its close when the bar has no open. Returns (price, bar ts, "open" | "close") in the
     instrument's currency, or None while no such bar is stored. The simulator instead
-    fills a deferred order at the last stored close, which is older than the call, so
+    filled a deferred order at the last stored close until 2026-11-22 (now the next open), so
     the move the news had already caused is credited to the call; the report shows both."""
     from sova.models import Bar
 
@@ -1297,7 +1298,7 @@ def follow_report(
                 a["unrealized"] += call.unrealized or ZERO
                 a["fees"] += call.fees
                 a["net"] += net
-                # The simulator fills at the last stored close, which predates the call:
+                # Before 2026-11-22 the simulator filled at the last stored close (pre-call):
                 # re-price the entry at what the call could have got (see reference_entry).
                 ref = reference_entry(session, call.instrument, pred.registered_at, now)
                 net_ref = credit = gap_pct = None
@@ -1528,7 +1529,8 @@ def format_report(report: dict[str, Any], show_calls: bool = False) -> str:
             f"{un['unrealized']:.2f}, fees {un['fees']:.2f}"
         )
     lines.append(
-        "net = at the simulator's fills (last stored close, which predates the call). net@ref = "
+        "net = at the simulator's fills (next session open since 2026-11-22; before that the "
+        "last stored close, which predates the call). net@ref = "
         "the same trades with each entry re-priced at the first session open after the call "
         "was registered. entry d = net - net@ref: P&L that came from the fill price, not the "
         "call."

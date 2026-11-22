@@ -18,6 +18,18 @@ Use the whole scale. 0.65 is not a default: before writing 0.60-0.70 name the an
 
 Corroboration rule (10 §4): importance ≥ 0.7 requires two independent sources with at least one grade A/B; otherwise cap at 0.69 and set `pending_corroboration = true`. A single grade-D source caps importance at 0.39.
 
+#### SEC filings (the title reads `<form> (<8-K item codes and labels>) - <company> (<ticker>)`)
+
+| Filing | Importance |
+|---|---|
+| 8-K 4.02 (non-reliance on issued financials), 1.03 (bankruptcy), 1.05 (material cyber incident) at a large cap Sova tracks | 0.7-0.85, the index-heavyweight crisis row; at any other listed company 0.4-0.55 |
+| 8-K 5.02 when the CEO, CFO or chair leaves, 5.01 (change in control), 2.06 (impairment), 3.01 (delisting notice), 4.01 (auditor change) | tracked large cap 0.5-0.65 (the chief of an index heavyweight: 0.7-0.85); small or untracked company 0.3-0.45 |
+| 8-K 2.02 (results), 2.01 (deal completed), 1.01 / 1.02 (material agreement signed / ended), 2.05 (restructuring) | score the fact as the same news from a wire would be scored; the filing alone, with no numbers in the summary, 0.3-0.4 |
+| 8-K with only 5.03, 5.07, 7.01, 8.01 or 9.01; 10-Q, 10-K; SCHEDULE 13D | 0.2-0.4 (a 13D that opens an activist stake in a tracked company 0.45-0.55) |
+| Form 4, 13F-HR, S-1 with no amounts in the summary | 0.05-0.25 |
+
+A 5.02 is often a director rotating off or a pay arrangement: without a named chief leaving, use the fourth row. EDGAR is grade A for the fact that the filing exists, not for its consequence, so the corroboration cap above still holds. Market relevance follows the ticker in the title: a company Sova does not trade stays at or below 0.55.
+
 ### Market relevance (mapping to Sova's instruments and horizons)
 
 | Score | Anchor |
@@ -100,4 +112,4 @@ Role-specific: the task also lists strategy watchlist entities and instruments w
 | Bunching at 0.65 | A CEO resignation at the largest index weight, a diplomat's remark and a growth-stock explainer all at 0.65 (2026-11-12: the resignation was never researched) | "Use the whole scale" rule; index-heavyweight crisis anchor at 0.7-0.85; wraps and explainers at 0.0-0.25 |
 | Political regime change scored as a data point | "Democrats sweep Congress" at 0.55, same as an earnings beat (2026-11-04: the sweep never reached the swarm) | Election/coalition outcome anchor at 0.7-0.85; previews stay 0.3-0.45 |
 
-Last reviewed: 2026-11-21 (index-heavyweight crisis and index-move anchors, the whole-scale rule and the wrap/explainer rule added after the 2026-11-12 Nvidia CEO resignation was triaged at 0.60-0.65 beside wraps and explainers; election-outcome anchors 2026-11-06)
+Last reviewed: 2026-11-22 (SEC filing anchors by form and 8-K item code, added when EDGAR items began to carry the item codes and the ticker (B58); index-heavyweight crisis and index-move anchors, the whole-scale rule and the wrap/explainer rule 2026-11-21 after the 2026-11-12 Nvidia CEO resignation was triaged at 0.60-0.65 beside wraps and explainers; election-outcome anchors 2026-11-06)

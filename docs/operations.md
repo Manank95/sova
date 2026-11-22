@@ -24,7 +24,8 @@ computation from Saturday 2026-10-31 in `tests/test_scheduler_cron.py`.
 | 00:10 daily | crypto + forex daily bars | `SOVA_CRON_BARS_24X7_DAILY` | `sova bars <symbol>` |
 | 05 past every 4 h | crypto + forex hourly bars | `SOVA_CRON_BARS_24X7` | `sova bars <symbol> --timeframe 1h` |
 | 10:15 Mon–Fri | India daily bars (after NSE close) | `SOVA_CRON_BARS_IN` | `sova bars <symbol>` |
-| 03:50 Mon–Fri | `paper.fill.nse` (09:20 IST): the same fill job inside the NSE session — before 2026-11-21 India orders had no slot and never filled | — | `sova paper fill` |
+| 10:19 Mon–Fri | `paper.fill.nse`: NSE/BSE deferred orders, filled at that session's open right after `bars.in` (2026-11-22; before 2026-11-21 India orders had no slot and never filled) | — | `sova paper fill` |
+| 21:20 Mon–Fri | `paper.fill.us`: US deferred orders, filled at that session's open right after `bars.us` | — | `sova paper fill` |
 | 14:35 Mon–Fri | `paper.fill`: reconcile broker fills, cancel deferred orders older than `SOVA_PAPER_ORDER_MAX_AGE_DAYS` (5), submit the rest at the open | — | `sova paper fill` |
 | 21:15 Mon–Fri | US daily bars | `SOVA_CRON_BARS_US` | `sova bars <symbol>` (paper run/score also backfill on demand) |
 | 21:30 Mon–Fri | `paper.run`: one strategy tick for every strategy in `paper` status | — | `make paper-run STRATEGY=<key>` |
@@ -659,7 +660,8 @@ the trigger headline of each (live mode only). The chain and synthesizer tasks r
 snapshot or a source and `priced_in_check` to state the move already made. ≈ 2.7k extra input
 tokens per role call (≈ $0.013 per swarm at Haiku 4.5 prices).
 
-**Paper orders.** `paper.fill.nse` runs the fill job at 03:50 UTC, inside the NSE session, for
+**Paper orders.** (Superseded on 2026-11-22 by the next-open fill model below: the NSE slot is
+now 10:19 UTC.) `paper.fill.nse` ran the fill job at 03:50 UTC, inside the NSE session, for
 NSE/BSE orders only (US orders are left to the 14:35 slot without a deferral audit row).
 `paper.fill` (both slots) first cancels deferred orders that were never submitted and are older
 than `SOVA_PAPER_ORDER_MAX_AGE_DAYS` (5; 0 disables) — **buys only**; a deferred sell is an exit
@@ -668,3 +670,58 @@ audit row with the age, the decision keeps `approved` with the reason appended. 
 re-emits at its next tick if it still wants the position. This closes B18 — the "cancel stale
 decisions by hand before `paper fill`" step in "If the system is down for a week" is no longer
 needed.
+
+## 2026-11-22: paper fills at the next session's open; who is trading on paper
+
+**Fill model (ledger B16 / B60).** An order decided while its market is closed is now filled at
+the OPEN of the first session after the decision (`SOVA_PAPER_DEFERRED_FILL=next_open`, the
+default), stamped at that open. It used to fill at the latest stored close — the price from
+before the decision — so the overnight gap was credited to or charged against the trade (62 %
+of recent followed calls differed by 0.5 % or more). The open is known once that day's bar is
+stored, so the fill is booked later the same day:
+
+| UTC | Job | What it does |
+|---|---|---|
+| 10:19 Mon–Fri | `paper.fill.nse` | NSE and BSE deferred orders, right after `bars.in` (10:15) |
+| 14:35 Mon–Fri | `paper.fill` | reconcile broker fills, cancel deferred buys older than 5 days; fills only orders whose session bar is already stored |
+| 21:20 Mon–Fri | `paper.fill.us` | US deferred orders, right after `bars.us` (21:15), before `paper.run` (21:30) |
+
+(The 03:50 NSE slot added on 2026-11-21 is replaced by 10:19.) Intraday strategies and 24/7
+markets are unaffected: they fill at the bar's close while the market is open.
+`SOVA_PAPER_DEFERRED_FILL=last_close` restores the old model. Things that follow from the
+new model: a buy sized at the decision price is trimmed at the fill (audited `order.trimmed`)
+or cancelled if the gap would take cash below the reserve; an exit decided after the close
+executes at the next open, so the overnight gap after a call's horizon is part of its paper
+P&L (the scorer still judges the call at the horizon close); a vendor placeholder bar on a
+holiday is skipped; futures venues stay on the old model (no strategy orders a future). `sova paper fill` uses the same
+setting. Stops and targets on daily-bar strategies still act on closes, one session late.
+
+### What EDGAR and GDELT store (ledger B58, 2026-11-22)
+
+Stored rows are never changed; these settings decide what is ingested from now on.
+
+- **EDGAR** (`SOVA_EDGAR_KEEP`, default `tracked_plus_critical`): every filing of a company
+  whose ticker is an active instrument or in a seed universe, plus 8-Ks of any company with a
+  ticker carrying an item in `SOVA_EDGAR_ANY_COMPANY_8K_ITEMS` (default 1.03 bankruptcy, 1.05
+  cyber incident, 2.04, 2.05, 2.06 impairment, 3.01 delisting notice, 4.01 auditor change, 4.02
+  non-reliance on financials, 5.01 change in control). `tracked_only` drops the second half;
+  `all` restores the old behaviour. On eleven weeks of history the default keeps 3.2 % of rows
+  and every row that was ever triaged ≥ 0.5. One item per filing, titled
+  `<form> (<8-K items>) - <company> (<ticker>)`. CIK → ticker comes from the SEC's
+  `company_tickers.json`, cached for a day under `<data>/cache/`; if it cannot be read and no
+  copy exists the EDGAR sources fail visibly rather than storing nothing silently.
+  `SOVA_EDGAR_FORMS` lists the feeds (Schedule 13D is `SCHEDULE 13D`; the old `SC 13D` feed had
+  been returning nothing); `SOVA_EDGAR_MAX_PAGES` (4) pages per form per pass.
+- **GDELT**: a coded row is kept when its CAMEO class is in `SOVA_GDELT_ROOT_CODES` (13, 15,
+  16, 17, 19, 20: threats, force posture, reduced relations, coercion, fighting, mass
+  violence), it has `SOVA_GDELT_MIN_MENTIONS` (5) and, with `SOVA_GDELT_ACTORS=international`,
+  its two actors are different countries. Rows are merged to one item per article and one per
+  actor pair / class / day, and titled with the article's own headline from the slice's GKG
+  file. About 3–12 items per slice instead of 100. Measured: since 2026-11-01 GDELT produced 8
+  events triaged ≥ 0.6 against 184 from the other sources, and most of the 8 were also in RSS;
+  if a week of headline-titled rows still adds nothing, switching the source off is the
+  owner's call.
+- The triage skill has anchors for filing types (a 4.02 or 1.03 at a tracked large cap scores
+  0.7–0.85; routine Form 4 / 13F 0.05–0.25). Check after a day: a few dozen rows per EDGAR
+  form at most and under about 150 for GDELT.
+

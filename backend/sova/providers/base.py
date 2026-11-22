@@ -212,6 +212,11 @@ class OrderRequest:
     order_type: str = "market"
     limit_price: Decimal | None = None
     mode: str = "paper"
+    # Simulators only: fill at this reference (e.g. the session open a deferred order was
+    # waiting for) stamped `reference_at`, instead of the broker's own latest price. A real
+    # broker ignores both and fills at its market.
+    reference_price: Decimal | None = None
+    reference_at: datetime | None = None
 
 
 @dataclass

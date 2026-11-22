@@ -144,6 +144,11 @@ def job_ingest_news() -> None:
             summary[source.name] = ingest_source_safe(
                 session, source, since=since, limit=100
             ).as_dict()
+            # Commit per source: the next source's network fetch (up to minutes for the
+            # EDGAR page walk) must not run inside a transaction holding this one's
+            # writes (lessons/0013). A retry re-reads committed sources harmlessly: they
+            # dedupe by content hash and stored identity.
+            session.commit()
         return summary
 
     _record_run("ingest.news", "News ingestion", run)

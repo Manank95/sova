@@ -31,7 +31,9 @@
     relevance ≥ 0.5; an event within cosine 0.35 of one researched in the last 24 h is
     skipped. Triage skill v3 names index-heavyweight crises and index moves at 0.7–0.85
     and wraps/explainers at 0.0–0.25.
-  - Orders: `paper.fill.nse` at 03:50 UTC; deferred orders older than
+  - Orders: a fill slot per market (since 2026-11-22 right after each market's daily bars:
+    `paper.fill.nse` 10:19 and `paper.fill.us` 21:20 UTC, filling at that session's open);
+    deferred orders older than
     `SOVA_PAPER_ORDER_MAX_AGE_DAYS` (5) are cancelled with an audit row.
-  - Any new market needs its own fill slot inside its session; any new LLM stage needs a
+  - Any new market needs its own fill slot (after its bars job); any new LLM stage needs a
     line in the review that says what share of its input it reads and what it is not shown.

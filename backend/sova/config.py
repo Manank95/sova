@@ -120,6 +120,33 @@ class Settings(BaseSettings):
 
     # SEC asks for a descriptive User-Agent with contact info on EDGAR requests.
     edgar_user_agent: str = "Sova personal-research contact@example.com"
+    edgar_keep: str = "tracked_plus_critical"
+    # Form 8-K item codes kept for ANY listed company: bankruptcy, cyber incident, debt
+    # acceleration, restructuring costs, impairment, delisting notice, auditor change,
+    # non-reliance on financials, change in control. Add 1.01,2.02,5.02,7.01,8.01 to also
+    # keep routine 8-Ks of untracked companies (86 % of all 8-Ks; never triaged above 0.45).
+    edgar_any_company_8k_items: str = "1.03,1.05,2.04,2.05,2.06,3.01,4.01,4.02,5.01"
+    # One feed (and one `sources` row, `edgar.<form>`) per form type.
+    edgar_forms: str = "8-K,4,13F-HR,10-K,10-Q,SCHEDULE 13D,S-1"
+    # Seed universes whose symbols count as tracked, comma-separated; blank = all of them.
+    edgar_universes: str = ""
+    # At most this many pages of 100 feed entries are read per form and pass. The walk ends
+    # earlier at a short page, at the job's `since`, or 6 hours before that form's last
+    # successful ingest (`sources.config.last_fetch_at`): one page for most forms and
+    # hours, up to all four for 8-K and Form 4 around the US close. 4 stays inside the
+    # per-form budget of 5 requests a minute.
+    edgar_max_pages: int = 4
+    # GDELT: CAMEO root classes kept (13 threaten, 15 force posture, 16 reduce relations,
+    # 17 coerce, 19 fight, 20 mass violence), which actors a coded row needs ("international"
+    # = two different countries | "country" = at least one | "any"), the minimum mentions in
+    # the slice, one item per article and per actor pair / class / day, headlines from the
+    # slice's GKG file instead of the coded sentence, and a cap per 15-minute slice.
+    gdelt_root_codes: str = "13,15,16,17,19,20"
+    gdelt_actors: str = "international"
+    gdelt_min_mentions: int = 5
+    gdelt_dedupe: bool = True
+    gdelt_headlines: bool = True
+    gdelt_max_items: int = 40
     # Comma-separated http://user:pass@host:port; used only after a throttle.
     webshare_proxies: str = ""
 
@@ -267,6 +294,19 @@ class Settings(BaseSettings):
     # `paper.fill` (audited) instead of filling a stale decision at today's price (B18).
     # 5 covers a holiday weekend (Friday close -> Tuesday open = 3.7 days). 0 disables.
     paper_order_max_age_days: float = 5.0
+    # How the simulator prices an order that was deferred while its market was closed:
+    # "next_open" (default since 2026-11-22) = the open of the first session after the
+    # decision, booked once that day's bar is stored; "last_close" = the old behaviour (the
+    # latest stored close at the fill slot, i.e. the price from before the decision).
+    paper_deferred_fill: str = "next_open"
+
+    @field_validator("paper_deferred_fill")
+    @classmethod
+    def _deferred_fill_mode(cls, v: str) -> str:
+        v = (v or "").strip().lower()
+        if v not in ("next_open", "last_close"):  # a typo must not silently pick a model
+            raise ValueError("SOVA_PAPER_DEFERRED_FILL must be next_open or last_close")
+        return v
 
 
 def _export_aws_env() -> None:

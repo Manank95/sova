@@ -161,7 +161,8 @@ How an approved order becomes a position depends on the broker:
 
 - **`sim`** (default, no keys): strict market hours. A strategy ticks after the
   close, so its orders are left `new` and submitted by the next `paper.fill`/`paper run`
-  once the market is open, priced off the latest stored close plus slippage. If that
+  once the market is open, priced at the open of the first session after the decision (booked once that day's bar
+  is stored; `SOVA_PAPER_DEFERRED_FILL=last_close` restores the old stale-close fill). If that
   day is a holiday the order simply stays pending (audited once). Sizing reserves
   room for slippage *and* the sim's per-asset-class fee (25 bps on crypto) so a fill
   can never dip into the owner's reserve.

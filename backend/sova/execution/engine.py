@@ -238,6 +238,13 @@ def bar_known_at(bar: Bar, market: str, timeframe: str) -> datetime:
     return bar.ts + span if span else bar.ts
 
 
+# Markets whose deferred sim orders fill at the next session's open. Futures venues
+# (CME_ENERGY, MCX ...) are left on the old path: their sessions span two calendar days
+# and `session_for_day` does not map a daily bar to its open (no strategy orders a future
+# today); 24/7 markets are never deferred.
+NEXT_OPEN_MARKETS = ("US", "NSE", "BSE")
+
+
 class ExecutionEngine:
     def __init__(
         self,
@@ -1097,8 +1104,117 @@ class ExecutionEngine:
             if getattr(other, name) is not None:
                 setattr(into, name, getattr(other, name))
 
+    def next_open_reference(
+        self, order: Order, inst: Instrument, market: str, now: datetime
+    ) -> tuple[Decimal, datetime] | None:
+        """(open price, session open time) of the first session that OPENED after the
+        order was placed, from the stored daily bar - or None while that bar is not
+        stored yet. A deferred order used to fill at the latest stored close, which is
+        the price from BEFORE the decision: the overnight gap the news caused was credited
+        to (or charged against) the trade (ledger B16/B60; 62 % of followed calls differed
+        by 0.5 % or more). The decision could only have been executed at the next open."""
+        tz = intraday.market_tz(market)
+        bars = self.session.execute(
+            select(Bar)
+            .where(
+                Bar.instrument_id == inst.id,
+                Bar.timeframe == "1d",
+                Bar.ts >= order.placed_at - timedelta(days=3),
+            )
+            .order_by(Bar.ts)
+            .limit(12)
+        ).scalars()
+        for bar in bars:
+            # The session a daily bar belongs to is the LOCAL date of its own stamp (US
+            # bars are stamped 00:00 ET, NSE bars 00:00 IST). Mapping by the bar's close
+            # time went wrong on vendor placeholder bars: yfinance stores a flat,
+            # zero-volume bar on some NSE holidays, whose 24 h fallback close lands on the
+            # NEXT day - a real session - so the pre-holiday close was returned as that
+            # session's open (review 2026-11-22: RELIANCE.NS, holiday 2026-05-28, 1.0 % off).
+            window = intraday.session_for_day(market, bar.ts.astimezone(tz).date())
+            if window is None:
+                continue  # no session that day: a placeholder, not a tradable open
+            if window.open < order.placed_at or window.close > now:
+                continue  # opened before the order, or the session is not complete yet
+            flat = bar.open == bar.high == bar.low == bar.close
+            if flat and not (bar.volume or 0):
+                continue  # placeholder on a session day: wait for a real bar
+            if bar.open is None or Decimal(bar.open) <= 0:
+                continue  # unusable open: try the next session rather than wait forever
+            return Decimal(bar.open), window.open
+        return None
+
+    def _fit_buy_to_cash(
+        self,
+        order: Order,
+        decision: Decision,
+        inst: Instrument,
+        open_px: Decimal,
+        now: datetime,
+        report: RunReport,
+    ) -> bool:
+        """A buy was sized against the price at decision time; it fills at the next open.
+        If the gap makes it cost more than the cash above the owner's reserve, trim it to
+        what fits (audited `order.trimmed`), or cancel it when nothing fits. The reserve
+        is the owner's: a gap must not spend it. Returns False when the order was
+        cancelled."""
+        try:
+            available = pf.cash(self.session, self.portfolio, now) - Decimal(
+                self.portfolio.reserved_capital
+            )
+            px_base, _ = self._price_base(inst, open_px, now)
+        except (pf.LedgerError, FxRateMissing):
+            available, px_base = Decimal(0), None
+        qty = Decimal(order.quantity)
+        if px_base is None or px_base <= 0:
+            fits = Decimal(0)
+        else:
+            worst = px_base * Decimal("1.002")  # slippage margin
+            fee = self._estimate_fee(inst.asset_class, qty, open_px, inst.exchange or "")
+            if qty * worst + fee <= available:
+                return True
+            step = Decimal("0.0001") if qty != qty.to_integral_value() else Decimal(1)
+            fits = (max(available - fee, Decimal(0)) / worst).quantize(step, rounding=ROUND_DOWN)
+        ctx = {**self._order_context(order, decision), "phase": "fill_pending"}
+        if fits <= 0:
+            order.status = "cancelled"
+            order.updated_at = now
+            why = f"next-open price {open_px} left no cash above the reserve"
+            decision.reason = f"{decision.reason} | {why}"
+            audit.record(
+                self.session,
+                actor_kind="system",
+                actor_id=ACTOR,
+                action="order.cancelled",
+                object_type="order",
+                object_id=str(order.id),
+                after={"reason": why, "symbol": inst.symbol, "quantity": str(qty), "filled": "0"},
+                context=ctx,
+            )
+            report.cancelled += 1
+            return False
+        audit.record(
+            self.session,
+            actor_kind="system",
+            actor_id=ACTOR,
+            action="order.trimmed",
+            object_type="order",
+            object_id=str(order.id),
+            before={"quantity": str(qty)},
+            after={
+                "quantity": str(fits),
+                "reason": f"next-open price {open_px} vs cash above the reserve {available:.2f}",
+            },
+            context=ctx,
+        )
+        order.quantity = fits
+        return True
+
     def fill_pending(
-        self, strategy_key: str | None = None, markets: set[str] | None = None
+        self,
+        strategy_key: str | None = None,
+        markets: set[str] | None = None,
+        next_open: bool = False,
     ) -> RunReport:
         """Submit orders left in status 'new' (deferred while the market was closed)
         that belong to THIS broker. An order whose market is still closed at `now`
@@ -1132,6 +1248,23 @@ class ExecutionEngine:
             market = mcal.market_for(inst.symbol, inst.asset_class, inst.exchange)
             if markets is not None and market not in markets:
                 continue  # another fill slot owns this market; no deferral audit row here
+            if (
+                next_open
+                and getattr(self.broker, "supports_reference_price", False)
+                and market in NEXT_OPEN_MARKETS
+            ):
+                ref = self.next_open_reference(order, inst, market, now)
+                if ref is None:
+                    report.pending += 1  # that session's daily bar is not stored yet
+                    continue
+                if order.side == "buy" and not self._fit_buy_to_cash(
+                    order, decision, inst, ref[0], now, report
+                ):
+                    continue  # cancelled: the gap left no cash above the reserve
+                report.order_ids.append(order.id)
+                submitted += 1
+                self._submit(order, decision, inst, now, report, defer=False, reference=ref)
+                continue
             if not accepts_closed and not mcal.is_open(market, now):
                 self._redefer(order, decision, market, now, report)
                 continue
@@ -1498,6 +1631,7 @@ class ExecutionEngine:
         now: datetime,
         report: RunReport,
         defer: bool,
+        reference: tuple[Decimal, datetime] | None = None,
     ) -> None:
         session = self.session
         ctx_common = self._order_context(order, decision)
@@ -1517,7 +1651,12 @@ class ExecutionEngine:
             return
 
         request = OrderRequest(
-            symbol=inst.symbol, side=order.side, quantity=Decimal(order.quantity), mode="paper"
+            symbol=inst.symbol,
+            side=order.side,
+            quantity=Decimal(order.quantity),
+            mode="paper",
+            reference_price=reference[0] if reference else None,
+            reference_at=reference[1] if reference else None,
         )
         try:
             result = self.broker.submit_order(request)
@@ -1530,7 +1669,16 @@ class ExecutionEngine:
         order.broker_order_id = result.broker_order_id
         total = Decimal(0)
         if result.fills:
-            total = self._apply_fills(order, decision, inst, result.fills, now, report, ctx_common)
+            total = self._apply_fills(
+                order,
+                decision,
+                inst,
+                result.fills,
+                now,
+                report,
+                ctx_common,
+                keep_fill_time=reference is not None,
+            )
         self._settle(order, decision, total, result, now, report, ctx_common, phase="submit")
 
     def _apply_fills(
@@ -1543,6 +1691,7 @@ class ExecutionEngine:
         report: RunReport,
         ctx_common: dict[str, Any],
         already_recorded: Decimal = Decimal(0),
+        keep_fill_time: bool = False,
     ) -> Decimal:
         """Book broker fills as Fill rows, FIFO lots and the position. Returns the
         order's total filled quantity (previously recorded + these fills). Shared by
@@ -1555,7 +1704,8 @@ class ExecutionEngine:
                 quantity=f.quantity,
                 price=f.price,
                 fee=f.fee,
-                filled_at=now if self._sim_clock else f.filled_at,
+                # a next-open fill is stamped at that open, under any clock
+                filled_at=f.filled_at if (keep_fill_time or not self._sim_clock) else now,
             )
             session.add(fill)
             session.flush()
