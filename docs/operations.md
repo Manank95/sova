@@ -368,6 +368,8 @@ the budget guard.
 
 ## Forecast sidecar (TimesFM 2.5; optional, $0)
 
+**2026-11-22: switched off (ledger R63).** The sidecar is stopped and the worker's URL is blank (`SOVA_WORKER_FORECAST_URL` in `.env`, read by compose.yaml), so `forecast.daily` writes the persistence baseline only. To bring it back: `make ml-up`, set `SOVA_WORKER_FORECAST_URL=http://ml:8000`, `make worker-restart`. Where the text below says compose.yaml hard-codes `http://ml:8000`, read that variable instead.
+
 What it is: a CPU-only container (`compose.yaml` profile `ml`; `docker/ml.Dockerfile`,
 `docker/ml/app.py`) serving Google's TimesFM 2.5 (200M parameters, Apache-2.0) on
 `127.0.0.1:8100` — loopback only, never widen it; from the worker container the address is

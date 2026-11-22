@@ -44,10 +44,11 @@ services:
     environment:  # overrides the host values in .env
       SOVA_DATABASE_URL: postgresql+psycopg://sova:sova@db:5432/sova
       SOVA_OLLAMA_HOST: http://ollama:11434
-      # TimesFM sidecar on the compose network (profile ml, `make ml-up`). The host CLI
-      # uses .env's http://127.0.0.1:8100; this entry overrides it inside the container.
-      # With the ml service down the forecast job records `failed` (null predictions kept).
-      SOVA_FORECAST_URL: http://ml:8000
+      # TimesFM sidecar: OFF since 2026-11-22 (owner; it failed both tests, ledger R63). Blank =
+      # the forecast job writes the persistence baseline only. To bring it back: `make ml-up`
+      # and SOVA_WORKER_FORECAST_URL=http://ml:8000 in .env (the compose-network name; the
+      # host CLI's SOVA_FORECAST_URL would be http://127.0.0.1:8100).
+      SOVA_FORECAST_URL: ${SOVA_WORKER_FORECAST_URL:-}
       TZ: UTC
       # A non-root uid has no passwd entry in the image, so give libraries a writable HOME
       # (yfinance's cache, botocore) and point boto3 at the read-only ~/.aws mount below
