@@ -642,7 +642,8 @@ def test_compose_ml_service_is_profiled_loopback_only_and_pinned():
     # the sidecar URL is the WORKER's setting (M2): on the worker service, not on ml itself
     assert "SOVA_FORECAST_URL" not in ml["environment"]
     worker = compose["services"]["worker"]
-    assert worker["environment"]["SOVA_FORECAST_URL"] == "http://ml:8000"
+    # sidecar off by default since 2026-11-22 (ledger R63): blank unless the owner opts in
+    assert worker["environment"]["SOVA_FORECAST_URL"] == "${SOVA_WORKER_FORECAST_URL:-}"
     assert "ports" not in worker  # the worker serves nothing
     # every published port in the stack is bound to the loopback interface
     for name in ("db", "api", "ollama", "ml"):
@@ -650,6 +651,7 @@ def test_compose_ml_service_is_profiled_loopback_only_and_pinned():
         assert ports and all(str(p).startswith("127.0.0.1:") for p in ports), (name, ports)
     env_example = (REPO / ".env.example").read_text()
     assert "http://127.0.0.1:8100" in env_example and "http://ml:8000" in env_example
+    assert "SOVA_WORKER_FORECAST_URL=" in env_example
     # TimesFM 3.0 since 2026-11-02 (ledger B40 resolved): non-commercial weights accepted for
     # this paper-only personal project; the licence condition must stay in the Dockerfile header
     dockerfile = (REPO / "docker/ml.Dockerfile").read_text()

@@ -32,7 +32,7 @@ from sova.models import (
     Prediction,
     PredictionEvidence,
 )
-from tests.conftest import requires_db
+from tests.conftest import own_rows_only, requires_db
 
 pytestmark = requires_db
 NOW = datetime.now(UTC)
@@ -139,6 +139,7 @@ def test_register_prediction_validation(db_session, bad):
 
 # ------------------------------------------------------------------- triage
 def test_triage_updates_events_and_opens_swarms(db_session):
+    own_rows_only(db_session, Event)  # the pool is this test's events (lessons/0008)
     big = _event(db_session, "Iran closes Strait of Hormuz to tankers", event_type="general.news")
     small = _event(db_session, "Local bakery wins award", event_type="general.news")
     # A pinned future clock + a 1 h window keeps the dev DB's own untriaged (and, since
@@ -202,6 +203,7 @@ def test_triage_updates_events_and_opens_swarms(db_session):
 
 # --------------------------------------------------------------- embeddings
 def test_embeddings_collapse_duplicates_and_surface_history(db_session):
+    own_rows_only(db_session, Event)  # never embed (lock) the live pending events
     llm = ScriptedLLM([])
     canon = _event(
         db_session, "OPEC+ agrees 1m bpd output cut", occurred_at=NOW - timedelta(hours=3)
@@ -209,7 +211,7 @@ def test_embeddings_collapse_duplicates_and_surface_history(db_session):
     dup = _event(db_session, "OPEC+ agrees 1m bpd output cut", occurred_at=NOW)  # same text, later
     old = _event(db_session, "OPEC+ agrees 1m bpd output cut", occurred_at=NOW - timedelta(days=90))
     other = _event(db_session, "Nvidia earnings beat estimates", event_type="corporate.earnings")
-    assert embed_pending_events(db_session, llm, limit=50) >= 4
+    assert embed_pending_events(db_session, llm, limit=50) == 4
 
     got = collapse_near_duplicates(db_session, dup)
     assert got is not None and got.id in (canon.id, old.id)
@@ -251,6 +253,7 @@ def _bars(session, inst, closes: list[tuple[datetime, str]]):
 
 
 def test_scorer_hit_miss_brier_and_calibration(db_session):
+    own_rows_only(db_session, Prediction)  # score only this test's calls, not live ones
     inst = _instrument(db_session)
     agent = Agent(key=f"research.test{uuid.uuid4().hex[:4]}", name="t", kind="research")
     db_session.add(agent)
@@ -396,6 +399,7 @@ def test_triage_marks_run_failed_when_provider_raises(db_session):
     from sova.intelligence.triage import TRIAGE_AGENT_KEY
     from sova.models import AgentRun
 
+    own_rows_only(db_session, Event)  # the pool is this test's events (lessons/0008)
     _event(db_session, "provider will blow up", event_type="general.news")
     with pytest.raises(RuntimeError):
         triage_pending(db_session, ScriptedLLM([]), limit=5)  # no replies -> provider error
@@ -413,6 +417,7 @@ def test_triage_marks_run_failed_when_provider_raises(db_session):
 
 
 def test_triage_skips_duplicates_at_query_level(db_session):
+    own_rows_only(db_session, Event)  # the pool is this test's events (lessons/0008)
     dup = _event(db_session, "dup story", event_type="general.news")
     dup.attrs = {**dup.attrs, "duplicate_of": str(uuid.uuid4())}
     db_session.flush()
@@ -422,6 +427,7 @@ def test_triage_skips_duplicates_at_query_level(db_session):
 
 
 def test_scorer_refuses_stale_bars(db_session):
+    own_rows_only(db_session, Prediction)  # score only this test's calls, not live ones
     inst = _instrument(db_session)
     as_of = NOW - timedelta(days=20)
     _bars(db_session, inst, [(as_of - timedelta(days=3), "100")])  # nothing inside the horizon
@@ -450,11 +456,9 @@ def test_swarm_consumer_survives_python_and_db_errors(db_session):
     from sova.worker.jobs import consume_swarms
 
     agent = ensure_agent(db_session, "triage", "Triage analyst", "research")
-    # The dev DB may hold real queued swarms (lessons/0008); park them inside this
-    # rolled-back transaction so the consumer only sees the three test messages.
-    db_session.execute(
-        text("UPDATE agent_messages SET processed_at = now() WHERE processed_at IS NULL")
-    )
+    # The dev DB may hold real queued swarms (lessons/0008): the consumer must only see
+    # the three test messages - and must not claim (lock) the worker's live queue.
+    own_rows_only(db_session, AgentMessage)
     ids = [str(uuid.uuid4()) for _ in range(3)]
     for eid in ids:
         publish(db_session, agent, "event.triaged", {"event_id": eid, "importance": 0.9})
@@ -492,6 +496,7 @@ def test_swarm_consumer_survives_python_and_db_errors(db_session):
 def test_embed_pending_skips_failing_item_and_keeps_the_rest(db_session):
     """One provider failure must not discard the batch: the good events get vectors,
     the bad one is reported and stays pending (lesson from the first live Titan run)."""
+    own_rows_only(db_session, Event)
     good = _event(db_session, "Copper hits record on supply squeeze")
     bad = _event(db_session, "POISON: this text fails to embed")
 
@@ -504,7 +509,7 @@ def test_embed_pending_skips_failing_item_and_keeps_the_rest(db_session):
     errors: list[str] = []
     n = embed_pending_events(db_session, Flaky([]), limit=50, errors=errors)
     db_session.flush()
-    assert n >= 1
+    assert n == 1
     assert db_session.get(Event, good.id).embedding is not None
     assert db_session.get(Event, bad.id).embedding is None
     assert any(str(bad.id) in e for e in errors)
@@ -515,6 +520,7 @@ def test_scorer_waits_for_the_final_bar_before_calling_a_prediction_unscorable(d
     before Monday's daily bar exists. Inside SCORING_GRACE it must stay open, not die."""
     from sova.intelligence.scorer import SCORING_GRACE
 
+    own_rows_only(db_session, Prediction)  # score only this test's calls, not live ones
     inst = _instrument(db_session)
     ev = _event(db_session, "grace period event", occurred_at=NOW - timedelta(days=3))
     pred = register_prediction(
@@ -540,6 +546,7 @@ def test_scorer_waits_for_the_final_bar_before_calling_a_prediction_unscorable(d
 def test_scorer_uses_session_close_not_bar_stamp_for_us_daily_bars(db_session):
     """B11: yfinance stamps a US daily bar at 04:00 UTC (session start). A horizon that
     ends Monday 15:00 UTC must be scored with FRIDAY's close, not Monday's bar."""
+    own_rows_only(db_session, Prediction)  # score only this test's calls, not live ones
     inst = _instrument(db_session, asset_class="etf", exchange="ARCA")
     fri = datetime(2026, 9, 11, 4, 0, tzinfo=UTC)  # Fri session start stamp
     mon = datetime(2026, 9, 14, 4, 0, tzinfo=UTC)  # Mon session start stamp
@@ -592,6 +599,7 @@ def test_scorer_backfills_when_the_bars_table_ends_before_the_horizon(db_session
     from sova.ingestion.marketdata.service import upsert_bars  # noqa: F401  (chain path)
     from sova.providers.base import BarData
 
+    own_rows_only(db_session, Prediction)  # score only this test's calls, not live ones
     inst = _instrument(db_session)  # crypto: 24/7, close = ts + 24h
     t0 = datetime(2026, 9, 10, tzinfo=UTC)
     _bars(db_session, inst, [(t0 - timedelta(days=d), "100") for d in range(1, 4)])  # ends 09-09
@@ -636,14 +644,11 @@ def test_swarm_queue_takes_highest_importance_first_and_expires_stale(db_session
     """lessons/0019: the consumer was FIFO with a daily cap, so on 2026-11-04 it researched
     Nov 2 earnings transcripts while the midterm sweep (0.65) waited. Now: importance desc,
     oldest first within a tie, and messages older than `max_age` expire unresearched."""
-    from sqlalchemy import text
 
     from sova.intelligence.agents import ensure_agent, expire_messages, publish, take_messages
 
     agent = ensure_agent(db_session, "triage", "Triage analyst", "research")
-    db_session.execute(
-        text("UPDATE agent_messages SET processed_at = now() WHERE processed_at IS NULL")
-    )
+    own_rows_only(db_session, AgentMessage)
     ids = {k: str(uuid.uuid4()) for k in ("low", "high", "mid", "mid_older", "stale")}
     publish(db_session, agent, "event.triaged", {"event_id": ids["low"], "importance": 0.6})
     publish(db_session, agent, "event.triaged", {"event_id": ids["high"], "importance": 0.9})
@@ -690,6 +695,7 @@ def test_triage_selection_ranks_by_prescore_with_floor_and_window(db_session):
     from sova.intelligence.triage import select_untriaged
 
     names = ("hi", "mid", "junk", "war_code", "unscored_new", "unscored_old", "stale")
+    own_rows_only(db_session, Event)  # the pool is this test's events (lessons/0008)
     evs = {k: _event(db_session, f"ZZ prescore {k}", event_type="general.news") for k in names}
     for i, k in enumerate(names):
         evs[k].discovered_at = FUTURE - timedelta(minutes=10 * (len(names) - i))
@@ -751,6 +757,7 @@ def test_triage_relevance_gate_and_priority(db_session):
     (market_relevance >= 0.5); an injection-flagged event still opens one for review."""
     from sova.intelligence.triage import swarm_priority
 
+    own_rows_only(db_session, Event)  # the pool is this test's events (lessons/0008)
     a = _event(
         db_session, "ZZ leadership crisis at an index heavyweight", event_type="general.news"
     )
@@ -796,16 +803,13 @@ def test_triage_relevance_gate_and_priority(db_session):
 
 
 def test_swarm_queue_orders_by_priority_and_skips_a_repeated_storyline(db_session):
-    from sqlalchemy import text
 
     from sova.intelligence.agents import ensure_agent, publish
     from sova.worker.jobs import consume_swarms, storyline_twin
 
     agent = ensure_agent(db_session, "triage", "Triage analyst", "research")
     orch = ensure_agent(db_session, "orchestrator", "Orchestrator", "orchestrator")
-    db_session.execute(
-        text("UPDATE agent_messages SET processed_at = now() WHERE processed_at IS NULL")
-    )
+    own_rows_only(db_session, AgentMessage)
     llm = ScriptedLLM([])
     va, vb = llm.embed(["nebius ai cloud revenue growth", "fed governor rate hike warning"])
     researched = _event(db_session, "ZZ Nebius growth story (outlet one)")

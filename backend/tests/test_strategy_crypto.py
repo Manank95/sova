@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import select
 
 from sova.execution import portfolio as pf
@@ -265,6 +266,7 @@ def _crypto_instrument(session, closes_fn, start: date, end: date, nonce: str, t
 
 
 @requires_db
+@pytest.mark.slow
 def test_backtest_harness_trend_up_holds_and_bear_market_stays_flat(db_session):
     start, end = date(2024, 3, 1), date(2024, 6, 30)
     hist = start - timedelta(days=200)

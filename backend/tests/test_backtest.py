@@ -32,11 +32,12 @@ from tests.conftest import requires_db
 
 pytestmark = requires_db
 
-START, END = date(2024, 1, 2), date(2024, 6, 28)
+# 66 sessions: enough for the 60-session evidence gate, half the old six-month window (B37)
+START, END = date(2024, 1, 2), date(2024, 4, 5)
 
 
 def _sessions():
-    return mcal.sessions_between("US", date(2023, 10, 1), date(2024, 7, 5))
+    return mcal.sessions_between("US", date(2023, 10, 1), date(2024, 4, 12))
 
 
 def _window():
@@ -143,6 +144,7 @@ def test_buy_and_hold_metrics_are_deterministic_and_exact(db_session):
     assert a.metrics["execution"] == "next_session_open"
 
 
+@pytest.mark.slow
 def test_null_baselines_and_backtests_row(db_session):
     sym, _ = _make_instrument(db_session, lambda i: 100 + 3 * ((i * 7919) % 13 - 6) / 10)
     kw = dict(universe=[sym], chain=None, benchmark=sym, config_overrides={"benchmark": sym})
@@ -429,6 +431,7 @@ def _silent(sym):
     return _register(Silent)
 
 
+@pytest.mark.slow
 def test_runs_without_evidence_are_degraded_and_block_promotion(db_session):
     """Verifier M4: a 0-signal run (or one over a universe symbol with no bars, or too
     few sessions) used to be written 'succeeded' and passed `sova paper promote`.
@@ -482,7 +485,10 @@ def test_runs_without_evidence_are_degraded_and_block_promotion(db_session):
     assert latest.id == again.backtest_id and promotion_blockers(latest)
 
 
-def test_paper_promote_refuses_a_degraded_row_unless_forced(db_session, monkeypatch, capsys):
+@pytest.mark.slow
+def test_paper_promote_refuses_a_degraded_row_unless_forced(
+    db_session, monkeypatch, capsys, private_strategy
+):
     """`sova paper promote <key>` reads the latest backtests row, prints it, refuses
     when the gate is not clear and needs --force (audited as strategy.promote_forced)
     to override; demotion / pausing needs no evidence."""
@@ -490,6 +496,7 @@ def test_paper_promote_refuses_a_degraded_row_unless_forced(db_session, monkeypa
 
     import sova.cli as cli
     from sova.models import AuditLog, Strategy
+    from sova.strategies.null_baselines import RandomDirection
 
     sym, _ = _make_instrument(db_session, lambda i: 100 + 0.5 * i)
     cls = _silent(sym)
@@ -538,12 +545,15 @@ def test_paper_promote_refuses_a_degraded_row_unless_forced(db_session, monkeypa
     assert cli.main(["paper", "promote", cls.key, "--to", "paused"]) == 0
     assert row.status == "paused"
     good_sym, _ = _make_instrument(db_session, lambda i: 100 + 3 * ((i * 7919) % 13 - 6) / 10)
+    # a private copy of null_random: promoting the registered key would UPDATE (lock) the
+    # live `strategies` row the worker reads
+    nr_key = private_strategy(RandomDirection)
     good = run_backtest(
-        db_session, "null_random", START, END, universe=[good_sym], chain=None,
+        db_session, nr_key, START, END, universe=[good_sym], chain=None,
         benchmark=good_sym, config_overrides={"benchmark": good_sym}, seed=7, min_sessions=60,
     )  # fmt: skip
     assert good.status == "succeeded"
-    assert cli.main(["paper", "promote", "null_random"]) == 0
+    assert cli.main(["paper", "promote", nr_key]) == 0
     capsys.readouterr()
-    nr = db_session.execute(select(Strategy).where(Strategy.key == "null_random")).scalar_one()
+    nr = db_session.execute(select(Strategy).where(Strategy.key == nr_key)).scalar_one()
     assert nr.status == "paper"

@@ -38,7 +38,7 @@ from sova.models import (
     SkillVersion,
     Source,
 )
-from tests.conftest import requires_db
+from tests.conftest import own_rows_only, requires_db, seed_pack
 
 pytestmark = requires_db
 
@@ -67,7 +67,7 @@ def _doc(source, title, published_at):
 def _scenario(
     session, *, event_type="geopolitics.conflict", tags=None, leak_doc=False, embedding=None
 ):
-    run_seed(session)  # baseline + agent role skills must exist for load_skills
+    seed_pack(session)  # baseline + agent role skills must exist for load_skills
     source = Source(kind="rss", name="ZZ Test Wire", url="https://example.test/feed")
     session.add(source)
     session.flush()
@@ -477,6 +477,8 @@ def test_claims_capped_per_role(db_session):
 
 
 def test_llm_failure_marks_runs_failed_and_reraises(db_session):
+    # "the latest parent run" must be this swarm's, not one the live worker just started
+    own_rows_only(db_session, AgentRun)
     sc = _scenario(db_session)
     llm = ScriptedLLM([analyst("geo")])  # second role finds no reply
     with pytest.raises(RuntimeError, match="no replies left"):
@@ -547,7 +549,7 @@ def test_macro_event_without_linked_entities_gets_proxy_scope_and_vocabulary(db_
     always be in scope, triage symbols honoured, unknown ones noted, vocabulary rendered."""
     from sova.intelligence.swarm import _build_context
 
-    run_seed(db_session)
+    seed_pack(db_session)
     event = Event(
         title="Fed approves interest rate hike, signals one more to come this year",
         summary="FOMC raised the target range by 25bp.",

@@ -12,7 +12,7 @@ from sova.ingestion.news.service import ingest_source
 from sova.knowledge.seed_loader import run_seed
 from sova.models import Claim, Document, Event, Instrument, Portfolio, Position, Strategy, User
 from sova.providers.base import NewsItem, NewsSource, SourceCheck
-from tests.conftest import requires_db
+from tests.conftest import requires_db, seed_pack
 
 pytestmark = requires_db
 
@@ -52,7 +52,7 @@ def test_seed_pack_loads_idempotently(db_session):
 
 
 def test_entity_linker_finds_tickers_countries_commodities(db_session):
-    run_seed(db_session)
+    seed_pack(db_session)
     res = link(
         db_session,
         "Iran seizes tanker near Hormuz; Brent crude jumps, $XOM and NVDA rally",
@@ -70,7 +70,7 @@ def test_news_ingest_dedups_and_canonicalizes(db_session):
     from sova.ingestion.events.canonicalizer import dedup_key
     from sova.models import Source
 
-    run_seed(db_session)
+    seed_pack(db_session)
     nonce = uuid.uuid4().hex[:8]  # keep titles unique vs. whatever the live DB holds
     opec_a = f"OPEC+ agrees output cut of 1 million barrels per day sources say {nonce}"
     opec_b = f"OPEC+ agrees to output cut of 1 million barrels per day sources say {nonce}"
@@ -162,7 +162,7 @@ def test_positions_are_attributed_per_strategy(db_session):
 def test_linker_word_boundaries_and_aliases(db_session):
     from sova.models import Entity
 
-    run_seed(db_session)
+    seed_pack(db_session)
     res = link(
         db_session,
         "Goldman Sachs upgrades Apple's outlook; tell us more about Indiana and Silver Lake",
@@ -188,7 +188,7 @@ def test_event_type_hint_beats_keyword_taxonomy(db_session):
 
     from sova.ingestion.events.canonicalizer import dedup_key
 
-    run_seed(db_session)
+    seed_pack(db_session)
     nonce = uuid.uuid4().hex[:8]
     title = f"Europe fought Russian forces near border town {nonce}"
     item = NewsItem(
