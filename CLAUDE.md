@@ -7,12 +7,15 @@ partner and lead engineer. This file is the entry point; everything else is in `
 ## Read in this order before a new task
 1. `docs/project-plan.md` — mission, hard constraints, phases, what is done, what is next
    (P5 plan at the end of the P5 section). Phases decide *when*, never *whether*.
-2. `docs/blockers-and-open-items.md` — the ledger. Open `B..` rows are real; `R..` are resolved.
-3. `docs/operations.md` — how it runs (two ways to run, schedule table, doctor/setup,
+2. `docs/next-steps.md` — hand-off note: decisions waiting on the owner, what to monitor and
+   when to judge it, the engineering backlog in order.
+3. `docs/blockers-and-open-items.md` — the ledger. Open `B..` rows are real; `R..` are resolved.
+4. `docs/operations.md` — how it runs (two ways to run, schedule table, doctor/setup,
    credentials, dependency hygiene). `README.md` — quick start and the command table.
-4. `lessons/` — numbered lessons; read 0002 (untrusted content), 0007 (parallel-agent file
-   discipline), 0008 (verifier), 0013–0016 before touching the worker, scheduler or Bedrock.
-5. `docs/architecture.md`, `docs/decisions/` (ADRs), `docs/design/*`, `docs/data-model.md` for the why; `docs/strategies/*.md`
+5. `lessons/` — numbered lessons; read 0002 (untrusted content), 0007 (parallel-agent file
+   discipline), 0008 (verifier), 0013–0016 before touching the worker, scheduler or Bedrock,
+   0021–0022 before touching the intelligence pass or anything that writes predictions.
+6. `docs/architecture.md`, `docs/decisions/` (ADRs), `docs/design/*`, `docs/data-model.md` for the why; `docs/strategies/*.md`
    for each strategy's spec and implementation notes.
 Session memory (auto-loaded) summarises decisions; the docs above are the source of truth.
 
