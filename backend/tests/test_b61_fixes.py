@@ -431,3 +431,31 @@ def test_doctor_follower_row_when_nothing_is_overdue_or_not_set_up(tmp_path, mon
     (skip,) = doctor.check_follower(ctx)
     assert skip.status == doctor.SKIP and "RuntimeError" in skip.detail
     assert doctor.check_follower in doctor.PROBES
+
+
+def test_doctor_follower_is_quiet_while_an_exit_only_waits_for_the_market(tmp_path, monkeypatch):
+    """A horizon that ends over a weekend is normal: an approved exit waits for a fill slot
+    and an unproposed one for the next paper run. Refused or long-waiting exits still warn."""
+    waiting = [
+        {
+            "symbol": "AAA",
+            "hours_past": 40.0,
+            "exit": "approved 2026-11-21, waiting for a fill slot",
+        },
+        {"symbol": "BBB", "hours_past": 6.0, "exit": "no exit decision yet"},
+    ]
+    (ok,) = doctor.check_follower(_doctor_ctx(tmp_path, monkeypatch, waiting))
+    assert ok.status == doctor.OK and ok.detail.startswith("2 position(s)")
+    late = [
+        *waiting,
+        {"symbol": "CCC", "hours_past": 30.0, "exit": "no exit decision yet"},
+        {"symbol": "DDD", "hours_past": 2.0, "exit": "refused 2026-11-21 by stale_data"},
+        {
+            "symbol": "EEE",
+            "hours_past": 120.0,
+            "exit": "approved 2026-11-18, waiting for a fill slot",
+        },
+    ]
+    (warn,) = doctor.check_follower(_doctor_ctx(tmp_path, monkeypatch, late))
+    assert warn.status == doctor.WARN and warn.detail.startswith("3 position(s)")
+    assert "AAA" not in warn.detail and all(s in warn.detail for s in ("CCC", "DDD", "EEE"))

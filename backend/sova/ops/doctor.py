@@ -777,6 +777,25 @@ def check_follower(ctx: DoctorContext) -> list[Check]:
         return [Check("follower", SKIP, "call_follower not set up (no strategy row / portfolio)")]
     if not rows:
         return [Check("follower", OK, "no call_follower position past its call's horizon")]
+    # A horizon that ends while the market is closed is normal, not a warning: an approved
+    # exit waits for the next fill slot (a weekend plus a holiday is under 96 h) and an
+    # exit not yet proposed waits for the next paper run (under 24 h).
+    waiting = [
+        r
+        for r in rows
+        if ("waiting for a fill" in str(r["exit"]) and float(r["hours_past"]) < 96)
+        or ("no exit decision" in str(r["exit"]) and float(r["hours_past"]) < 24)
+    ]
+    rows = [r for r in rows if r not in waiting]
+    if not rows:
+        return [
+            Check(
+                "follower",
+                OK,
+                f"{len(waiting)} position(s) past their horizon, exit waiting for the next "
+                "market slot",
+            )
+        ]
     rows = sorted(rows, key=lambda r: -float(r["hours_past"]))
     parts = [
         f"{r['symbol']} {_age(float(r['hours_past']) * 3600)} overdue ({r['exit']})"
