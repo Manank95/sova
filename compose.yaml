@@ -1,7 +1,7 @@
 services:
   db:
     restart: unless-stopped  # survive host reboots; `docker compose stop` still sticks
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg17  # moved from pg16 on 2026-11-23 by dump + restore (ledger R64)
     environment:
       POSTGRES_USER: sova
       POSTGRES_PASSWORD: sova
@@ -9,7 +9,7 @@ services:
     ports:
       - "127.0.0.1:5433:5432"  # localhost only (loopback-only exposure rule)
     volumes:
-      - dbdata:/var/lib/postgresql/data
+      - dbdata17:/var/lib/postgresql/data  # the pg16 volume `dbdata` is kept as a rollback
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U sova"]
       interval: 5s
@@ -131,6 +131,6 @@ services:
         max-file: "3"
 
 volumes:
-  dbdata:
+  dbdata17:
   ollamadata:
   timesfm_weights:
