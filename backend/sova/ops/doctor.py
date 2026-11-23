@@ -760,6 +760,41 @@ def check_decisions(ctx: DoctorContext) -> list[Check]:
     ]
 
 
+FOLLOWER_LISTED = 8  # symbols named on the row; the rest are counted
+
+
+def check_follower(ctx: DoctorContext) -> list[Check]:
+    """call_follower positions still open after their call's horizon ended (ledger B61):
+    the exit was refused by risk, is waiting for a fill slot, or was never proposed."""
+    from sova.strategies import call_follower
+
+    try:
+        with ctx.sessions() as session:
+            rows = call_follower.overdue_readonly(session, now=ctx.now)
+    except Exception as exc:
+        return [Check("follower", SKIP, f"database unavailable ({type(exc).__name__})")]
+    if rows is None:
+        return [Check("follower", SKIP, "call_follower not set up (no strategy row / portfolio)")]
+    if not rows:
+        return [Check("follower", OK, "no call_follower position past its call's horizon")]
+    rows = sorted(rows, key=lambda r: -float(r["hours_past"]))
+    parts = [
+        f"{r['symbol']} {_age(float(r['hours_past']) * 3600)} overdue ({r['exit']})"
+        for r in rows[:FOLLOWER_LISTED]
+    ]
+    more = f"; +{len(rows) - FOLLOWER_LISTED} more" if len(rows) > FOLLOWER_LISTED else ""
+    return [
+        Check(
+            "follower",
+            WARN,
+            f"{len(rows)} position(s) past their call's horizon: " + "; ".join(parts) + more,
+            "`sova worker status` lists each with its exit decision; a refused exit names "
+            "the risk check (stale_data = no bar since the entry), a waiting one fills at "
+            "the next market slot",
+        )
+    ]
+
+
 PROBES: list[Callable[[DoctorContext], list[Check]]] = [
     check_python,
     check_docker,
@@ -775,6 +810,7 @@ PROBES: list[Callable[[DoctorContext], list[Check]]] = [
     check_budget,
     check_strategies,
     check_decisions,
+    check_follower,
     check_dashboard,
     check_cli,
 ]

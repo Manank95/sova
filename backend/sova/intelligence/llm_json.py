@@ -57,7 +57,24 @@ class StructuredResult:
 
 
 class StructuredOutputError(RuntimeError):
-    pass
+    """No valid object after every attempt. The attempts were still answered and billed:
+    `usage_by_model` carries what the provider reported for each of them (same shape as
+    `StructuredResult.usage_by_model`), `model` the last model that answered and
+    `backup_used` whether the backup provider took part. Record it with
+    `failed_call_output(exc)` so a failed run is priced like a successful one (B61)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage_by_model: dict[str, dict[str, int]] | None = None,
+        model: str | None = None,
+        backup_used: bool = False,
+    ):
+        super().__init__(message)
+        self.usage_by_model: dict[str, dict[str, int]] = usage_by_model or {}
+        self.model = model
+        self.backup_used = backup_used
 
 
 USAGE_BY_MODEL_SUM_KEYS = ("input", "output", "cache_read", "cache_write", "calls")
@@ -75,6 +92,38 @@ def merge_usage_by_model(
             row[key] = row.get(key, 0) + int(usage.get(key) or 0)
         row["max_prompt"] = max(row.get("max_prompt", 0), int(usage.get("max_prompt") or 0))
     return into
+
+
+USAGE_KEYS = ("input", "output", "cache_read", "cache_write")
+
+
+def usage_totals(by_model: dict[str, dict[str, int]] | None) -> dict[str, int]:
+    """{input, output, cache_read, cache_write} summed over a `usage_by_model` dict."""
+    return {
+        k: sum(int((u or {}).get(k) or 0) for u in (by_model or {}).values()) for k in USAGE_KEYS
+    }
+
+
+def failed_call_usage(exc: BaseException) -> dict[str, dict[str, int]]:
+    """Per-model tokens the provider reported for a `call_structured` that raised: every
+    answered attempt of a `StructuredOutputError` (bad JSON twice, a truncated reply and
+    its retry), a refusal plus the attempts before it, or the attempts answered before a
+    provider error ended the call. {} when the exception carries nothing (the request
+    never got an answer, so nothing was reported)."""
+    by_model = getattr(exc, "usage_by_model", None)
+    return by_model if isinstance(by_model, dict) else {}
+
+
+def failed_call_output(exc: BaseException) -> dict[str, Any]:
+    """`agent_runs.output` keys for a run whose model call failed: `_usage`,
+    `_usage_by_model` and `_model`, the keys `intelligence/cost.py` prices. {} when the
+    provider reported no tokens, so a call that never reached a model stays unpriced."""
+    by_model = failed_call_usage(exc)
+    totals = usage_totals(by_model)
+    if not any(totals.values()):
+        return {}
+    model = getattr(exc, "model", None) or next(iter(by_model))
+    return {"_usage": totals, "_usage_by_model": by_model, "_model": model}
 
 
 def _call_usage(resp: LLMResponse) -> dict[str, dict[str, int]]:
@@ -168,6 +217,16 @@ def call_structured[T: BaseModel](
             }
             refusal.usage_by_model = merge_usage_by_model(by_model, {refusal.model: refused})
             raise
+        except Exception as exc:
+            # An outage on a later attempt: the earlier attempts were answered and billed.
+            # Best effort - an exception type that refuses attributes just leaves as it is.
+            if by_model:
+                try:
+                    exc.usage_by_model = by_model  # type: ignore[attr-defined]
+                    exc.backup_used = backup_used  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         merge_usage_by_model(by_model, _call_usage(resp))
         backup_used = backup_used or bool(resp.raw.get("backup_for"))
         tokens_in += resp.tokens_in or 0
@@ -218,7 +277,12 @@ def call_structured[T: BaseModel](
         if truncated_last
         else ""
     )
-    raise StructuredOutputError(f"failed after {max_attempts} attempts: {why}{last_err}")
+    raise StructuredOutputError(
+        f"failed after {max_attempts} attempts: {why}{last_err}",
+        usage_by_model=by_model,
+        model=resp.model if resp is not None else None,
+        backup_used=backup_used,
+    )
 
 
 class ScriptedLLM(LLMProvider):

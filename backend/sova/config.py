@@ -126,8 +126,10 @@ class Settings(BaseSettings):
     # non-reliance on financials, change in control. Add 1.01,2.02,5.02,7.01,8.01 to also
     # keep routine 8-Ks of untracked companies (86 % of all 8-Ks; never triaged above 0.45).
     edgar_any_company_8k_items: str = "1.03,1.05,2.04,2.05,2.06,3.01,4.01,4.02,5.01"
-    # One feed (and one `sources` row, `edgar.<form>`) per form type.
-    edgar_forms: str = "8-K,4,13F-HR,10-K,10-Q,SCHEDULE 13D,S-1"
+    # One feed (and one `sources` row, `edgar.<form>`) per form type. 13F-HR and S-1 were
+    # dropped from the default on 2026-11-23 (B63: 4,076 rows stored, none triaged above
+    # 0.30); add them here to read those feeds again.
+    edgar_forms: str = "8-K,4,10-K,10-Q,SCHEDULE 13D"
     # Seed universes whose symbols count as tracked, comma-separated; blank = all of them.
     edgar_universes: str = ""
     # At most this many pages of 100 feed entries are read per form and pass. The walk ends
@@ -136,6 +138,18 @@ class Settings(BaseSettings):
     # hours, up to all four for 8-K and Form 4 around the US close. 4 stays inside the
     # per-form budget of 5 requests a minute.
     edgar_max_pages: int = 4
+    # Per-company path (B63, 2026-11-23; source `edgar.companies`): each pass reads
+    # data.sec.gov/submissions/CIK##########.json for at most this many tracked companies,
+    # the ones read longest ago first, one request each, about 3 a second. 148 companies
+    # are tracked today, so every company is read every second pass (4 hours); 0 = off.
+    edgar_company_max_per_poll: int = 80
+    # Forms taken from a tracked company's record (amendments included). Schedule 13D/13G
+    # only where the company is the subject; Form 4 only where it is the issuer.
+    edgar_company_forms: str = "4,8-K,10-K,10-Q,SCHEDULE 13D,SCHEDULE 13G"
+    # Feed forms kept for ANY company with a ticker under `tracked_plus_critical`, exact
+    # form names (an amendment only if listed). Blank = none. `SCHEDULE 13D` here keeps
+    # every new 5 %+ activist stake in a listed company: about 7 filings a business day.
+    edgar_any_company_forms: str = ""
     # GDELT: CAMEO root classes kept (13 threaten, 15 force posture, 16 reduce relations,
     # 17 coerce, 19 fight, 20 mass violence), which actors a coded row needs ("international"
     # = two different countries | "country" = at least one | "any"), the minimum mentions in
@@ -200,6 +214,14 @@ class Settings(BaseSettings):
     # the order is newest-first, as before.
     triage_window_h: float = 48.0
     triage_min_prescore: float = 0.1
+    # Source count in the triage rank (ledger B61): scored candidates are ordered by
+    # pre-score x (1 + `triage_source_boost` x extra outlets), extra outlets counted up to
+    # `triage_source_boost_cap` - x1.1 for two outlets, at most x1.4. Outlets are the
+    # distinct URL hosts of the documents behind the event, its collapsed duplicates'
+    # included (not attrs.source_count, which one feed repeating a title inflates). The
+    # floor above is tested on the raw pre-score. 0 turns the boost off.
+    triage_source_boost: float = 0.10
+    triage_source_boost_cap: int = 4
     # A swarm opens on importance >= 0.6 AND market_relevance >= this (triage skill rule 1).
     swarm_min_relevance: float = 0.5
     # Storyline guard: a queued event within this cosine distance of an event researched
@@ -214,6 +236,21 @@ class Settings(BaseSettings):
     themes_max_analyses: int = 3
     themes_max_calls: int = 2  # scoreable predictions per analysed theme
     themes_dormant_days: float = 7.0
+    # Watch-list matching (themes.match_watch_items): each analysis' "watch next" items are
+    # matched against events that arrive later; hit rate = items hit within
+    # `themes_watch_days` / items issued. 0 days switches the step off. Similarity is
+    # 1 - cosine distance between the item text and the event (measured 2026-11-23: the
+    # 99.9th percentile of all item-event pairs is 0.37; real matches sit at 0.43-0.56).
+    themes_watch_days: float = 14.0
+    themes_watch_min_similarity: float = 0.50  # a hit on similarity alone
+    themes_watch_min_similarity_overlap: float = 0.42  # with a shared entity or symbol
+    themes_watch_boost: float = 0.15  # swarm-queue priority x (1 + this) for a hit; 0 = off
+    # GDELT DOC 2.0 attention per theme (intelligence/theme_attention.py): coverage volume
+    # and tone against their trailing average. Two requests per theme, >= 6 s apart
+    # (GDELT's limit is one every 5 s), so ten themes add about two minutes to a pass.
+    themes_attention_enabled: bool = True
+    themes_attention_max_themes: int = 10
+    themes_attention_timespan: str = "7d"  # GDELT `timespan`: 72h, 7d, 4w, 3m
 
     # --- LLM cost (intelligence/cost.py; `sova cost`, GET /api/v0/cost) ---
     # Today's spend (UTC) is summed from agent_runs at LIST prices; every LLM-calling job

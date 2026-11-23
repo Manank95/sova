@@ -306,7 +306,7 @@ def test_all_checks_pass_happy_path(db_session):
     assert [r.check for r in results] == list(CHECKS)
     assert ok, RiskEngine.explain(results)
     text = RiskEngine.explain(results)
-    assert text.startswith("verdict: APPROVED (13/13")
+    assert text.startswith("verdict: APPROVED (14/14")
     assert all(r.as_json()["passed"] for r in results)
 
 
@@ -392,6 +392,36 @@ def test_instrument_exposure_aggregates_across_strategies(db_session):
     r = _result(engine.evaluate(_proposal(w, "10000"), now=NOW), "instrument_exposure")
     assert not r.passed and "25.00% of capital" in r.detail
     r = _result(engine.evaluate(_proposal(w, "4000"), now=NOW), "instrument_exposure")
+    assert r.passed
+
+
+def test_theme_exposure_crude_complex_and_entity_tags(db_session):
+    w = _world(db_session)
+    engine = RiskEngine(db_session)
+    xle = _instrument(db_session, w.nonce + "X", symbol="XLE")
+    uso = _instrument(db_session, w.nonce + "U", symbol="USO")
+    _bars(db_session, xle)
+    _bars(db_session, uso)
+    _hold(db_session, w, xle, "250", "100")  # 25% in the crude complex
+    r = _result(engine.evaluate(_proposal(w, "10000", inst=uso), now=NOW), "theme_exposure")
+    assert not r.passed and "35.00% of capital" in r.detail and "theme:crude" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "4000", inst=uso), now=NOW), "theme_exposure")
+    assert r.passed
+
+    # sector/theme via instruments.entity_id -> entities.tags
+    tag = f"sector_{w.nonce}"
+    e1 = Entity(kind="company", name=f"Alpha {w.nonce}", tags=[tag])
+    e2 = Entity(kind="company", name=f"Beta {w.nonce}", tags=[tag])
+    e3 = Entity(kind="company", name=f"Gamma {w.nonce}", tags=[f"other_{w.nonce}"])
+    db_session.add_all([e1, e2, e3])
+    db_session.flush()
+    a = _instrument(db_session, w.nonce + "A", asset_class="equity", entity_id=e1.id)
+    b = _instrument(db_session, w.nonce + "B", asset_class="equity", entity_id=e2.id)
+    c = _instrument(db_session, w.nonce + "C", asset_class="equity", entity_id=e3.id)
+    _hold(db_session, w, a, "250", "100")  # 25% in the shared sector tag (marked at cost)
+    r = _result(engine.evaluate(_proposal(w, "10000", inst=b), now=NOW), "theme_exposure")
+    assert not r.passed and f"tag:{tag}" in r.detail
+    r = _result(engine.evaluate(_proposal(w, "10000", inst=c), now=NOW), "theme_exposure")
     assert r.passed
 
 

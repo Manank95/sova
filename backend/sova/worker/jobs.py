@@ -317,28 +317,58 @@ def storyline_twin(session, event, window_h: float, max_distance: float):
     return str(row.id), round(float(row.dist), 3)
 
 
+def theme_kwargs(s: Settings) -> dict:
+    """`update_themes` arguments from Settings (shared with `sova themes update`)."""
+    return {
+        "window_h": s.themes_window_h,
+        "min_importance": s.themes_min_importance,
+        "storyline_distance": s.themes_storyline_distance,
+        "max_analyses": s.themes_max_analyses,
+        "max_calls": s.themes_max_calls,
+        "dormant_days": s.themes_dormant_days,
+        "watch_days": s.themes_watch_days,
+        "watch_min_similarity": s.themes_watch_min_similarity,
+        "watch_min_similarity_overlap": s.themes_watch_min_similarity_overlap,
+        "watch_boost": s.themes_watch_boost,
+    }
+
+
+def theme_attention_step(s: Settings) -> dict:
+    """GDELT DOC 2.0 attention for the active themes (intelligence/theme_attention.py).
+    Runs BEFORE the theme transaction opens and manages its own short sessions: the HTTP
+    calls (>= 6 s apart) happen with no transaction open (lessons/0013). Never raises -
+    GDELT being throttled or down must not cost the pass its theme update."""
+    if not s.themes_attention_enabled:
+        return {"skipped": "disabled (SOVA_THEMES_ATTENTION_ENABLED=0)"}
+    try:
+        from sova.intelligence.theme_attention import run_attention_pass
+
+        return run_attention_pass(
+            max_themes=s.themes_attention_max_themes, timespan=s.themes_attention_timespan
+        ).as_dict()
+    except Exception as exc:  # noqa: BLE001 - belt and braces around a context-only step
+        log.exception("theme attention step failed")
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
+
 def job_themes() -> None:
-    """Theme layer (intelligence/themes.py): storylines -> theme map -> theme analyses with
-    history. At most 1 + `themes_max_analyses` model calls per pass; budget-guarded."""
+    """Theme layer (intelligence/themes.py): GDELT attention readings -> watch-list
+    matching (code only) -> storylines -> theme map -> theme analyses with history. At most
+    1 + `themes_max_analyses` model calls per pass; budget-guarded. The attention step and
+    the watch-list matching make no model call; attention is skipped with the layer."""
     from sova.intelligence.cost import budget_guard
     from sova.intelligence.themes import update_themes
 
+    s = get_settings()
+    attention = theme_attention_step(s) if s.themes_enabled else None
+
     def run(session):
-        s = get_settings()
         if not s.themes_enabled:
             return {"skipped": "theme layer disabled (SOVA_THEMES_ENABLED=0)"}
         if not budget_guard(session, "themes"):
-            return {"skipped": BUDGET_SKIP}
-        rep = update_themes(
-            session,
-            _llm(),
-            window_h=s.themes_window_h,
-            min_importance=s.themes_min_importance,
-            storyline_distance=s.themes_storyline_distance,
-            max_analyses=s.themes_max_analyses,
-            max_calls=s.themes_max_calls,
-            dormant_days=s.themes_dormant_days,
-        )
+            return {"skipped": BUDGET_SKIP, "attention": attention}
+        rep = update_themes(session, _llm(), **theme_kwargs(s))
+        rep.attention = attention or {}
         if rep.failed:  # the map call failed: a green run would hide a dead theme layer
             raise JobFailed("theme map call failed: " + "; ".join(rep.errors)[:300], rep.as_dict())
         return rep.as_dict()

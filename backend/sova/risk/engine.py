@@ -44,7 +44,22 @@ from sqlalchemy.orm import Session
 from sova.execution import portfolio as pf
 from sova.execution.fx import FxCache, FxRateMissing
 from sova.knowledge import calendar as mcal
-from sova.models import AuditLog, Bar, Entity, Instrument, Lot, Portfolio, RiskLimit, Strategy
+from sova.models import (
+    AuditLog,
+    Bar,
+    Decision,
+    Entity,
+    Fill,
+    Instrument,
+    Lot,
+    Order,
+    Portfolio,
+    Prediction,
+    RiskLimit,
+    Signal,
+    Strategy,
+    Theme,
+)
 from sova.providers.base import LiveTradingLockedError
 from sova.risk.allocation import (
     DEPLOYABLE_STATUSES,
@@ -64,6 +79,17 @@ DEFAULTS: dict[str, Decimal] = {
     "max_position_pct": DEFAULT_MAX_POSITION_PCT,
     "instrument_exposure_pct": Decimal("20"),
     "theme_exposure_pct": Decimal("30"),
+    # One active intelligence theme (sova/intelligence/themes.py) across ALL strategies.
+    # If everything tied to one theme moves 10 % against the book together, a 15 % cap
+    # bounds the loss at 1.5 % of capital: half the 3 % daily-loss breaker, so one theme
+    # being wrong cannot trip the breaker on its own.
+    "news_theme_exposure_pct": Decimal("15"),
+    # 0 = only money put on a theme's own calls (and their proxies) counts toward the cap.
+    # 1 = every position in an instrument the theme's analysis lists as affected counts too.
+    # Off by default: the list is model-written and names broad ETFs (SOXX, QQQ, TLT ...),
+    # so counting it would cap unrelated strategies' buys (verifier, 2026-11-23). The
+    # affected-list exposure is still reported by `news_theme_exposures`.
+    "news_theme_count_affected": Decimal("0"),
     "currency_exposure_pct": Decimal("40"),
     "liquidity_pct_adv": Decimal("5"),
     "liquidity_crypto_notional_usd": Decimal("5000"),  # per entry; venue ADV is meaningless
@@ -82,6 +108,7 @@ CHECKS = (
     "strategy_bucket",
     "instrument_exposure",
     "theme_exposure",
+    "news_theme_exposure",
     "currency_exposure",
     "instrument_constraints",
     "liquidity",
@@ -91,6 +118,10 @@ CHECKS = (
     "stale_data",
 )
 ACTOR_ID = "risk.engine"
+# Buy orders that are committed but not in the ledger yet: deferred to the next open
+# ('new') or with the broker ('submitted', 'partially_filled').
+PENDING_ORDER_STATUSES = ("new", "submitted", "partially_filled")
+UNDECIDED_SIGNAL_MAX_AGE = timedelta(hours=24)
 BREAKER_ACTION = "risk.daily_loss_breaker.tripped"  # audit row = per-portfolio latch
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
@@ -133,6 +164,42 @@ class ProposedTrade:
     quantity: Decimal | None = None
     price: Decimal | None = None
     notional_currency: str | None = None
+    # The prediction (call) this trade expresses, when the caller knows it. Without it the
+    # news-theme check looks for the strategy's newest undecided buy signal on the
+    # instrument (the execution engine flushes the Signal row before it asks for approval).
+    prediction_id: Any | None = None
+
+
+@dataclass
+class NewsThemeExposure:
+    """Gross exposure of one portfolio to one active intelligence theme (base currency)."""
+
+    theme: Theme
+    held: Decimal = ZERO
+    pending: Decimal = ZERO
+    # (symbol, strategy key or None, exposure, "affected" | "call" | "affected+call", pending?)
+    legs: list[tuple[str, str | None, Decimal, str, bool]] = field(default_factory=list)
+    unvalued: list[str] = field(default_factory=list)  # legs that could not be valued
+
+    @property
+    def total(self) -> Decimal:
+        return self.held + self.pending
+
+    @property
+    def ref(self) -> str:
+        return f"T-{str(self.theme.id)[:8]}"
+
+    def calls_only(self) -> NewsThemeExposure:
+        """The same row counting only legs tied to the theme by one of its calls."""
+        legs = [leg for leg in self.legs if "call" in leg[3]]
+        return NewsThemeExposure(
+            self.theme,
+            held=sum((leg[2] for leg in legs if not leg[4]), ZERO),
+            pending=sum((leg[2] for leg in legs if leg[4]), ZERO),
+            legs=legs,
+            # an unvalued leg is not attributed to a link, so it keeps failing closed
+            unvalued=list(self.unvalued),
+        )
 
 
 @dataclass
@@ -199,6 +266,17 @@ def _sessions_held(market: str, opened_at: datetime, now: datetime) -> int:
 def _parse_hhmm(value: str) -> time:
     hh, mm = value.split(":")
     return time(int(hh), int(mm))
+
+
+def affected_symbols(theme: Theme) -> set[str]:
+    """Upper-cased symbols a theme's latest analysis lists as affected (`attrs.affected`)."""
+    affected = (theme.attrs or {}).get("affected")
+    symbols = {
+        str(a.get("symbol") or "").strip().upper()
+        for a in (affected if isinstance(affected, list) else [])
+        if isinstance(a, dict)
+    }
+    return symbols - {""}
 
 
 def themes_for(instrument: Instrument, entity: Entity | None) -> set[str]:
@@ -615,6 +693,215 @@ class RiskEngine:
             f"theme {worst_theme!r} exposure {worst:.2f} -> {after:.2f} "
             f"({after / ctx.capital * HUNDRED:.2f}% of capital; cap {cap_pct}%; "
             f"themes {sorted(themes)})",
+        )
+
+    # ----------------------------------------------------------- news themes
+    def _active_news_themes(self, now: datetime) -> list[tuple[Theme, set[str]]]:
+        """Active intelligence themes with the symbols their latest analysis lists as
+        affected. Dormant themes do not count. A theme first seen after `now` does not
+        exist yet for a backtest or a what-if evaluated in the past."""
+        themes = self._session.execute(
+            select(Theme)
+            .where(Theme.status == "active", Theme.first_seen_at <= now)
+            .order_by(Theme.first_seen_at, Theme.id)
+        ).scalars()
+        return [(t, affected_symbols(t)) for t in themes]
+
+    def _call_theme_links(self, portfolio_id: Any) -> tuple[set[tuple], set[tuple]]:
+        """Where a call carrying a theme id (`predictions.attrs.theme_id`) put money, read
+        off the audit chain prediction -> signal -> decision -> order (-> fill -> lot). The
+        order is on the instrument actually bought, so a proxy or an inverse ETF bought by
+        `call_follower` for a theme call is linked to the theme even though the theme's
+        analysis never lists it. Returns (open-lot links, pending-buy links) as
+        (strategy_id, instrument_id, theme_id) and (order_id, theme_id)."""
+        theme_id = Prediction.attrs["theme_id"].astext
+        lots = {
+            (sid, iid, tid)
+            for sid, iid, tid in self._session.execute(
+                select(Lot.strategy_id, Lot.instrument_id, theme_id)
+                .join(Fill, Fill.id == Lot.open_fill_id)
+                .join(Order, Order.id == Fill.order_id)
+                .join(Decision, Decision.id == Order.decision_id)
+                .join(Signal, Signal.id == Decision.signal_id)
+                .join(Prediction, Prediction.id == Signal.prediction_id)
+                .where(
+                    Lot.portfolio_id == portfolio_id,
+                    Lot.quantity_remaining > 0,
+                    theme_id.is_not(None),
+                )
+            )
+        }
+        orders = {
+            (oid, tid)
+            for oid, tid in self._session.execute(
+                select(Order.id, theme_id)
+                .join(Decision, Decision.id == Order.decision_id)
+                .join(Signal, Signal.id == Decision.signal_id)
+                .join(Prediction, Prediction.id == Signal.prediction_id)
+                .where(
+                    Order.portfolio_id == portfolio_id,
+                    Order.side == "buy",
+                    Order.status.in_(PENDING_ORDER_STATUSES),
+                    theme_id.is_not(None),
+                )
+            )
+        }
+        return lots, orders
+
+    def news_theme_exposures(
+        self,
+        portfolio: Portfolio,
+        now: datetime,
+        valuations: list[Valuation] | None = None,
+        fx: FxCache | None = None,
+    ) -> list[NewsThemeExposure]:
+        """Gross exposure of `portfolio` to each active intelligence theme, across all
+        strategies and the owner's manual positions. A position counts toward a theme when
+        its instrument is in the theme's affected list (latest analysis) or it holds an
+        open lot bought for a call that carries the theme's id; the whole position counts
+        (lots are not split). Buy orders not yet filled count at quantity x limit price or
+        latest close. Read-only; also what `sova risk`-style reports can print."""
+        themes = self._active_news_themes(now)
+        if not themes:
+            return []
+        fx = fx or FxCache(self._session, portfolio.base_currency, now)
+        if valuations is None:
+            valuations = mark_positions(self._session, portfolio, fx, now)
+        lot_links, order_links = self._call_theme_links(portfolio.id)
+        pending = self._session.execute(
+            select(Order, Instrument)
+            .join(Instrument, Instrument.id == Order.instrument_id)
+            .where(
+                Order.portfolio_id == portfolio.id,
+                Order.side == "buy",
+                Order.status.in_(PENDING_ORDER_STATUSES),
+            )
+            .order_by(Order.placed_at)
+        ).all()
+        filled: dict[Any, Decimal] = {}
+        partial = [o.id for o, _ in pending if o.status == "partially_filled"]
+        if partial:
+            for oid, qty in self._session.execute(
+                select(Fill.order_id, Fill.quantity).where(Fill.order_id.in_(partial))
+            ):
+                filled[oid] = filled.get(oid, ZERO) + Decimal(qty)
+        out = []
+        for theme, symbols in themes:
+            row = NewsThemeExposure(theme)
+            tid = str(theme.id)
+            for v in valuations:
+                by_symbol = (v.instrument.symbol or "").upper() in symbols
+                by_call = (v.position.strategy_id, v.instrument.id, tid) in lot_links
+                if not (by_symbol or by_call):
+                    continue
+                if v.exposure_base is None:
+                    row.unvalued.append(f"{v.instrument.symbol}: {v.fx_note}")
+                    continue
+                row.held += v.exposure_base
+                how = "+".join(w for w, on in (("affected", by_symbol), ("call", by_call)) if on)
+                row.legs.append((v.instrument.symbol, v.strategy_key, v.exposure_base, how, False))
+            for order, inst in pending:
+                by_symbol = (inst.symbol or "").upper() in symbols
+                by_call = (order.id, tid) in order_links
+                if not (by_symbol or by_call):
+                    continue
+                qty = Decimal(order.quantity) - filled.get(order.id, ZERO)
+                if qty <= 0:
+                    continue
+                price = order.limit_price
+                if price is None:
+                    bar = latest_bar(self._session, inst.id, timeframe=None, now=now)
+                    price = bar.close if bar is not None else None
+                rate, note = fx.rate(inst.currency)
+                if price is None or rate is None:
+                    row.unvalued.append(
+                        f"pending buy {inst.symbol}: {'no price' if price is None else note}"
+                    )
+                    continue
+                value = qty * Decimal(price) * rate
+                row.pending += value
+                how = "+".join(w for w, on in (("affected", by_symbol), ("call", by_call)) if on)
+                row.legs.append((inst.symbol, None, value, how, True))
+            out.append(row)
+        return out
+
+    def _proposal_theme_id(self, ctx: _Context) -> str | None:
+        """The theme id of the call this proposal expresses, if any."""
+        pred = None
+        if ctx.proposal.prediction_id is not None:
+            pred = self._session.get(Prediction, ctx.proposal.prediction_id)
+        elif ctx.proposal.strategy_id is not None and ctx.instrument is not None:
+            pred = self._session.execute(
+                select(Prediction)
+                .join(Signal, Signal.prediction_id == Prediction.id)
+                .outerjoin(Decision, Decision.signal_id == Signal.id)
+                .where(
+                    Signal.strategy_id == ctx.proposal.strategy_id,
+                    Signal.instrument_id == ctx.instrument.id,
+                    Signal.action == "buy",
+                    Signal.created_at >= datetime.now(UTC) - UNDECIDED_SIGNAL_MAX_AGE,
+                    Decision.id.is_(None),
+                )
+                .order_by(Signal.created_at.desc(), Signal.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        theme_id = (pred.attrs or {}).get("theme_id") if pred is not None else None
+        return str(theme_id) if theme_id else None
+
+    def _check_news_theme_exposure(self, ctx: _Context) -> RiskCheckResult:
+        """Exposure to ONE active intelligence theme across all strategies (the static
+        sector-style tags are `theme_exposure`). Gross: a long, a proxy and an inverse ETF
+        tied to the same theme add up - they all lose together when the theme's reading is
+        wrong in the way that hurts. Sells and closes always pass; pending buys count;
+        dormant themes do not; an instrument in several themes is checked against each."""
+        check = "news_theme_exposure"
+        if (missing := self._missing(ctx, check)) is not None:
+            return missing
+        if ctx.proposal.side == "sell" or ctx.closing:
+            return RiskCheckResult(check, True, "sell or closing trade; the cap applies to buys")
+        symbol = (ctx.instrument.symbol or "").upper()
+        call_theme = self._proposal_theme_id(ctx)
+        rows = self.news_theme_exposures(ctx.portfolio, ctx.now, ctx.valuations, ctx.fx)
+        mine: list[tuple[NewsThemeExposure, str]] = []
+        count_affected = self._limit(ctx.portfolio.id, "news_theme_count_affected") > 0
+        if not count_affected:
+            rows = [r.calls_only() for r in rows]
+        for r in rows:
+            links = [
+                word
+                for word, on in (
+                    ("affected", count_affected and symbol in affected_symbols(r.theme)),
+                    ("call", str(r.theme.id) == call_theme),
+                )
+                if on
+            ]
+            if links:
+                mine.append((r, "+".join(links)))
+        if not mine:
+            return RiskCheckResult(
+                check,
+                True,
+                f"{ctx.instrument.symbol} is tied to none of the {len(rows)} active theme(s)",
+            )
+        cap_pct = self._limit(ctx.portfolio.id, "news_theme_exposure_pct")
+        cap = cap_pct / HUNDRED * ctx.capital
+        for r, _how in mine:
+            if r.unvalued:
+                return RiskCheckResult(
+                    check, False, f"theme {r.ref}: cannot value {'; '.join(r.unvalued[:3])}"
+                )
+        worst, how = max(mine, key=lambda m: m[0].total)
+        after = worst.total + ctx.notional_base
+        over = [r.ref for r, _ in mine if r.total + ctx.notional_base > cap]
+        return RiskCheckResult(
+            check,
+            not over,
+            f"theme {worst.ref} {worst.theme.title[:60]!r} ({how}) gross exposure "
+            f"{worst.total:.2f} -> {after:.2f} ({after / ctx.capital * HUNDRED:.2f}% of capital; "
+            f"cap {cap_pct}%; pending buys {worst.pending:.2f}; "
+            f"{len(mine)} theme(s) checked"
+            + (f"; over the cap: {', '.join(over)}" if over else "")
+            + ")",
         )
 
     def _check_currency_exposure(self, ctx: _Context) -> RiskCheckResult:

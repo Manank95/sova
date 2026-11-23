@@ -1087,6 +1087,27 @@ def overdue_positions(session, portfolio: Portfolio | None = None, now: datetime
     return follow_report(session, portfolio, now=now)["overdue"]
 
 
+def overdue_readonly(session, now: datetime | None = None) -> list[dict[str, Any]] | None:
+    """`overdue_positions` for `sova doctor`, which must not write: None when the
+    strategy row or the default paper portfolio does not exist yet (`follow_report`
+    would create the portfolio), else the overdue rows, most overdue first."""
+    if session.execute(select(Strategy.id).where(Strategy.key == KEY)).first() is None:
+        return None
+    portfolio = session.execute(
+        select(Portfolio)
+        .where(
+            Portfolio.name == pf.DEFAULT_PORTFOLIO_NAME,
+            Portfolio.is_active.is_(True),
+            Portfolio.mode == "paper",
+        )
+        .order_by(Portfolio.created_at)
+        .limit(1)
+    ).scalar_one_or_none()
+    if portfolio is None:
+        return None
+    return follow_report(session, portfolio, strategy_key=KEY, now=now)["overdue"]
+
+
 def render_overdue(rows: list[dict[str, Any]]) -> list[str]:
     if not rows:
         return []

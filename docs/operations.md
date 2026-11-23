@@ -639,6 +639,15 @@ Events nobody pre-scored (the key is missing, the step was skipped or capped, or
 down) get slots in proportion to their share of the pool, newest first — so a fully unscored pool
 is the old newest-first order and a partly scored one does not starve the fresh events. The step
 stops after five provider failures in a row or ten minutes, so an outage cannot hold up triage.
+Since 2026-11-23 (ledger B61) the rank is that product × an outlet boost: +`SOVA_TRIAGE_SOURCE_BOOST`
+(0.10) per extra outlet that reported the story, counted up to `SOVA_TRIAGE_SOURCE_BOOST_CAP` (4)
+extra outlets — ×1.1 for two outlets, ×1.4 at most; 0 turns it off. Outlets are the distinct URL
+hosts of the documents behind the event, a collapsed duplicate's included (not
+`attrs.source_count`, which one feed repeating a title inflates). The floor is tested on the raw
+pre-score. The same pass then links each event it scored ≥ 0.5 to similar events at least 30 days
+older (`links_to` edges; `historical_links` in the `triage` run output) — at embed time, one step
+earlier, importance does not exist yet. `sova doctor` has a `follower` row: WARN with the symbols
+and how overdue when a `call_follower` position is still open after its call's horizon.
 Knobs: raise `SOVA_TRIAGE_LIMIT` to read deeper into the ranking; lower it to save (the ranking
 makes a smaller pass much less lossy than it was). `sova triage --limit N`, `sova swarm` and
 `sova paper fill` use the same selection, guard and expiry settings as the worker.
@@ -726,4 +735,66 @@ Stored rows are never changed; these settings decide what is ingested from now o
 - The triage skill has anchors for filing types (a 4.02 or 1.03 at a tracked large cap scores
   0.7–0.85; routine Form 4 / 13F 0.05–0.25). Check after a day: a few dozen rows per EDGAR
   form at most and under about 150 for GDELT.
+- **EDGAR per-company path (ledger B63, 2026-11-23)**: source `edgar.companies` reads
+  `https://data.sec.gov/submissions/CIK##########.json` for the companies Sova tracks (148 of
+  the 744 tracked symbols have an SEC CIK) and stores the filings the feeds missed, under the
+  same accession identity, URL and title, so a filing is stored once whichever path sees it.
+  `SOVA_EDGAR_COMPANY_MAX_PER_POLL` (80; 0 = off) companies are read per pass, the ones read
+  longest ago first (state in `<data>/cache/sec_company_rotation.json`), one request each with
+  0.3 s between requests: about 80 requests and 30 s per pass, every company every second pass.
+  `SOVA_EDGAR_COMPANY_FORMS` (4, 8-K, 10-K, 10-Q, SCHEDULE 13D, SCHEDULE 13G): a Schedule
+  13D/13G is taken only where the company is the subject; a Form 4 only where it is the issuer
+  (for a company that also reports its own holdings the filing's ownership XML is read, at
+  most 25 a pass). Measured on 25 tracked companies over 2026-10-26..11-20: the feeds had
+  stored 58 of 123 Form 4s, 20 of 28 8-Ks and 7 of 13 10-Qs; the record lists all of them.
+  Only filings of the last three days are emitted, so nothing is back-filled.
+  `SOVA_EDGAR_FORMS` no longer lists 13F-HR and S-1 (4,076 rows stored, none triaged above
+  0.30); name them there to read those feeds again. `SOVA_EDGAR_ANY_COMPANY_FORMS` (blank)
+  can keep a feed form for every listed company: `SCHEDULE 13D` keeps each new 5 %+ activist
+  stake, about 7 filings a business day. A `.env` that sets `SOVA_EDGAR_FORMS` overrides the
+  new default. Check after a day: `sova check-sources` shows `edgar.companies`, and
+  `sources.config->'last_stats'` for it shows a handful of new documents per pass.
 
+## Postgres 17 (2026-11-23)
+
+The `db` service runs `pgvector/pgvector:pg17` on the volume `dbdata17` (ledger R64). It was moved
+from 16 by dump and restore with the worker stopped: `pg_dump -Fc` to
+`data/backups/sova-pg16-2026-11-23.dump`, new volume, `pg_restore --no-owner --exit-on-error`,
+then per-table row counts and sequence values compared (`data/backups/counts-pg1{6,7}.txt`,
+`seq-pg1{6,7}.txt`). Rollback: stop `db`, set the image back to `pg16` and the volume back to
+`dbdata` in compose.yaml, start it (data written after 2026-11-23 08:34 UTC would be lost). The
+old volume and the dump stay until the owner says to delete them. The same steps are the recipe
+for a future move to a managed Postgres.
+
+## Theme layer: watch-list scoring, news-theme risk cap, GDELT attention (2026-11-23)
+
+Design, measurements and limits: `docs/design/themes.md`. Migration `0008_theme_watch_attention`
+(three new tables, nothing altered) is applied to the dev database. The worker image carries
+the code only after its next rebuild (`make worker-up`); until then the tables stay empty.
+
+- **`themes.job` now does, in order:** GDELT attention readings (HTTP only, before the
+  transaction opens) → watch-list rows for analyses not yet stored (the first pass back-fills
+  the live themes: about 20 items, one embedding request per theme) → matching of the events
+  that arrived since against open watch items, and a bounded priority boost for matched events
+  already queued for a swarm → map and analyses as before. No extra model call. Run output
+  gains `watch_items_new`, `watch_hits`, `watch_boosted` and an `attention` block
+  (`themes`, `stored`, `failed`, `calls`, `stopped`, `errors`).
+- **Time.** Attention adds up to 2 requests per active theme, 6 s apart: about 2 minutes for
+  ten themes, about 20-30 s when GDELT throttles (two failures in a row end the step).
+- **Commands.** `sova themes` shows per theme the attention line, each watch item with
+  `[hit|open|miss]` and its matching headlines, and the hit rate. `sova themes attention` runs
+  only the GDELT step. `sova themes update` runs attention and then a full pass.
+- **Settings.** `SOVA_THEMES_WATCH_DAYS` (14; 0 = no matching), `SOVA_THEMES_WATCH_MIN_SIMILARITY`
+  (0.50), `SOVA_THEMES_WATCH_MIN_SIMILARITY_OVERLAP` (0.42), `SOVA_THEMES_WATCH_BOOST` (0.15; 0 =
+  off), `SOVA_THEMES_ATTENTION_ENABLED` (1), `SOVA_THEMES_ATTENTION_MAX_THEMES` (10),
+  `SOVA_THEMES_ATTENTION_TIMESPAN` (7d).
+- **Risk.** New check `news_theme_exposure` (14 checks now): gross exposure to one active theme
+  across all strategies, pending buys included, <= 15 % of capital. Override per portfolio or
+  globally with a `risk_limits` row, key `news_theme_exposure_pct`, value `{"pct": N}`. A
+  rejected decision shows `theme T-xxxxxxxx '<title>' (affected|call) gross exposure a -> b`.
+- **What to check.** After the first pass on the new image: `sova themes` lists watch items
+  for the four analysed themes; `select count(*) from theme_watch_items` is about 20 and does
+  not grow by 20 each pass. GDELT: on 2026-11-23 every probe returned HTTP 429 with the
+  plain-text rate-limit message, at any request spacing; if `attention.stored` stays 0 for a
+  week, set `SOVA_THEMES_ATTENTION_ENABLED=0`. Hit rates mean something from 2026-12-06, when
+  the first 14-day windows close.

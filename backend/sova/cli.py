@@ -2034,26 +2034,34 @@ def cmd_macro_event(args: argparse.Namespace) -> int:
 
 def cmd_themes(args: argparse.Namespace) -> int:
     """`sova themes [show|update]`: the cross-event theme layer (intelligence/themes.py).
-    `show` (default) prints the tracked themes with their causal chain, history links and
-    what to watch; `update` runs one pass now (1 + up to `themes_max_analyses` model calls)."""
+    `show` (default) prints the tracked themes with their causal chain, history links, the
+    watch list with what later events matched it (hit rate) and the GDELT attention reading;
+    `update` runs one pass now (1 + up to `themes_max_analyses` model calls, after the
+    attention step); `attention` runs only the GDELT attention step (no model call)."""
+    from datetime import UTC, datetime
+
     from sqlalchemy import select
 
-    from sova.intelligence.themes import update_themes
+    from sova.intelligence.theme_attention import format_attention, latest_attention
+    from sova.intelligence.themes import (
+        update_themes,
+        watch_hit_rates,
+        watch_item_status,
+        watch_items_with_hits,
+    )
     from sova.models import Event, Theme, ThemeEvent
+    from sova.worker.jobs import theme_attention_step, theme_kwargs
 
-    if args.action == "update":
+    if args.action in ("update", "attention"):
         s = get_settings()
+        att = theme_attention_step(s)
+        print(
+            "attention: "
+            + " ".join(f"{k}={v}" for k, v in att.items() if v not in (None, [], 0, ""))
+        )
+    if args.action == "update":
         with session_scope() as session:
-            rep = update_themes(
-                session,
-                _llm_for(args),
-                window_h=s.themes_window_h,
-                min_importance=s.themes_min_importance,
-                storyline_distance=s.themes_storyline_distance,
-                max_analyses=s.themes_max_analyses,
-                max_calls=s.themes_max_calls,
-                dormant_days=s.themes_dormant_days,
-            )
+            rep = update_themes(session, _llm_for(args), **theme_kwargs(s))
         print(
         )
         for e in rep.errors:
@@ -2065,6 +2073,8 @@ def cmd_themes(args: argparse.Namespace) -> int:
         themes = session.execute(stmt).scalars().all()
         if not themes:
             print("no themes yet (the layer runs in every intelligence pass; `sova themes update`)")
+        now = datetime.now(UTC)
+        rates = watch_hit_rates(session, now, [t.id for t in themes])
         for t in themes:
             a = t.attrs or {}
             print(
@@ -2081,9 +2091,36 @@ def cmd_themes(args: argparse.Namespace) -> int:
                 )
             for x in a.get("outliers", []):
                 print(f"  outlier: {x['symbol']} - {x['why']}")
-            for w in a.get("watch_next", []):
-                by = f" (by {w['by_when']})" if w.get("by_when") else ""
-                print(f"  watch: {w['what']}{by}")
+            att = latest_attention(session, t, max_age_h=None)
+            if att is not None:
+                print(
+                    f"  attention: {format_attention(att)}  "
+                    f"[GDELT {att.fetched_at:%Y-%m-%d %H:%M}Z, query {att.query}]"
+                )
+            watch = watch_items_with_hits(session, t, limit=args.events)
+            if not watch:  # an analysis from before watch items were stored as rows
+                for w in a.get("watch_next", []):
+                    by = f" (by {w['by_when']})" if w.get("by_when") else ""
+                    print(f"  watch: {w['what']}{by}")
+            for item, hits in watch:
+                status = watch_item_status(item, len(hits), now)
+                by = f" (by {item.by_when})" if item.by_when else ""
+                print(
+                    f"  watch [{status}] {item.issued_at.date()}..{item.expires_at.date()}: "
+                    f"{item.what}{by}"
+                )
+                for hit, ev in hits[:3]:
+                    print(
+                        f"        hit {ev.discovered_at.date()} sim {float(hit.similarity):.2f} "
+                        f"{ev.title[:100]}"
+                    )
+            if t.id in rates:
+                r = rates[t.id]
+                done = f"{r['rate_resolved']:.0%}" if r["rate_resolved"] is not None else "n/a"
+                print(
+                    f"  watch hit rate: {r['hit']}/{r['issued']} issued ({r['rate']:.0%}); "
+                    f"{r['missed']} missed, {r['open']} still open; of closed items {done}"
+                )
             rows = session.execute(
                 select(ThemeEvent.role, ThemeEvent.note, Event.discovered_at, Event.title)
                 .join(Event, Event.id == ThemeEvent.event_id)
@@ -2540,8 +2577,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--threshold", type=float, default=0.35, help="fraction, 0.35 = 35%%")
     p.set_defaults(fn=cmd_bars_audit)
 
-    p = sub.add_parser("themes", help="cross-event market themes: show | update")
-    p.add_argument("action", nargs="?", default="show", choices=["show", "update"])
+    p = sub.add_parser("themes", help="cross-event market themes: show | update | attention")
+    p.add_argument("action", nargs="?", default="show", choices=["show", "update", "attention"])
     p.add_argument("--all", action="store_true", help="include dormant themes")
     p.add_argument("--limit", type=int, default=12)
     p.add_argument("--events", type=int, default=8, help="events listed per theme")

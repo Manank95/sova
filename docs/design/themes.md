@@ -51,9 +51,154 @@ rates/liquidity cause that ties the equity, gold and crypto falls together as it
 and two themes both claim the Friday selloff. The map prompt starts from prices to push the
 other way; judge after a few weeks of passes.
 
-**Not built yet.** Matching new events against a theme's stored "watch next" items (scoring
-foresight directly); theme-level exposure in the risk engine; an API endpoint and dashboard
-view (P5); a vector index on `events.embedding` (queries are sequential scans, fine at 75k rows).
+**Not built yet.** An API endpoint and dashboard view (P5); a vector index on
+`events.embedding` (queries are sequential scans, fine at 75k rows); a hit raising triage's
+own selection or market relevance (see "Hooks" below).
+
+## Watch-list matching: scoring a theme's foresight (2026-11-23)
+
+Each analysis ends with "watch next" items. Since migration 0008 they are rows
+(`theme_watch_items`: text, the analyst's `by_when`, `issued_at`, `expires_at`, embedding of the
+text, the entity names and symbols the text names) and the events that later matched them are
+rows too (`theme_watch_hits`: theme, item, event, similarity, when; unique per item and event).
+Code only, no model call; one embedding request per analysis for the item texts.
+
+- **Stored once** (`sync_watch_items`). Runs after every analysis and once per pass for every
+  active theme; `attrs.watch_synced_at` makes a repeat a no-op. The first pass after the
+  migration back-fills the live themes from `attrs.watch_next`. An item listed again - same text
+  or embedding similarity >= 0.88 to a live item - is the same row with its original
+  `issued_at`: re-listing neither multiplies an item nor moves its deadline. An item the next
+  analysis drops gets `retired_at` and stays scoreable until it expires (the claim was made).
+- **Matched** (`match_watch_items`, each pass before the map call, so a failed map does not cost
+  it). An event can hit an item only if it was discovered after the item was issued and before
+  it expired (`SOVA_THEMES_WATCH_DAYS`, 14), is triaged, embedded, not a collapsed duplicate, not
+  injection-flagged and not a retrodiction fixture; the theme must be active. A hit needs
+  similarity >= `SOVA_THEMES_WATCH_MIN_SIMILARITY` (0.50), or >=
+  `..._MIN_SIMILARITY_OVERLAP` (0.42) when the event also names an entity or symbol the item
+  names. At most 10 hits are stored per item. Under retrodiction (`as_of`) nothing is read or
+  written.
+- **Thresholds, measured** on the 20 live watch items x 2,005 triaged events of five days
+  (2026-11-23, read-only): item-to-headline similarity is far lower than headline-to-headline.
+  Median 0.07, 99th percentile 0.27, 99.9th 0.37, maximum 0.56. All 5 pairs at >= 0.50 were the
+  development the item named ("Europe has already drained 11 % of its summer gas injections"
+  for the gas-storage item, 0.56; "Russian missiles hit Poland: could NATO respond?" for the
+  NATO item, 0.56). 0.42-0.50 held on-topic pairs next to loose ones. Those events predate the
+  items, so this calibrates the scale, not the foresight; no item has a scored hit yet.
+- **Shown.** `sova themes show`: each item with `[hit|open|miss]`, its window, up to three
+  matching headlines, and `watch hit rate: 3/7 issued (43%); 1 missed, 3 still open; of closed
+  items 75%`. The next analysis prompt carries the analyst's earlier items with the same status
+  and the best matching headline (labelled untrusted), and the skill tells it to write items
+  as the headline it expects and to read misses as evidence against the theme.
+- **Boost** (`boost_watch_hits`). A hit event that triage queued for a swarm gets its queue
+  priority x (1 + `SOVA_THEMES_WATCH_BOOST`, 0.15), capped at 1.0, once (`body.watch_boost`
+  records the old value and the theme). It works by rewriting the unclaimed `event.triaged`
+  message, which the theme step can do because it runs between triage and the swarm consumer;
+  `triage.py` is not involved.
+
+**How to judge it.** `rate` = hit / issued understates while items are open; `rate_resolved` =
+hit / (hit + missed) is the number to read, and only after two to three weeks (the first
+windows close 2026-12-06). A rate near 100 % with vague items means the items are too broad,
+not that the analyst sees ahead: read the matched headlines. **Limits.** An event triage never
+scored cannot be a hit (about 85 % of ingested events), so the rate is a floor. Items that
+describe a price move or a data level ("credit spreads widen beyond ...") rarely match a
+headline. Thresholds come from one day of data. A compound item ("CPI release; Fed commentary;
+ECB language") embeds as a blend and matches each part weakly.
+
+**Hooks left for files this change did not own.** (1) `triage.py`: a hit does not open a swarm
+triage declined (importance < 0.6 or relevance < 0.5) and does not affect which events triage
+reads; `themes.match_watch_items` returns the hits if triage should ever consult them.
+(2) `execution/engine.py`: `ProposedTrade.prediction_id` exists and is optional; passing
+`prediction_id=spec.prediction_id` in `make_proposal(...)` would replace the risk check's
+lookup of the undecided signal (below) with the exact link.
+
+## News-theme exposure limit (2026-11-23)
+
+`risk/engine.py`, check `news_theme_exposure` (after `theme_exposure`, which keeps capping the
+static sector-style tags at 30 %). For each ACTIVE theme, gross exposure across all strategies
+and manual positions must stay <= `news_theme_exposure_pct` of capital, default **15**
+(`risk_limits` key `news_theme_exposure_pct`, `{"pct": N}`; portfolio-specific wins over global,
+like every other limit). Why 15: if everything tied to one theme moves 10 % against the book
+together, the loss is 1.5 % of capital - half the 3 % daily-loss breaker - so one theme being
+wrong cannot trip the breaker by itself.
+
+A position counts toward a theme when its instrument is in the theme's `affected` list (latest
+analysis) or it holds an open lot bought for a call whose prediction carries the theme's id
+(`attrs.theme_id`). The second link is read off the audit chain prediction -> signal -> decision
+-> order -> fill -> lot, and the order is on the instrument actually bought, so a proxy or an
+inverse ETF `call_follower` bought for a theme call counts although the analysis never lists
+it. Gross, not net: the long, the proxy and the inverse all lose when the reading is wrong.
+Buy orders not yet filled (`new`, `submitted`, `partially_filled`) count at quantity x limit
+price or latest close. Sells and closes always pass. Dormant themes do not count, nor does a
+theme first seen after the evaluation time (a backtest in the past). An instrument in several
+themes is checked against each; the verdict names the largest and lists those over the cap.
+The proposal's own call is taken from `ProposedTrade.prediction_id` or, without it, from the
+strategy's newest undecided buy signal on that instrument (the execution engine writes the
+signal before asking for approval). A leg that cannot be valued fails the check closed.
+
+**Limits.** A position with any theme-linked open lot counts whole (lots are not split). The
+`affected` list is model output: a theme that lists SPY or QQQ makes every broad-market buy
+count toward it. Swarm calls carry no theme id, so only the affected list ties them to a
+theme. Today (2026-11-23, `paper-main`, capital 100,000, read-only
+`RiskEngine.news_theme_exposures`): one open position, 16 pending orders; T-774142e6 (AI-capex
+unwind / real yields) 2.0 % (pending IEF 1,000 + TLT 1,000), T-de37934f (Iran / natural gas)
+1.0 % (pending TLT 1,000, affected and via a theme call), the other three themes 0 %.
+
+## GDELT DOC 2.0 attention per theme (2026-11-23)
+
+Until now only GDELT's raw 15-minute event files were read (`gdelt_source.py`, unchanged). The
+DOC 2.0 API is a different service: full-text search over the news GDELT monitors, returning a
+timeline. `ingestion/news/gdelt_doc.py` is the client, `intelligence/theme_attention.py` the
+logic, table `theme_attention` one row per theme per pass.
+
+- **Query.** `first (second OR third OR fourth)`: the analyst's `search_terms` (new analysis
+  field, 2-4 names or phrases, most distinctive first), else the entities the theme's events
+  name most. Terms are reduced to letters, digits and a few joiners before they reach the query
+  (no quotes, brackets or operators from model or news text), 3-40 characters, futures symbols
+  dropped, multi-word terms quoted.
+- **Calls.** `mode=timelinevol` then `mode=timelinetone`, `timespan`
+  `SOVA_THEMES_ATTENTION_TIMESPAN` (7d), at most `SOVA_THEMES_ATTENTION_MAX_THEMES` (10) themes,
+  serialised process-wide with 6 s between the end of one call and the start of the next
+  (GDELT's limit is one per 5 s), in-process budget 10/minute and 400/day. The calls run before
+  the theme transaction opens, with no session open (lessons/0013). A theme read less than 4 h
+  ago is skipped.
+- **Reading.** Volume is the percentage of all coverage GDELT monitored in a time step that
+  matched; tone is the average GDELT tone of the matching coverage (about -10 .. +10). Stored:
+  mean of the last 24 h of the series, mean of everything before it, ratio; tone the same way,
+  weighted by volume so empty hours do not pull it to zero, and the difference; the series
+  window, point counts, the query and terms. Shown as `coverage 2.3x its 7-day average, tone
+  1.4 lower (-3.2 vs -1.8)` in `sova themes show` and as one line in the analysis prompt under
+  a heading that says it is untrusted context and informs the stage only.
+- **Failure is soft.** HTTP 429, the plain-text "Please limit requests ..." body, any non-JSON
+  body, a timeout: recorded in the job output under `attention`, nothing stored, the theme pass
+  continues. Two failures in a row end the step for that pass.
+
+**Live probe, 2026-11-23 08:40-09:20 UTC: the API never answered with data.** 17 requests
+(queries `Hormuz`, `(Nvidia OR "SEC probe")`, ...; gaps of 7 s, 45 s and one after 4 minutes of
+silence; the project User-Agent and curl's own; this host and one request from a second
+network) all returned HTTP 429 after about 10 s with a 444-byte plain-text body beginning
+"Please limit requests to one every 5 seconds or contact ...". That body is the test fixture
+`gdelt_doc_throttled.txt`. So the throttle was not caused by our request rate; whether it is
+per address (a shared corporate egress) or service-wide was not established. **Not verified
+live, taken from GDELT's documentation:** the JSON shape (`query_details.date_resolution`,
+`timeline[0].series`, `timeline[0].data[].date` as `YYYYMMDDTHHMMSSZ` and `.value`), the units
+above, and the reach of the search (a rolling window of about three months for `timespan`;
+`startdatetime`/`enddatetime` reach back to 2017). The two JSON fixtures are built to that
+shape with made-up numbers. The first successful pass must be read against this section; if
+the shape differs the parser returns no points and the row says `empty`, it does not crash.
+
+**How to judge it (owner's keep-or-drop decision).** (1) Does it answer at all from where the
+worker runs: `sova themes attention`, then the `attention` block of the `themes.job` run. If a
+week of passes stores nothing, drop it (`SOVA_THEMES_ATTENTION_ENABLED=0`). (2) If it answers:
+over three to four weeks, does a coverage ratio above about 2 precede or only accompany the
+theme's price moves, and does falling coverage precede a theme going dormant?
+
+**What tone exists without GDELT (live DB, 2026-11-23).** RSS items carry none. Triage stores
+`importance`, `market_relevance`, `horizon`, `affected_symbols`, `affected_entities`, `why`,
+`model` (and `prescore`): no sentiment and no direction field on any of 10,603 triaged events.
+The stored tone that does exist is unused by triage, themes and the swarm: the GDELT event
+files' `raw.tone` on every GDELT document (27,011 rows, average -2.62), and Massive's
+per-ticker `raw.insights[].sentiment` label with a reason on all 7,770 Massive news rows of
+the last 30 days. Marketaux rows have a `sentiment` key that is null on all 337.
 
 **Known limits.** Only the top 45 storylines by summed importance reach the map; the run output
 reports `storylines_total` and `events_not_shown`. Events arrive in the theme layer only after
@@ -61,3 +206,21 @@ triage scored them ≥ 0.4, so a story triage under-scores is invisible here too
 readings and watch lists are model text derived from untrusted news and are shown to later
 prompts labelled as such.
 
+## Addendum 2026-11-23 (after the fresh-context review)
+
+- **The affected list does not count toward the cap by default.** `risk_limits` key
+  `news_theme_count_affected` (`{"pct": 0}` default, `{"pct": 1}` to switch on). The five live
+  themes list broad instruments (SOXX, QQQ, EEM, IWM, TLT, IEF, BTC-USD ...), symbol matching
+  ignores direction, and the whole position counts, so counting the list would cap unrelated
+  strategies' buys. By default only money put on a theme's own calls — and the proxies or
+  inverse ETFs `call_follower` buys for them — counts toward `news_theme_exposure_pct` (15).
+  `news_theme_exposures` still reports the affected-list exposure. Swarm calls carry no theme
+  id yet, so the cap is narrow until they do; revisit once the book is fuller.
+- The execution engine passes the proposal's `prediction_id`, so a buy is attributed to the
+  theme of its own call, never to an earlier undecided signal.
+- GDELT attention: one process-wide request budget (400 a day), 15 s timeout, and a 180 s
+  wall-clock ceiling on the HTTP phase so the swarm never waits long behind it. From this host
+  the API has answered only with its rate-limit message so far (the response shape was
+  confirmed from another network); the step stores nothing and fails quietly until that lifts.
+- Known and accepted: embedding calls for watch items run inside the themes transaction, like
+  the model calls; a manual swarm run during a themes pass would skip just-boosted messages.

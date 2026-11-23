@@ -1512,6 +1512,7 @@ class ExecutionEngine:
                 instrument_id=inst.id,
                 quantity=sizing.quantity,
                 price=price_ccy,
+                prediction_id=spec.prediction_id,  # exact theme link for news_theme_exposure
             )
             # enforce=True applies the deterministic side effects (pause a strategy that
             # breached its loss limit, latch the daily breaker) — real proposals only.

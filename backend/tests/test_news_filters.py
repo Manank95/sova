@@ -423,11 +423,10 @@ def test_edgar_build_all_wires_the_configured_rule():
     assert [s.form for s in sources] == [
         "8-K",
         "4",
-        "13F-HR",
         "10-K",
         "10-Q",
         "SCHEDULE 13D",  # 'SC 13D' has returned an empty feed since the form was renamed
-        "S-1",
+        "companies",  # the per-company path (B63); 13F-HR and S-1 left the default
     ]
     first = sources[0]
     assert first._keep == "tracked_plus_critical" and first._max_pages == 4
@@ -441,6 +440,7 @@ def test_edgar_build_all_wires_the_configured_rule():
             "edgar_forms": "8-K, 4",
             "edgar_any_company_8k_items": "4.02",
             "edgar_max_pages": 2,
+            "edgar_company_max_per_poll": 0,
         }
     )
     sources = edgar_source.build_all(custom, None)
@@ -1093,7 +1093,8 @@ def test_build_all_reads_what_is_stored_before_any_request(db_session):
     assert stored_urls(None, "gdelt") == frozenset() and last_fetch_times(None, "edgar") == {}
 
     settings = SETTINGS.model_copy(update={"edgar_forms": f"{form},Y{nonce}"})
-    known, unknown = edgar_source.build_all(settings, db_session)
+    known, unknown, companies = edgar_source.build_all(settings, db_session)
+    assert accession in companies._known_ids  # the per-company path reads the same snapshot
     assert accession in known._known_ids
     assert known._resume_from == fetched_at - timedelta(hours=WALK_OVERLAP_H)
     assert unknown._resume_from is None  # a form never ingested walks its full depth

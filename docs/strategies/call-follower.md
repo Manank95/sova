@@ -123,7 +123,8 @@ per session instead of one per 15-minute dispatch. The position is listed under
 "POSITIONS PAST THEIR HORIZON" in `sova calls report` and `sova worker status` with the
 failing check and the number of refusals (`follow_report()["overdue"]`). The existing
 repeated-rejections summary needs three identical refusals in 24 hours, which a bounded
-retry never reaches, hence the separate line.
+retry never reaches, hence the separate line. `sova doctor` shows the same positions as a `follower`
+WARN row (symbol, how overdue, what happened to the exit).
 
 **A buy that has not filled when its call ends is cancelled.** A deferred buy whose
 prediction's horizon has passed (or, under the wall clock, was withdrawn or invalidated)

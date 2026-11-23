@@ -6,6 +6,10 @@
   claims re-pointed so evidence is not lost
 - similar_events / surface_historical_links: "an event stored months ago becomes
   relevant today" -> links_to edges with INFERRED provenance + bus message
+- link_triaged_history: runs the linking for events whose importance is known. Importance
+  is written by triage, which runs AFTER the embed step, so linking at embed time saw
+  importance NULL and linked nothing (ledger B61); it now runs at the end of each triage
+  pass and again from the embed step, once per event (attrs.history_linked)
 """
 
 from __future__ import annotations
@@ -225,6 +229,55 @@ def surface_historical_links(
     return added
 
 
+HISTORY_LINKED_ATTR = "history_linked"
+
+
+def link_triaged_history(
+    session: Session,
+    *,
+    min_importance: float = 0.5,
+    lookback_days: float = 7.0,
+    limit: int = 100,
+    now: datetime | None = None,
+) -> int:
+    """Historical links for events that have an importance >= `min_importance`, an
+    embedding and no `attrs.history_linked` mark yet, triaged within `lookback_days`
+    (most important first, at most `limit` a call). Returns the edges added.
+
+    Every event looked at is marked `attrs.history_linked = {"at", "links"}` whether or
+    not an analogue was found, so the search runs once per event however often this is
+    called; `surface_historical_links` also skips a (src, dst) edge that exists, so a
+    lost mark cannot duplicate a link. An event without an embedding is left unmarked
+    and picked up once it has one. No model call: pgvector nearest-neighbour only."""
+    now = now or datetime.now(UTC)
+    events = (
+        session.execute(
+            select(Event)
+            .where(
+                Event.importance >= Decimal(str(min_importance)),
+                Event.embedding.is_not(None),
+                Event.triaged_at >= now - timedelta(days=float(lookback_days)),
+                ~Event.attrs.has_key("duplicate_of"),
+                ~Event.attrs.has_key(HISTORY_LINKED_ATTR),
+            )
+            .order_by(Event.importance.desc(), Event.triaged_at.desc())
+            .limit(limit)
+        )
+        .scalars()
+        .all()
+    )
+    added = 0
+    for ev in events:
+        n = surface_historical_links(session, ev)
+        ev.attrs = {
+            **ev.attrs,
+            HISTORY_LINKED_ATTR: {"at": now.isoformat(timespec="seconds"), "links": n},
+        }
+        added += n
+    session.flush()
+    return added
+
+
 def process_new_events(
     session: Session,
     llm: LLMProvider,
@@ -263,8 +316,10 @@ def process_new_events(
 
             if canon.id != ev.id:
                 continue  # ev was folded away; the canonical event gets links on its own pass
-        importance = float(ev.importance) if ev.importance is not None else 0.0
-        if importance >= link_min_importance:
-            report.historical_links += surface_historical_links(session, ev)
+    session.flush()
+    # Importance does not exist yet for the events embedded above (triage runs after this
+    # step): link the ones triaged since - by the last pass, the CLI, or a pass that died
+    # before its own linking. Triage links its own batch at the end of the pass.
+    report.historical_links += link_triaged_history(session, min_importance=link_min_importance)
     session.flush()
     return report

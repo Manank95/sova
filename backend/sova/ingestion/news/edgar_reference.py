@@ -130,6 +130,7 @@ FORM_LABELS = {
     "10-Q": "quarterly report",
     "13F-HR": "institutional holdings report",
     "SCHEDULE 13D": "5%+ stake, activist",
+    "SCHEDULE 13G": "5%+ stake, passive",
     "S-1": "securities registration",
 }
 
@@ -138,6 +139,7 @@ _FORM_HINTS = {
     "4": "filing.insider",
     "13F-HR": "filing.institutional",
     "SCHEDULE 13D": "filing.institutional",
+    "SCHEDULE 13G": "filing.institutional",
 }
 _ITEM_HINTS = {
     "2.02": "corporate.earnings",
@@ -242,6 +244,11 @@ class CompanyTickers:
             return list(self.by_cik.get(int(cik), [])) if cik not in (None, "") else []
         except (TypeError, ValueError):
             return []
+
+    def ciks_for(self, symbols: Iterable[str]) -> list[int]:
+        """CIKs with at least one ticker in `symbols` (upper-case), ascending."""
+        wanted = set(symbols)
+        return sorted(cik for cik, listed in self.by_cik.items() if wanted.intersection(listed))
 
     def __len__(self) -> int:
         return len(self.by_cik)
@@ -366,6 +373,85 @@ def tickers_cache_path(settings) -> Path:
     from sova.worker.heartbeat import data_dir
 
     return data_dir(settings) / "cache" / TICKERS_CACHE_FILENAME
+
+
+# ------------------------------------------------------- per-company rotation
+ROTATION_FILENAME = "sec_company_rotation.json"
+REJECTED_MAX_AGE_S = 7 * 86400.0  # past the window in which a filing can still be emitted
+
+
+def rotation_path(settings) -> Path:
+    from sova.worker.heartbeat import data_dir
+
+    return data_dir(settings) / "cache" / ROTATION_FILENAME
+
+
+class CompanyRotation:
+    """When each tracked company's EDGAR record was last read, so a pass that reads only
+    some of them takes the ones waiting longest (B63), and which Form 4s of a record were
+    found to be the company's own trade in another issuer, so their ownership document is
+    read once and not on every turn. A small JSON file next to the ticker cache,
+    `{"read_at": {"<cik>": <epoch seconds>}, "rejected": {"<accession>": <epoch seconds>}}`;
+    with no path (tests) or an unreadable file the state lives in memory and every company
+    counts as never read. Losing the file costs the order of one pass and a few repeated
+    look-ups. Rejections older than `REJECTED_MAX_AGE_S` are dropped at each write."""
+
+    def __init__(self, path: Path | None = None):
+        self._path = path
+        self._read_at: dict[int, float] = {}
+        self._rejected: dict[str, float] = {}
+        if path is not None and path.is_file():
+            try:
+                state = json.loads(path.read_text())
+                self._read_at = {int(k): float(v) for k, v in state.get("read_at", {}).items()}
+                self._rejected = {str(k): float(v) for k, v in state.get("rejected", {}).items()}
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                self._read_at, self._rejected = {}, {}
+                log.warning("edgar rotation: unreadable state %s (%s)", path, exc)
+
+    def is_rejected(self, accession: str) -> bool:
+        return accession in self._rejected
+
+    def reject(self, accession: str, now: float) -> None:
+        """Remember (in memory until the next `mark`) that this filing is not about the
+        company whose record lists it."""
+        self._rejected[accession] = now
+
+    def due(self, ciks: Iterable[int], count: int) -> list[int]:
+        """The `count` companies read longest ago (never read first), ties by CIK."""
+        ordered = sorted(set(ciks), key=lambda cik: (self._read_at.get(cik, 0.0), cik))
+        return ordered[: max(0, count)]
+
+    def mark(self, ciks: Iterable[int], now: float, keep: Iterable[int] | None = None) -> None:
+        """Record a read of `ciks`; with `keep`, forget companies no longer tracked."""
+        for cik in ciks:
+            self._read_at[cik] = now
+        if keep is not None:
+            wanted = set(keep)
+            self._read_at = {c: t for c, t in self._read_at.items() if c in wanted}
+        self._rejected = {a: t for a, t in self._rejected.items() if now - t < REJECTED_MAX_AGE_S}
+        if self._path is None:
+            return
+        tmp: str | None = None
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(
+                dir=str(self._path.parent), prefix=self._path.name, suffix=".tmp"
+            )
+            with os.fdopen(fd, "w") as handle:
+                state = {
+                    "read_at": {str(c): t for c, t in self._read_at.items()},
+                    "rejected": self._rejected,
+                }
+                json.dump(state, handle)
+            os.replace(tmp, self._path)
+        except OSError as exc:  # a read-only data dir must not stop ingestion
+            log.warning("edgar rotation: could not write %s (%s)", self._path, exc)
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
 
 # --------------------------------------------------------------- tracked tickers

@@ -19,17 +19,18 @@ Output: `themes`, each with `theme_ref` (or null), `title` (≤ 12 words, names 
 
 ## 2. The theme analysis (one theme, its history, what comes next)
 
-Input: the theme's events, your previous reading if there is one, **History** (older events nearest the theme; earlier high-importance events about the same actors; earlier themes close to this one), the price table, and the symbols you may make calls on.
+Input: the theme's events, your previous reading if there is one, your earlier watch items with what code found for each, a media-attention line when there is one, **History** (older events nearest the theme; earlier high-importance events about the same actors; earlier themes close to this one), the price table, and the symbols you may make calls on.
 
 Method:
 1. **Build the causal chain backwards before you go forwards.** Today's event is often the consequence of a statement, decision, filing or data point weeks earlier: a governor's speech before the rate move, a probe before the resignation, a tariff notice before the retaliation, a guidance cut before the miss. Read History for that origin. Write `causal_chain` oldest link first; mark each link as from History (with its date) or from this week. If History shows nothing relevant, say the chain starts this week — do not invent an origin.
 2. **Precedents are evidence only when you can point at them.** A `precedent` must cite an event id from the History sections and state the lesson in one line (what followed, over what time). An analogy from memory is not a precedent; leave it out.
 3. **Affected and outliers.** `affected`: instruments from the price list that the theme moves, with direction and the transmission in a few words. `outliers`: instruments that the theme should move and that have not, or that are moving against it — these are either the next to reprice or the sign that the theme is wrong; say which you think it is.
-4. **What comes next.** `watch_next`: the developments this theme implies, dated when they are scheduled (a meeting, a data release, an earnings date, a vote, a deadline). These are how the theme will be judged later; make them checkable.
+4. **What comes next.** `watch_next`: the developments this theme implies, dated when they are scheduled (a meeting, a data release, an earnings date, a vote, a deadline). These are how the theme will be judged later, and they are judged by code: each item is compared with the headlines that arrive in the 14 days after you write it, and an item no later headline resembles is counted as a miss. So write each item as the headline you expect — one development per item, naming the actor or the instrument ("Nvidia withdraws or restates guidance", not "accounting developments; also watch credit spreads and hyperscaler commentary"). An item that lists three alternatives matches none of them well. When the prompt shows your earlier items: keep the wording of an item that still stands (it is then the same item, with its original deadline), drop the ones that were hit or no longer matter, and let a run of misses lower your confidence in the reading — a theme whose implied developments do not arrive is `fading` or wrong.
+4a. **Media attention.** When the prompt carries a GDELT line ("coverage 2.3x its 7-day average, tone 1.4 lower"), it says how much is being written about the theme's key terms against the previous days, and how the tone of that coverage moved. Use it for the stage only: coverage rising with prices following is `accelerating`; coverage at a multiple of its average while prices no longer react is `peaking`; coverage falling back is `fading`. It is not evidence that anything is true and never a reason for a call. Also return `search_terms`: two to four names or short phrases an article about this theme would contain, the most distinctive first (the first must appear, the others are alternatives) — no tickers, no operators.
 5. **Calls (optional, at most the number allowed).** A call is a pre-registered, scored prediction for the *next* move the theme implies — the sector or instrument that has not repriced yet, or the continuation you can defend — never a restatement of the move already in the 1d/5d columns. State magnitude as a band, a horizon in hours (2–10 days is typical), a probability from the calibration table (09 §5; most theme calls are 0.50–0.65) and a falsifier. Check the price table: if the target already moved several times its daily volatility in the theme's direction, the easy move is done — either call the laggard or make no call. No call is a valid answer and better than a forced one.
 6. **Stage discipline.** A theme whose every new headline is a recap, or whose prices no longer react to its news, is `peaking` or `fading`; say so even when the headlines are loud.
 
-Output: `title`, `main_cause`, `stage`, `causal_chain`, `affected`, `outliers`, `precedents`, `watch_next`, `calls`.
+Output: `title`, `main_cause`, `stage`, `causal_chain`, `affected`, `outliers`, `precedents`, `watch_next`, `search_terms`, `calls`.
 
 **Output budget.** The whole analysis must fit in about 1,200 words: `main_cause` ≤ 60 words; `causal_chain` ≤ 6 links of ≤ 30 words; `affected` ≤ 8 and `outliers` ≤ 4, each `why` ≤ 15 words; `precedents` ≤ 4, each lesson ≤ 30 words; `watch_next` ≤ 5, each ≤ 25 words; a call's rationale ≤ 60 words. A reply cut off mid-JSON is discarded and costs a second call. If the prompt lists your open calls on the theme, do not repeat them: a new call needs a different instrument or the opposite direction, and usually the right answer is no new call.
 
@@ -43,8 +44,10 @@ Output: `title`, `main_cause`, `stage`, `causal_chain`, `affected`, `outliers`, 
 | Invented history | "As in 2018…" with no id | Precedents cite History ids only |
 | Chasing | Calling the move that already happened | Calls target what has not repriced; check 1d/5d |
 | Narrative lock-in | The theme is kept alive by recaps | Stage discipline; outliers that persist count against the theme |
+| Unfalsifiable watch list | "Monitor developments", three alternatives in one item | One development per item, written as the expected headline; misses are counted |
+| Attention as evidence | "Coverage tripled, so the move continues" | Attention informs the stage only |
 
-Last reviewed: 2026-11-21
+Last reviewed: 2026-11-23
 
 ## Sources
 
