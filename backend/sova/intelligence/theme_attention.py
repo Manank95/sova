@@ -54,6 +54,7 @@ MIN_TERM_CHARS = 3  # GDELT rejects shorter keywords ("The specified phrase is t
 MAX_TERM_CHARS = 40
 LATEST_WINDOW_H = 24.0  # "now" = the last 24 h of the series; a single step is noise
 MIN_BASELINE_POINTS = 3
+MIN_LATEST_POINTS = 6  # fewer than this in the last 24 h: use the last six points instead
 MAX_PASS_SECONDS = 180.0  # default wall-clock ceiling for the HTTP phase of one pass
 MAX_CONSECUTIVE_FAILURES = 3  # themes that failed every try, in a row
 MAX_TERM_WORDS = 2  # a longer phrase is cut to its keywords: nobody prints it verbatim
@@ -187,6 +188,12 @@ def summarise(volume: Timeline, tone: Timeline | None = None) -> Reading:
         return r
     r.window_start, r.window_end = volume.points[0][0], volume.points[-1][0]
     cut = r.window_end - timedelta(hours=LATEST_WINDOW_H)
+    # Live series are sparse (64 of 158 hours on 2026-12-05, with day-long holes): one point
+    # in the last 24 h gave "coverage 0.0x". Widen "latest" to the last few points.
+    if sum(1 for ts, _ in volume.points if ts > cut) < MIN_LATEST_POINTS:
+        tail = volume.points[-MIN_LATEST_POINTS:]
+        if len(volume.points) >= MIN_LATEST_POINTS + MIN_BASELINE_POINTS:
+            cut = tail[0][0] - timedelta(seconds=1)
     latest = [v for ts, v in volume.points if ts > cut]
     base = [v for ts, v in volume.points if ts <= cut]
     r.latest_points = len(latest)

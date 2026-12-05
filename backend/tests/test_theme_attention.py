@@ -229,3 +229,11 @@ def test_the_attention_step_never_raises(monkeypatch):
     monkeypatch.undo()
     rep = ta.run_attention_pass(session_factory=broken_scope)
     assert rep.stored == 0 and "database gone" in rep.errors[0]
+
+
+def test_a_sparse_live_series_is_read_over_its_last_points_not_one_hour():
+    """Real reply, 2026-12-05: 64 of 158 hours, one point in the last 24 h. Reading that
+    single point as "latest" stored coverage 0.0x for four themes."""
+    body = (FIX / "gdelt_doc_timelinevol_sparse.json").read_text()
+    r = ta.summarise(parse_timeline(body, mode="timelinevol", query="q", timespan="7d"))
+    assert (r.points, r.latest_points, round(r.volume_ratio, 2)) == (64, 6, 1.37)
