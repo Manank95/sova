@@ -1,6 +1,11 @@
 """Like-for-like evaluation of the forecast agents (`forecast.timesfm` vs the
 `forecast.persistence` null) and the gate nothing else may read forecasts before.
 
+Status 2026-12-05: the TimesFM sidecar was switched off on 2026-11-22 and its code removed
+(docs/operations.md "Forecast sidecar (removed 2026-12-05)"). No new `forecast.timesfm`
+rows are written; this module keeps reading the stored ones so `sova forecast compare`
+and the API still show the result, and a future forecaster can be judged the same way.
+
 Why this exists (ledger B36): the scorer grades every prediction on a BINARY Brier of its
 `confidence` in the graded outcome. The null always says `neutral` with confidence =
 P(|move| <= 0.5 %) ~ 0.1-0.27, so its expected binary Brier is ~ p(1-p) ~ 0.1-0.2, while a

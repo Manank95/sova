@@ -1,5 +1,10 @@
 # TimesFM 2.5 in Sova — what goes in, what comes out, how it is judged, what it is for (2026-10-31 / 2026-11-01)
 
+> **Removed 2026-12-05:** the TimesFM sidecar was switched off on 2026-11-22 after failing the
+> gate and its code was removed on 2026-12-05 (last commit with it: `7c980f6`). Stored
+> `forecast.timesfm` rows remain; docs/operations.md "Forecast sidecar (removed 2026-12-05)".
+> The text below is kept as written.
+
 Plain-language companion to `backend/sova/intelligence/forecast_agent.py`,
 `backend/sova/intelligence/forecast_eval.py`, `backend/sova/providers/forecast/` and the
 "Forecast sidecar" section of docs/operations.md. Everything here is paper research; **nothing

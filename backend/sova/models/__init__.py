@@ -21,7 +21,7 @@ from sova.models.knowledge import (
     EventEntity,
     Source,
 )
-from sova.models.markets import Bar, Instrument
+from sova.models.markets import Bar, CorporateAction, Instrument
 from sova.models.tenancy import Portfolio, PortfolioGrant, User
 from sova.models.themes import Theme, ThemeEvent
 from sova.models.trading import (
@@ -46,6 +46,7 @@ __all__ = [
     "AuditLog",
     "Backtest",
     "Bar",
+    "CorporateAction",
     "Claim",
     "Decision",
     "DecisionShadow",

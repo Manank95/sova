@@ -1,8 +1,10 @@
-"""Forecast port and adapters (docs/research/deferred-for-host-limitations.md, TimesFM row).
+"""Forecast port and adapters.
 
-`get_forecast_provider(settings)` returns the TimesFM sidecar client when
-`SOVA_FORECAST_URL` is set and the persistence null otherwise; `name="persistence"` /
-`name="timesfm"` force one (the job runs both so the scorer always has the null)."""
+`get_forecast_provider(settings)` returns the persistence baseline, the only adapter today.
+To add a forecaster: subclass `ForecastProvider` (base.py), add its name to
+`PROVIDER_NAMES` and a branch here; `worker/forecast_jobs.forecast_providers` decides what
+the daily job runs. The TimesFM HTTP sidecar adapter was removed on 2026-12-05
+(docs/operations.md "Forecast sidecar (removed 2026-12-05)")."""
 
 from sova.config import Settings
 from sova.providers.forecast.base import (
@@ -16,22 +18,14 @@ from sova.providers.forecast.base import (
     validate_request,
 )
 from sova.providers.forecast.persistence import PersistenceProvider, realized_vol
-from sova.providers.forecast.timesfm_http import TimesFMHTTPProvider
 
-PROVIDER_NAMES = ("timesfm", "persistence")
+PROVIDER_NAMES = ("persistence",)
 
 
 def get_forecast_provider(settings: Settings, name: str | None = None) -> ForecastProvider:
-    name = (name or "").strip().lower() or ("timesfm" if settings.forecast_url else "persistence")
+    name = (name or "").strip().lower() or "persistence"
     if name == "persistence":
         return PersistenceProvider()
-    if name == "timesfm":
-        if not settings.forecast_url:
-            raise ValueError(
-                "SOVA_FORECAST_URL is not set; start the sidecar with `make ml-up` and set "
-                "SOVA_FORECAST_URL=http://127.0.0.1:8100"
-            )
-        return TimesFMHTTPProvider(settings.forecast_url, timeout=settings.forecast_timeout_s)
     raise ValueError(f"unknown forecast provider {name!r}; known: {PROVIDER_NAMES}")
 
 
@@ -44,7 +38,6 @@ __all__ = [
     "ForecastUnavailable",
     "PersistenceProvider",
     "Series",
-    "TimesFMHTTPProvider",
     "get_forecast_provider",
     "normalise_quantiles",
     "realized_vol",

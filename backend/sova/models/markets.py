@@ -1,7 +1,7 @@
 """Tradeable instruments and market data bars."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -9,6 +9,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Numeric,
@@ -71,3 +72,30 @@ class Bar(Base):
     source: Mapped[str | None] = mapped_column(String(50))
 
     __table_args__ = (UniqueConstraint("instrument_id", "timeframe", "ts"),)
+
+
+class CorporateAction(Base):
+    """A split (or reverse split) seen for an instrument and applied to the stored bars and
+    the paper ledger exactly once (sova/execution/corporate_actions.py, lessons/0025).
+    `ratio` is new shares per old share: 2 for a 2-for-1 split, 0.1 for a 1-for-10."""
+
+    __tablename__ = "corporate_actions"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    instrument_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("instruments.id"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="split")
+    ex_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ratio: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    source: Mapped[str | None] = mapped_column(String(50))
+    # what was changed: lots, positions, orders scaled / cancelled, bars re-pulled / scaled
+    detail: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_at_col()
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('split')", name="kind"),
+        CheckConstraint("ratio > 0", name="ratio_positive"),
+        UniqueConstraint("instrument_id", "kind", "ex_date"),
+    )

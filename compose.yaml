@@ -9,7 +9,7 @@ services:
     ports:
       - "127.0.0.1:5433:5432"  # localhost only (loopback-only exposure rule)
     volumes:
-      - dbdata17:/var/lib/postgresql/data  # the pg16 volume `dbdata` is kept as a rollback
+      - dbdata17:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U sova"]
       interval: 5s
@@ -44,11 +44,6 @@ services:
     environment:  # overrides the host values in .env
       SOVA_DATABASE_URL: postgresql+psycopg://sova:sova@db:5432/sova
       SOVA_OLLAMA_HOST: http://ollama:11434
-      # TimesFM sidecar: OFF since 2026-11-22 (owner; it failed both tests, ledger R63). Blank =
-      # the forecast job writes the persistence baseline only. To bring it back: `make ml-up`
-      # and SOVA_WORKER_FORECAST_URL=http://ml:8000 in .env (the compose-network name; the
-      # host CLI's SOVA_FORECAST_URL would be http://127.0.0.1:8100).
-      SOVA_FORECAST_URL: ${SOVA_WORKER_FORECAST_URL:-}
       TZ: UTC
       # A non-root uid has no passwd entry in the image, so give libraries a writable HOME
       # (yfinance's cache, botocore) and point boto3 at the read-only ~/.aws mount below
@@ -89,48 +84,6 @@ services:
     volumes:
       - ollamadata:/root/.ollama
 
-  # TimesFM 3.0 forecast sidecar (docker/ml.Dockerfile, docker/ml/app.py; docs/research/
-  # deferred-for-host-limitations.md). The host's glibc 2.26 cannot run current torch, so
-  # inference lives here, CPU only. Weights (~1.32 GB) download into the timesfm_weights
-  # volume on first start (minutes) and load once per process.
-  # LICENCE: the 3.0 weights are NON-COMMERCIAL / NON-PRODUCTION (TimesFM Non-Commercial
-  # License v1.0) - fine for this one-person paper-only research project (owner decision
-  # 2026-11-02); if Sova ever goes commercial or hosted, switch to Google Cloud's managed
-  # TimesFM or back to the Apache-2.0 2.5 weights FIRST (Dockerfile header has the details).
-  # Start: make ml-up (docker build + docker compose --profile ml up -d ml). Published on the
-  # loopback interface ONLY - never widen this. Host clients use http://127.0.0.1:8100;
-  # the worker container reaches it as http://ml:8000 on the compose network.
-  ml:
-    build:
-      context: ./docker
-      dockerfile: ml.Dockerfile
-    profiles: ["ml"]
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8100:8000"
-    volumes:
-      - timesfm_weights:/weights
-    environment:  # SOVA_FORECAST_URL belongs on the WORKER service (above), not here
-      HF_HOME: /weights
-      TORCH_NUM_THREADS: "4"
-      TIMESFM_BATCH: "8"
-    deploy:
-      resources:
-        limits:
-          memory: 4g
-    healthcheck:  # 503 while loading -> urlopen raises -> unhealthy until the weights are in
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
-      interval: 60s
-      timeout: 10s
-      retries: 5
-      start_period: 900s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
 volumes:
   dbdata17:
   ollamadata:
-  timesfm_weights:

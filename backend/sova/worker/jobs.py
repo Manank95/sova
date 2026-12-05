@@ -164,6 +164,7 @@ def job_ingest_bars(
     """Fetch `timeframe` bars for the last `days` days for every active instrument in
     `asset_classes` (optionally narrowed to `currencies`). Runs are recorded under
     `agent_key` (default `ingest.bars.<classes>`, the 1d convention)."""
+    from sova.execution import corporate_actions
     from sova.ingestion.marketdata.service import upsert_bars
     from sova.ingestion.registry import build_market_data
 
@@ -190,10 +191,32 @@ def job_ingest_bars(
                 }
             except Exception as exc:
                 summary[inst.symbol] = {"error": f"{type(exc).__name__}: {exc}"}
+        if timeframe == "1d" and set(asset_classes) & set(corporate_actions.SPLIT_CLASSES):
+            # A refresh on or after an ex-date brings split-adjusted bars: put the older
+            # bars and the ledger on the same basis before any strategy reads them.
+            session.flush()
+            try:
+                with session.begin_nested():
+                    summary["_splits"] = corporate_actions.sync(session, chain=chain)
+            except Exception as exc:
+                log.exception("split sync after bar refresh failed")
+                summary["_splits"] = {"error": f"{type(exc).__name__}: {exc}"}
         return summary
 
     key = agent_key or f"ingest.bars.{'_'.join(asset_classes)}"
     _record_run(key, f"Bars {','.join(asset_classes)} {timeframe}", run)
+
+
+def job_corporate_actions() -> None:
+    """Find splits for held / on-order / gapped equities and ETFs and apply each once to the
+    stored bars and the paper ledger (sova/execution/corporate_actions.py)."""
+    from sova.execution import corporate_actions
+    from sova.ingestion.registry import build_market_data
+
+    def run(session):
+        return corporate_actions.sync(session, chain=build_market_data(get_settings()))
+
+    _record_run("corporate.actions", "Corporate actions (splits)", run)
 
 
 def register_ingestion_jobs(scheduler: SchedulerPort, settings: Settings | None = None) -> None:
@@ -212,6 +235,7 @@ def register_ingestion_jobs(scheduler: SchedulerPort, settings: Settings | None 
         s.cron_bars_in,
         lambda: job_ingest_bars(("equity", "index"), currencies=("INR",)),
     )
+    scheduler.add_cron_job("corporate.actions", s.cron_corporate_actions, job_corporate_actions)
     # Crypto + forex: 1h bars every 4 hours ...
     scheduler.add_cron_job(
         "bars.24x7",

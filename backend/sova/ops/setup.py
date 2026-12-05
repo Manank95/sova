@@ -48,7 +48,6 @@ ENV_GROUPS: list[tuple[str, list[str], str]] = [
         "all",
     ),
     ("Jev decision-model shadow trial (optional)", ["SOVA_TYPESAFE_API_KEY"], "all"),
-    ("TimesFM forecast sidecar (optional: make ml-up)", ["SOVA_FORECAST_URL"], "all"),
 ]
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "FAIL", "skip"

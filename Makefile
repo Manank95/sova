@@ -175,30 +175,16 @@ worker-watchdog-remove: ## remove the cron watchdog entries (does not stop a run
 DOCKER_BUILDKIT ?= 0
 export DOCKER_BUILDKIT
 
-# --- Forecast sidecar: TimesFM 3.0 in Docker (non-commercial licence; 2.5 until 2026-11-02) (docs/research/deferred-for-host-limitations.md) ---
-.PHONY: ml-up ml-down ml-logs ml-health forecast-run forecast-show forecast-compare
+# --- Forecast baseline (the TimesFM sidecar and its ml-* targets were removed 2026-12-05; docs/operations.md) ---
+.PHONY: forecast-run forecast-show forecast-compare
 
-ml-up:         ## build + start the TimesFM sidecar on 127.0.0.1:8100 (first start downloads ~925 MB of weights; wait for `make ml-health`)
-	# plain `docker build` first: `compose up --build` needs buildx >= 0.17 and this host's Docker 25 ships an older one
-	docker build -t fin-claude-ml -f docker/ml.Dockerfile docker
-	docker compose --profile ml up -d --no-build ml
-
-ml-down:       ## stop the sidecar (weights stay in the timesfm_weights volume)
-	docker compose --profile ml stop ml
-
-ml-logs:       ## follow the sidecar log (load time, per-request timings)
-	docker compose --profile ml logs -f --tail 100 ml
-
-ml-health:     ## sidecar /health (exit 1 while loading or down)
-	cd backend && uv run sova forecast health
-
-forecast-run:  ## register TimesFM + persistence forecasts as predictions: make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [PROVIDER=timesfm|persistence|both] [REFRESH=1] [DRY=1]
-	cd backend && uv run sova forecast run $(if $(SYMBOLS),--symbols $(SYMBOLS),) $(if $(HORIZON),--horizon $(HORIZON),) $(if $(PROVIDER),--provider $(PROVIDER),) $(if $(REFRESH),--refresh,) $(if $(DRY),--dry-run,)
+forecast-run:  ## register the persistence-baseline forecasts as predictions: make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [REFRESH=1] [DRY=1]
+	cd backend && uv run sova forecast run $(if $(SYMBOLS),--symbols $(SYMBOLS),) $(if $(HORIZON),--horizon $(HORIZON),) $(if $(REFRESH),--refresh,) $(if $(DRY),--dry-run,)
 
 forecast-show: ## recent forecast predictions and outcomes for one symbol: make forecast-show SYMBOL=SPY
 	cd backend && uv run sova forecast show $(SYMBOL)
 
-forecast-compare: ## TimesFM vs persistence null like for like (3-way Brier, CRPS, coverage, paired diff, gate) + open rows labelled unscored: make forecast-compare [DAYS=30] [SYMBOLS=SPY,QQQ]
+forecast-compare: ## stored TimesFM rows (sidecar removed 2026-12-05) vs persistence null like for like (3-way Brier, CRPS, coverage, paired diff, gate) + open rows labelled unscored: make forecast-compare [DAYS=30] [SYMBOLS=SPY,QQQ]
 	cd backend && uv run sova forecast compare $(if $(DAYS),--days $(DAYS),) $(if $(SYMBOLS),--symbols $(SYMBOLS),)
 
 # --- Model routing (docs/operations.md "Changing the model per agent") ---
@@ -230,7 +216,7 @@ doctor:         ## verify the install (OK/WARN/FAIL table, exit 1 on FAIL): make
 deps-outdated:  ## list outdated Python (uv) and dashboard (pnpm) packages + pinned container versions to review by hand
 	@echo "== python (backend) =="; cd backend && uv pip list --outdated 2>/dev/null || echo "(uv pip list --outdated unavailable)"
 	@echo "== dashboard =="; cd dashboard && (pnpm outdated || true)
-	@echo "== pinned containers (edit by hand) =="; grep -nE '^FROM|timesfm\[torch\]==' docker/*.Dockerfile; grep -nE 'image:' compose.yaml
+	@echo "== pinned containers (edit by hand) =="; grep -nE '^FROM' backend/Dockerfile; grep -nE 'image:' compose.yaml
 
 macro-event:   ## on-demand macro-event SOP: make macro-event EVENT="what happened" [SYMBOLS=A,B] [TERMS=t1,t2] [DRY=1] [MAX_CALLS=4]
 	cd backend && uv run sova macro-event run --event "$(EVENT)" $(if $(SYMBOLS),--symbols $(SYMBOLS),) $(if $(TERMS),--terms $(TERMS),) $(if $(MAX_CALLS),--max-calls $(MAX_CALLS),) $(if $(DRY),--dry-run,)

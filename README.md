@@ -14,8 +14,7 @@ backend/     Python 3.12 (uv) — FastAPI API, worker, domain models, providers,
 dashboard/   React 19 + Vite + TypeScript + Tailwind (pnpm) — operating picture UI
 docs/        Plan, architecture, data model, ADRs, design, research reports, blockers ledger
 lessons/     Project memory: one lesson per file (see lessons/README.md)
-compose.yaml Postgres 16 + pgvector, API, worker, optional Ollama, optional TimesFM forecast sidecar (`ml` profile)
-docker/      ml.Dockerfile + ml/app.py — TimesFM 2.5 forecast sidecar (CPU, loopback-only, $0)
+compose.yaml Postgres 17 + pgvector, API, worker, optional Ollama
 ```
 
 ## Quick start (one terminal runs everything)
@@ -42,7 +41,7 @@ what they unlock), then `sova doctor --llm`. The manual equivalent of `sova setu
 
 ```bash
 cp .env.example .env     # fill in keys; blank keys just disable that source
-make db-up               # Postgres 16 + pgvector on localhost:5433
+make db-up               # Postgres 17 + pgvector on localhost:5433
 make migrate             # apply schema (alembic)
 make seed                # sources, instruments, entities, versioned skills
 make check-sources       # probe every configured data/news source
@@ -72,7 +71,6 @@ dashboard. Everything else is ad-hoc.
 | `make api` | FastAPI on :8000 (`/health`, `/api/v0/summary`, `/events/recent`, `/predictions`, `/calibration`, `/calendar`, `/cost`, `/decision/compare`) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |
-| `make ml-up` / `make ml-down` / `make ml-health` | Optional TimesFM 2.5 forecast sidecar (Docker, CPU only, `127.0.0.1:8100`, $0, ≈1.3 GiB RSS); the worker's `forecast.daily` (22:40 UTC Mon–Fri) registers `forecast.timesfm` + `forecast.persistence` predictions for the scorer to grade — nothing trades on them (docs/operations.md "Forecast sidecar") |
 
 If the worker is running, nothing needs to be triggered by hand: predictions are
 scored automatically once their horizon ends and the daily bar exists (a 60 h grace
@@ -115,9 +113,10 @@ A bare `nohup make worker &` dies with the host and nothing restarts it.
 | `sova macro-event run --event "what happened" [--symbols A,B] [--terms t1,t2] [--since-hours 36] [--max-calls 4] [--dry-run]` / `sova macro-event list` (`make macro-event EVENT="..." [DRY=1]`) | On-demand macro-event SOP (docs/strategies/macro-event.md): the stored events matching your words, open predictions by other agents and the latest 1d features for a fixed hedge universe (index, sector, rates, dollar, gold, defense, regions, TNA/TZA, SOXL/SOXS) go into ONE model call that returns bull-or-bear calls with a chain, a size, a horizon and a falsifier; valid calls are registered as predictions (`agent.macro_event`, scored like every other) and the report lands under `data/reports/macro-event/`. Run it when you catch news (an election result, a central-bank surprise, an escalation); `--dry-run` rolls everything back. Advisory, never an order | one Haiku call ≈ $0.03 |
 | `sova paper flatten <strategy>` | Close every open paper position of one strategy through the normal engine path (close decisions → orders; deferred to the next open when the market is closed and executed by `paper.fill`), then `sova paper promote <strategy> --to retired` to take it out of `paper-main`. Owner tool for a strategy holding positions nobody manages (S3) | free |
 | `sova bars-audit [--days 150] [--threshold 0.35]` (`make bars-audit`) | Close-to-close jumps that look like unadjusted splits or bad prints in the stored 1d bars; re-pull a hit with `sova bars <symbol> --days 400` (Alpaca history is split-adjusted since 2026-11-06) | free; instant |
+| `sova splits sync` / `sova splits list` | Look up stock splits for held / on-order / gapped equities and ETFs and apply each once to the stored bars and the paper ledger (also runs 03:10 and 13:10 UTC Mon–Fri and after each daily equity bar refresh); list what was applied | free; ~1 min |
 | `sova decision probe "<text>" \| --event <uuid>` / `sova decision shadow [--limit N]` / `sova decision compare [--days N] [--band 0.6]` (`make decision-probe TEXT=…`, `make decision-shadow`, `make decision-compare`) | Jev (TypeSafe) decision-model trial behind the `DecisionProvider` port: `probe` runs one state through Jev AND the LLM adapter; `shadow` answers the four triage pre-filter questions for triaged events and stores them next to triage's verdict (never changes it); `compare` prints importance correlation, ≥0.6-band precision/recall, type and injection-flag agreement, latency and cost per event, and Brier by importance band (docs/research/jev-typesafe-2026-10.md) | Jev ≈ $0.00005 and ~0.1 s per event (list price $0.042/M input tokens); probe's LLM side ≈ $0.002 |
-| `sova forecast run [--symbols A,B] [--horizon 5] [--provider timesfm\|persistence\|both] [--refresh] [--dry-run]` / `sova forecast show <symbol>` / `sova forecast health` (`make forecast-run`, `make forecast-show SYMBOL=…`, `make ml-health`) | Model-only forecasts behind the `ForecastProvider` port: TimesFM 2.5 in the `ml` sidecar and the persistence null each register one 5-session prediction per `forecast_core` name (direction from the median move vs a 0.5 % band, confidence = the model's probability of that outcome from its decile paths, 10–90 % band in attrs); `show` lists calls and outcomes; `health` probes the sidecar | $0; ≈ 0.2 s per series on CPU (9 names ≈ 1.5 s), bars refresh ≈ 5 s |
-| `sova forecast compare [--days N] [--symbols A,B] [--json]` (`make forecast-compare [DAYS=…] [SYMBOLS=…]`); also `GET /api/v0/forecast/compare?days=` and `GET /api/v0/forecast/gate` | The TimesFM-vs-null gate, like for like (ledger B36): per agent and per symbol over scored rows a **3-way Brier** from P(up/neutral/down) read off each model's stored decile paths, **CRPS** of the quantile path at the horizon (in % of the last close), 10–90 % band coverage and directional hit rate; the paired TimesFM − persistence difference with a bootstrap 90 % CI; the verdict `NOT_READY` (< 40 scored per agent) / `PASS` (both metrics better, CI excludes 0) / `FAIL`. With no scored rows yet it says so and lists the open predictions' standing labelled *unscored*. Computed on read, nothing stored; `sova forecast show <symbol>` prints each row's context, deciles at h, derived probabilities and the registered call (docs/research/forecast-timesfm-2026-10.md) | $0; instant |
+| `sova forecast run [--symbols A,B] [--horizon 5] [--refresh] [--dry-run]` / `sova forecast show <symbol>` (`make forecast-run`, `make forecast-show SYMBOL=…`) | Model-only forecasts behind the `ForecastProvider` port: the persistence baseline registers one 5-session prediction per `forecast_core` name (always `neutral`, confidence = its probability of staying inside the 0.5 % band, 10–90 % band in attrs); the worker's `forecast.daily` runs it at 22:40 UTC Mon–Fri; `show` lists calls and outcomes. The TimesFM sidecar that also ran here (`forecast.timesfm`) was removed on 2026-12-05; its stored rows stay (docs/operations.md "Forecast sidecar (removed 2026-12-05)") | $0; instant, bars refresh ≈ 5 s |
+| `sova forecast compare [--days N] [--symbols A,B] [--json]` (`make forecast-compare [DAYS=…] [SYMBOLS=…]`); also `GET /api/v0/forecast/compare?days=` and `GET /api/v0/forecast/gate` | The TimesFM-vs-null gate over the stored rows (TimesFM stopped writing on 2026-11-22, sidecar removed 2026-12-05), like for like (ledger B36): per agent and per symbol over scored rows a **3-way Brier** from P(up/neutral/down) read off each model's stored decile paths, **CRPS** of the quantile path at the horizon (in % of the last close), 10–90 % band coverage and directional hit rate; the paired TimesFM − persistence difference with a bootstrap 90 % CI; the verdict `NOT_READY` (< 40 scored per agent) / `PASS` (both metrics better, CI excludes 0) / `FAIL`. With no scored rows yet it says so and lists the open predictions' standing labelled *unscored*. Computed on read, nothing stored; `sova forecast show <symbol>` prints each row's context, deciles at h, derived probabilities and the registered call (docs/research/forecast-timesfm-2026-10.md) | $0; instant |
 
 Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10) —
 list prices, verify against your bill. Daily ceiling at the default cadence and the budget
@@ -194,7 +193,7 @@ Everything environment-dependent sits behind a port (hexagonal architecture):
 `MarketDataSource` (fallback chain ending in yfinance), `NewsSource`,
 `BrokerAdapter` (paper only; live adapters gated), `SchedulerPort`,
 `DecisionProvider` (typed choice / score / noul judgments: TypeSafe Jev or the LLM),
-`ForecastProvider` (quantile-path forecasts: the TimesFM 2.5 sidecar or the persistence null).
+`ForecastProvider` (quantile-path forecasts: the persistence baseline; the TimesFM sidecar adapter was removed 2026-12-05).
 A single PostgreSQL instance stores the relational core, the event knowledge
 graph (typed edge tables), embeddings (pgvector), and market bars. The audit
 chain is `document → claim → event → prediction → signal → decision → order →

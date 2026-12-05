@@ -1,9 +1,8 @@
-"""Forecast sidecar workstream (docs/research/deferred-for-host-limitations.md, TimesFM row):
-the ForecastProvider port over httpx.MockTransport (no sidecar, no network), the
-persistence null's arithmetic, the quantile -> direction/confidence mapping, the calendar
-horizon, the skip rules and prediction registration (rolled-back db_session, nonce
-instruments - lessons/0008), the worker wiring, and the compose/Dockerfile shape (parsed,
-no Docker)."""
+"""Forecast workstream: the ForecastProvider port, the persistence null's arithmetic, the
+quantile -> direction/confidence mapping, the calendar horizon, the skip rules and
+prediction registration (rolled-back db_session, nonce instruments - lessons/0008), the
+worker wiring, and the compose shape (parsed, no Docker). The TimesFM sidecar adapter and
+its tests were removed on 2026-12-05."""
 
 from __future__ import annotations
 
@@ -14,7 +13,6 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-import httpx
 import pytest
 import yaml
 from sqlalchemy import select
@@ -29,7 +27,6 @@ from sova.providers.forecast import (
     ForecastUnavailable,
     PersistenceProvider,
     Series,
-    TimesFMHTTPProvider,
     get_forecast_provider,
     normalise_quantiles,
     realized_vol,
@@ -41,35 +38,6 @@ from tests.conftest import requires_db
 REPO = Path(__file__).resolve().parents[2]
 SETTINGS = Settings(_env_file=None)
 LEVELS = list(DEFAULT_QUANTILES)
-
-
-def _body(series, horizon, model="google/timesfm-2.5-200m-pytorch@abc123def456", bump=0.0):
-    """A sidecar-shaped response: median drifts +bump %/step, deciles fan out around it."""
-    rows = []
-    for s in series:
-        last = s["values"][-1]
-        paths = {
-            f"{q:g}": [
-                last * (1 + bump / 100 * k + (q - 0.5) * 0.04 * math.sqrt(k))
-                for k in range(1, horizon + 1)
-            ]
-            for q in LEVELS
-        }
-        rows.append(
-            {"id": s["id"], "point": paths["0.5"], "mean": paths["0.5"], "quantiles": paths}
-        )
-    return {
-        "model": model,
-        "horizon": horizon,
-        "quantiles": LEVELS,
-        "series": rows,
-        "timing_ms": {"inference": 7},
-    }
-
-
-def _provider(handler, **kw) -> TimesFMHTTPProvider:
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    return TimesFMHTTPProvider("http://sidecar.test", client=client, sleep=lambda s: None, **kw)
 
 
 # ------------------------------------------------------------------ the port
@@ -91,124 +59,6 @@ def test_series_and_forecast_validate_their_shape():
     assert normalise_quantiles([0.9, 0.1]) == (0.1, 0.5, 0.9)
     with pytest.raises(ValueError):
         normalise_quantiles([1.0])
-
-
-def test_timesfm_request_and_response_mapping():
-    seen: list[dict] = []
-
-    def handler(request: httpx.Request):
-        assert request.url.path == "/forecast"
-        body = httpx.Response(200).json if False else None  # noqa: F841 (keeps linters quiet)
-        payload = __import__("json").loads(request.content)
-        seen.append(payload)
-        resp = _body(payload["series"], payload["horizon"], bump=0.5)
-        resp["series"].reverse()  # order in the reply must not matter
-        return httpx.Response(200, json=resp)
-
-    prov = _provider(handler)
-    series = [Series("SPY", [100.0, 101.0, 102.0]), Series("QQQ", [50.0, 51.0, 50.5])]
-    out = prov.forecast(series, horizon=3, quantiles=[0.1, 0.5, 0.9])
-    assert seen[0]["horizon"] == 3 and seen[0]["quantiles"] == [0.1, 0.5, 0.9]
-    assert [s["id"] for s in seen[0]["series"]] == ["SPY", "QQQ"]
-    assert (
-        seen[0]["series"][0]["values"] == [100.0, 101.0, 102.0]
-        and seen[0]["series"][0]["freq"] == "D"
-    )
-    assert [f.id for f in out] == ["SPY", "QQQ"]  # input order, not reply order
-    spy = out[0]
-    assert spy.horizon == 3 and spy.model.startswith("google/timesfm-2.5-200m-pytorch@")
-    assert prov.model == spy.model
-    assert spy.point == spy.quantiles[0.5] and spy.mean is not None
-    assert spy.at(1, 0.1) < spy.at(1, 0.5) < spy.at(1, 0.9)
-    assert spy.at(3, 0.5) == pytest.approx(102.0 * 1.015)
-
-
-def test_timesfm_retries_on_503_then_succeeds_and_gives_up():
-    calls: list[int] = []
-    sleeps: list[float] = []
-
-    def handler(request):
-        calls.append(1)
-        if len(calls) < 3:
-            return httpx.Response(503, json={"status": "loading"})
-        payload = __import__("json").loads(request.content)
-        return httpx.Response(200, json=_body(payload["series"], payload["horizon"]))
-
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    prov = TimesFMHTTPProvider(
-        "http://sidecar.test/", client=client, sleep=sleeps.append, base_delay=2.0
-    )
-    assert prov.url == "http://sidecar.test"
-    out = prov.forecast([Series("SPY", [1.0, 2.0, 3.0])], horizon=2)
-    assert len(out) == 1 and len(calls) == 3 and sleeps == [2.0, 4.0]
-    with pytest.raises(ForecastUnavailable, match="HTTP 503"):
-        _provider(lambda r: httpx.Response(503, json={"status": "loading"}), attempts=2).forecast(
-            [Series("SPY", [1.0, 2.0])], horizon=1
-        )
-
-
-def test_timesfm_network_error_and_bad_request_are_unavailable():
-    def refused(request):
-        raise httpx.ConnectError("refused")
-
-    with pytest.raises(ForecastUnavailable, match="unreachable"):
-        _provider(refused, attempts=2).forecast([Series("SPY", [1.0, 2.0])], horizon=1)
-    calls: list[int] = []
-
-    def rejected(request):
-        calls.append(1)
-        return httpx.Response(
-            422, json={"detail": [{"loc": ["body", "horizon"], "msg": "too big"}]}
-        )
-
-    with pytest.raises(ForecastUnavailable, match="rejected .*HTTP 422"):
-        _provider(rejected).forecast([Series("SPY", [1.0, 2.0])], horizon=1)
-    assert len(calls) == 1  # a 4xx is our bug: no retry
-
-
-def test_timesfm_malformed_bodies_are_unavailable():
-    s = [Series("SPY", [1.0, 2.0, 3.0])]
-    with pytest.raises(ForecastUnavailable, match="no series"):
-        _provider(lambda r: httpx.Response(200, json={"model": "m"})).forecast(s, horizon=1)
-    with pytest.raises(ForecastUnavailable, match="no forecast for 'SPY'"):
-        _provider(
-            lambda r: httpx.Response(200, json={"model": "m", "series": [{"id": "QQQ"}]})
-        ).forecast(s, horizon=1)
-    short = {
-        "model": "m",
-        "series": [{"id": "SPY", "quantiles": {f"{q:g}": [1.0] for q in LEVELS}}],
-    }
-    with pytest.raises(ForecastUnavailable, match="expected 2"):
-        _provider(lambda r: httpx.Response(200, json=short)).forecast(s, horizon=2)
-    missing = {"model": "m", "series": [{"id": "SPY", "quantiles": {"0.5": [1.0]}}]}
-    with pytest.raises(ForecastUnavailable, match="lacks quantiles"):
-        _provider(lambda r: httpx.Response(200, json=missing)).forecast(s, horizon=1)
-    with pytest.raises(ForecastUnavailable, match="not a JSON object"):
-        _provider(lambda r: httpx.Response(200, text="<html>")).forecast(s, horizon=1)
-
-
-def test_timesfm_batches_and_health():
-    posts: list[int] = []
-
-    def handler(request):
-        if request.url.path == "/health":
-            return httpx.Response(200, json={"status": "ok", "model": "repo@sha"})
-        posts.append(1)
-        payload = __import__("json").loads(request.content)
-        return httpx.Response(200, json=_body(payload["series"], payload["horizon"]))
-
-    prov = _provider(handler, batch=2)
-    out = prov.forecast([Series(f"S{i}", [1.0, 2.0]) for i in range(5)], horizon=1)
-    assert len(out) == 5 and len(posts) == 3
-    assert prov.health()["status"] == "ok" and prov.model == "repo@sha"
-    with pytest.raises(ForecastUnavailable, match="loading"):
-        _provider(lambda r: httpx.Response(503, json={"status": "loading"})).health()
-    with pytest.raises(ForecastUnavailable, match="unreachable"):
-
-        def down(request):
-            raise httpx.ConnectError("down")
-
-        _provider(down).health()
 
 
 # -------------------------------------------------------------- persistence
@@ -559,13 +409,8 @@ class FakeScheduler:
 def test_factory_and_job_registration():
     assert isinstance(get_forecast_provider(SETTINGS), PersistenceProvider)
     assert isinstance(get_forecast_provider(SETTINGS, "persistence"), PersistenceProvider)
-    with pytest.raises(ValueError, match="SOVA_FORECAST_URL"):
-        get_forecast_provider(SETTINGS, "timesfm")
-    with_url = Settings(_env_file=None, forecast_url="http://127.0.0.1:8100/")
-    prov = get_forecast_provider(with_url)
-    assert isinstance(prov, TimesFMHTTPProvider) and prov.url == "http://127.0.0.1:8100"
     with pytest.raises(ValueError, match="unknown forecast provider"):
-        get_forecast_provider(with_url, "kronos")
+        get_forecast_provider(SETTINGS, "timesfm")  # removed 2026-12-05
     assert SETTINGS.forecast_horizon_sessions == 5 and SETTINGS.forecast_universe == "forecast_core"
     sched = FakeScheduler()
     forecast_jobs.register_forecast_jobs(sched, SETTINGS)
@@ -577,13 +422,9 @@ def test_factory_and_job_registration():
     assert sched2.jobs["forecast.daily"][0] == "0 1 * * *"
     names = [p.name for p in forecast_jobs.forecast_providers(SETTINGS)]
     assert names == ["persistence"]
-    assert [p.name for p in forecast_jobs.forecast_providers(with_url)] == [
-        "persistence",
-        "timesfm",
-    ]
 
 
-def test_run_forecast_job_skips_timesfm_without_url_and_fails_when_the_sidecar_is_down(monkeypatch):
+def test_run_forecast_job_runs_the_baseline_and_fails_when_a_later_provider_is_down(monkeypatch):
     recorded: dict = {}
     monkeypatch.setattr(
         forecast_jobs,
@@ -603,63 +444,39 @@ def test_run_forecast_job_skips_timesfm_without_url_and_fails_when_the_sidecar_i
 
     out = forecast_jobs.run_forecast_job(None, SETTINGS, run_fn=fake_run)
     assert seen == [("persistence", 5, "forecast_core")]
-    assert (
-        out["persistence"]["counts"]["registered"] == 1
-        and "SOVA_FORECAST_URL" in out["timesfm"]["skipped"]
-    )
+    assert out["persistence"]["counts"]["registered"] == 1 and "timesfm" not in out
 
     class Down(ForecastProvider):
-        name = "timesfm"
+        name = "other"
         model = "?"
 
         def forecast(self, series, horizon, quantiles=None):
-            raise ForecastUnavailable("sidecar unreachable")
+            raise ForecastUnavailable("backend unreachable")
 
     def run_or_raise(session, provider, **kw):
-        if provider.name == "timesfm":
+        if provider.name == "other":
             return provider.forecast([], 1)
         return SimpleNamespace(as_dict=lambda: {"provider": provider.name})
 
-    with_url = Settings(_env_file=None, forecast_url="http://127.0.0.1:8100")
     with pytest.raises(JobFailed) as exc:
         forecast_jobs.run_forecast_job(
-            None, with_url, providers=[PersistenceProvider(), Down()], run_fn=run_or_raise
+            None, SETTINGS, providers=[PersistenceProvider(), Down()], run_fn=run_or_raise
         )
     assert exc.value.output["persistence"] == {"provider": "persistence"}  # the null's writes stand
-    assert "unreachable" in exc.value.output["timesfm"]["error"]
+    assert "unreachable" in exc.value.output["other"]["error"]
 
 
 # ------------------------------------------------------------------- compose
-def test_compose_ml_service_is_profiled_loopback_only_and_pinned():
+def test_compose_has_no_forecast_sidecar_and_publishes_loopback_only():
     compose = yaml.safe_load((REPO / "compose.yaml").read_text())
-    ml = compose["services"]["ml"]
-    assert ml["profiles"] == ["ml"] and ml["restart"] == "unless-stopped"
-    assert ml["build"] == {"context": "./docker", "dockerfile": "ml.Dockerfile"}
-    assert all(str(p).startswith("127.0.0.1:") for p in ml["ports"]), ml["ports"]
-    assert "timesfm_weights:/weights" in ml["volumes"] and "timesfm_weights" in compose["volumes"]
-    assert ml["deploy"]["resources"]["limits"]["memory"] == "4g"
-    assert ml["environment"]["HF_HOME"] == "/weights" and "healthcheck" in ml
-    # the sidecar URL is the WORKER's setting (M2): on the worker service, not on ml itself
-    assert "SOVA_FORECAST_URL" not in ml["environment"]
+    # the TimesFM `ml` sidecar, its weights volume and the worker URL override: removed 2026-12-05
+    assert "ml" not in compose["services"] and "timesfm_weights" not in compose["volumes"]
     worker = compose["services"]["worker"]
-    # sidecar off by default since 2026-11-22 (ledger R63): blank unless the owner opts in
-    assert worker["environment"]["SOVA_FORECAST_URL"] == "${SOVA_WORKER_FORECAST_URL:-}"
+    assert "SOVA_FORECAST_URL" not in worker["environment"]
     assert "ports" not in worker  # the worker serves nothing
     # every published port in the stack is bound to the loopback interface
-    for name in ("db", "api", "ollama", "ml"):
+    for name in ("db", "api", "ollama"):
         ports = compose["services"][name]["ports"]
         assert ports and all(str(p).startswith("127.0.0.1:") for p in ports), (name, ports)
-    env_example = (REPO / ".env.example").read_text()
-    assert "http://127.0.0.1:8100" in env_example and "http://ml:8000" in env_example
-    assert "SOVA_WORKER_FORECAST_URL=" in env_example
-    # TimesFM 3.0 since 2026-11-02 (ledger B40 resolved): non-commercial weights accepted for
-    # this paper-only personal project; the licence condition must stay in the Dockerfile header
-    dockerfile = (REPO / "docker/ml.Dockerfile").read_text()
-    assert "timesfm[torch]==3.0.2" in dockerfile and "download.pytorch.org/whl/cpu" in dockerfile
-    assert "timesfm[torch]==2.0.2" not in dockerfile.split("RUN pip install", 1)[1]
-    assert "TIMESFM_REPO_ID=google/timesfm-3.0-pytorch" in dockerfile
-    assert "Non-Commercial" in dockerfile and "IF SOVA EVER GOES COMMERCIAL OR HOSTED" in dockerfile
-    assert "FROM python:3.12-slim" in dockerfile
-    app = (REPO / "docker/ml/app.py").read_text()
-    assert "google/timesfm-3.0-pytorch" in app and "TimesFM3Evaluator" in app
-    assert 'DEVICE = "cpu"' in app and 'LICENSE = "non-commercial (TimesFM 3.0)"' in app
+    assert "dbdata17" in compose["volumes"]
+    assert "FORECAST_URL" not in (REPO / ".env.example").read_text()

@@ -23,13 +23,14 @@ computation from Saturday 2026-10-31 in `tests/test_scheduler_cron.py`.
 | 02:05 / 11:05 / 22:05 | `intelligence.pass`: ONE sequential job (2026-11-07, S1) — **since 2026-11-21 it starts with `prescore`** (Jev scores every fresh untriaged event, ≤2,000 per pass, ≈ $0.10) and triage takes the ≤150 highest-ranked events of the last 48 h, not the newest (see "Triage selection, swarm queue and order expiry"); then triage of ≤150 untriaged events (≈ $0.37 per full pass) → embeddings (≤500), duplicate collapse, history links → research swarms (≤2 per pass, ≈ $0.14 each; highest triage importance first, items queued > 36 h expire; lessons/0019) → Jev decision shadow (one call per triaged event, ≈ $0.00005, only with a TypeSafe key). Each step records its own agent run (`triage.job`, `embeddings.job`, `swarm.consumer`, `decision.shadow.job`); a failing step is recorded and the next still runs | `SOVA_CRON_TRIAGE`, `SOVA_TRIAGE_LIMIT`, `SOVA_EMBED_LIMIT`, `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_MAX_AGE_H` | `sova triage --limit N` / `make embed` / `sova swarm --max N` / `sova decision shadow` |
 | 00:10 daily | crypto + forex daily bars | `SOVA_CRON_BARS_24X7_DAILY` | `sova bars <symbol>` |
 | 05 past every 4 h | crypto + forex hourly bars | `SOVA_CRON_BARS_24X7` | `sova bars <symbol> --timeframe 1h` |
+| 03:10 and 13:10 Mon–Fri | `corporate.actions`: stock splits for held / on-order / gapped equities and ETFs, applied once to stored bars and the paper ledger (before the NSE and US opens; also runs inside `bars.us` / `bars.in` right after the refresh) | `SOVA_CRON_CORPORATE_ACTIONS` | `sova splits sync` |
 | 10:15 Mon–Fri | India daily bars (after NSE close) | `SOVA_CRON_BARS_IN` | `sova bars <symbol>` |
 | 10:19 Mon–Fri | `paper.fill.nse`: NSE/BSE deferred orders, filled at that session's open right after `bars.in` (2026-11-22; before 2026-11-21 India orders had no slot and never filled) | — | `sova paper fill` |
 | 21:20 Mon–Fri | `paper.fill.us`: US deferred orders, filled at that session's open right after `bars.us` | — | `sova paper fill` |
 | 14:35 Mon–Fri | `paper.fill`: reconcile broker fills, cancel deferred orders older than `SOVA_PAPER_ORDER_MAX_AGE_DAYS` (5), submit the rest at the open | — | `sova paper fill` |
 | 21:15 Mon–Fri | US daily bars | `SOVA_CRON_BARS_US` | `sova bars <symbol>` (paper run/score also backfill on demand) |
 | 21:30 Mon–Fri | `paper.run`: one strategy tick for every strategy in `paper` status | — | `make paper-run STRATEGY=<key>` |
-| 22:40 Mon–Fri | `forecast.daily`: TimesFM 2.5 (when the `ml` sidecar is up) + persistence-null forecasts for the `forecast_core` universe, registered as scoreable predictions; no LLM, $0 (see "Forecast sidecar") | `SOVA_CRON_FORECAST`, `SOVA_FORECAST_URL` | `make forecast-run` (`sova forecast run`) |
+| 22:40 Mon–Fri | `forecast.daily`: persistence-baseline forecasts for the `forecast_core` universe, registered as scoreable predictions; no LLM, $0 (the TimesFM sidecar that also ran here was removed, see "Forecast sidecar (removed 2026-12-05)") | `SOVA_CRON_FORECAST` | `make forecast-run` (`sova forecast run`) |
 | 23:00 daily | score matured predictions, calibration | `SOVA_CRON_SCORE` | `make score` |
 
 Why three passes a day and not forty-eight (owner question: "at $3–10/day, once a day
@@ -167,8 +168,7 @@ after a crash or a host reboot (a deliberate `stop` sticks); runs as **your uid:
 (`user: "${SOVA_UID}:${SOVA_GID}"`, exported by the Makefile from `id -u` / `id -g`) so
 everything it writes into `./data` is yours; `env_file: .env` (the owner's keys and
 `AWS_PROFILE`; the repo-root file must exist) with `SOVA_DATABASE_URL` overridden to the
-in-network `db:5432` and `SOVA_FORECAST_URL=http://ml:8000` (the sidecar's compose-network
-name); `~/.aws` mounted read-only at `/aws` with `AWS_SHARED_CREDENTIALS_FILE=/aws/credentials`
+in-network `db:5432`; `~/.aws` mounted read-only at `/aws` with `AWS_SHARED_CREDENTIALS_FILE=/aws/credentials`
 and `AWS_CONFIG_FILE=/aws/config` so boto3 finds the headless `sova-worker` profile without
 a home directory (`HOME=/tmp/home` gives yfinance/botocore a writable cache dir); `./data`
 mounted at `/app/data` so `data/reports/*` and `data/worker-heartbeat.json` persist on the
@@ -366,89 +366,45 @@ Bedrock bill matches that, lower the row in `backend/sova/intelligence/cost.py` 
 — until then `sova cost` over-estimates Haiku 5.5 spend by up to 10x, which is the safe direction for
 the budget guard.
 
-## Forecast sidecar (TimesFM 2.5; optional, $0)
+## Forecast sidecar (removed 2026-12-05)
 
-**2026-11-22: switched off (ledger R63).** The sidecar is stopped and the worker's URL is blank (`SOVA_WORKER_FORECAST_URL` in `.env`, read by compose.yaml), so `forecast.daily` writes the persistence baseline only. To bring it back: `make ml-up`, set `SOVA_WORKER_FORECAST_URL=http://ml:8000`, `make worker-restart`. Where the text below says compose.yaml hard-codes `http://ml:8000`, read that variable instead.
+**What it was.** A CPU-only container (compose profile `ml`, `docker/ml.Dockerfile`,
+`docker/ml/app.py`, `127.0.0.1:8100`) serving Google's TimesFM (2.5 from 2026-10-31, 3.0 from
+2026-11-02, non-commercial weights) behind the `ForecastProvider` port. The worker's
+`forecast.daily` registered its 5-session calls as agent `forecast.timesfm` next to the
+persistence baseline.
 
-What it is: a CPU-only container (`compose.yaml` profile `ml`; `docker/ml.Dockerfile`,
-`docker/ml/app.py`) serving Google's TimesFM 2.5 (200M parameters, Apache-2.0) on
-`127.0.0.1:8100` — loopback only, never widen it; from the worker container the address is
-`http://ml:8000`. It exists because this host's glibc 2.26 cannot run current torch
-(docs/research/deferred-for-host-limitations.md). No API, no key, no per-call cost: the
-weights (925 MB) sit in the `timesfm_weights` volume.
+**Why it went.** It failed both tests: the 5-session gate against the persistence baseline
+(`sova forecast compare`) and the 12/24-month range study (ledger R58, R63). The owner switched
+it off on 2026-11-22 and asked for the leftovers to be removed on 2026-12-05.
 
-Start, stop, enable:
-- `make ml-up` builds the image (plain `docker build`: this host's buildx is older than the
-  0.17 that `compose up --build` needs) and starts the service. The first start downloads the
-  weights (4 s on this network, minutes elsewhere) and loads the model (~11 s). `make ml-health`
-  (`sova forecast health`) prints `OK … model …` when it is ready; `make ml-logs` shows the load
-  and one timing line per request. Restart policy `unless-stopped`: it comes back after a
-  reboot like the db.
-- `make ml-down` stops it; the weights stay. `docker compose --profile ml down -v` would delete
-  them too (they re-download on the next start).
-- Point Sova at it — two readers, two addresses, set in two different places:
-  - the **host CLI** (`make forecast-run`, `sova forecast run|health`) reads `.env`: set
-    `SOVA_FORECAST_URL=http://127.0.0.1:8100` (the sidecar's loopback port);
-  - the **compose worker** does not use that line at all: `compose.yaml` sets
-    `SOVA_FORECAST_URL=http://ml:8000` in the worker service's `environment:` (which overrides
-    `env_file`), the sidecar's name on the compose network. It needs the `ml` service running
-    (`make ml-up`; both come back after a reboot). With `ml` down the 22:40 `forecast.daily`
-    run is recorded **failed** with the persistence null's predictions kept; with the worker
-    env unset (it never is in compose) TimesFM would be recorded `skipped`.
-  A blank host URL means `sova forecast run` registers only the persistence null.
+**What was removed.** The `ml` compose service and `timesfm_weights` volume, `docker/`,
+`make ml-up|ml-down|ml-logs|ml-health`, `sova forecast health`, `--provider timesfm|both`,
+`--url`, `backend/sova/providers/forecast/timesfm_http.py`, the settings `SOVA_FORECAST_URL`,
+`SOVA_WORKER_FORECAST_URL`, `SOVA_FORECAST_TIMEOUT_S` (a leftover line in `.env` is ignored)
+and `scripts/research/timesfm_long_horizon.py`.
 
-Footprint (measured 2026-10-31, 16-core host): image 970 MB; RSS ≈ 1.3 GiB idle and after
-inference, memory limit 4 GiB, 4 torch threads; 9 daily series × 5 steps in 1.5 s (≈ 170 ms per
-series), 2 series in 0.85 s; cold start 10.7 s with cached weights.
+**What stays.**
+- Every stored `forecast.timesfm` prediction, score and agent row. `sova forecast compare`,
+  `sova forecast show <symbol>`, `sova score --by agent`, `GET /api/v0/forecast/compare` and
+  `GET /api/v0/forecast/gate` still read them (`--model google/timesfm-3.0` splits by model).
+- The persistence baseline: `forecast.daily` at 22:40 UTC Mon–Fri (`SOVA_CRON_FORECAST`) and
+  `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [REFRESH=1] [DRY=1]` register
+  `forecast.persistence` calls for the `forecast_core` universe, `SOVA_FORECAST_HORIZON_SESSIONS`
+  (5) sessions out. Nothing trades on them.
+- The `ForecastProvider` port (`backend/sova/providers/forecast/base.py`) and the like-for-like
+  evaluator (`intelligence/forecast_eval.py`), so another forecaster can be added and judged
+  the same way: subclass the port, add it to `get_forecast_provider` and to
+  `worker/forecast_jobs.forecast_providers`.
+- The write-ups: docs/research/forecast-timesfm-2026-10.md (the 5-session gate and the 2.5 →
+  3.0 swap), docs/research/timesfm-long-horizon-2026-11.md (the 12/24-month study),
+  lessons/0017.
 
-What runs: `forecast.daily` at 22:40 UTC Mon–Fri (`SOVA_CRON_FORECAST`), after `bars.us`. It
-takes the `forecast_core` universe (`universes.yaml`: SPY, QQQ, IWM, XLE, GLD, TLT, BTC-USD,
-^NSEI, RELIANCE.NS, CL=F — only names with ≥ 300 stored daily bars; CL=F is skipped until its
-history is backfilled), hands the last 1,024 closes of each to every provider and registers one
-prediction per name per agent: `forecast.persistence` (always — the null: flat median, bands from
-60-day realized vol) and `forecast.timesfm` (when the URL is set). A prediction is a `live`
-claim `SOVA_FORECAST_HORIZON_SESSIONS` (5) sessions out on the instrument's own calendar:
-direction `up`/`down` when the median move is at least 0.5 % (the scorer's neutral band),
-`neutral` otherwise; confidence = the model's own probability of that graded outcome read from
-its decile paths at the horizon (so a directional call is always ≥ 0.5 and a wider band lowers
-it); the 10–90 % band and the full decile paths in `attrs`; a `market.forecast_run` event as the
-cited evidence (model-only, no news). Names whose last close is more than 4 days old are skipped
-rather than forecast from a stale anchor; a second run on the same session is a no-op
-(`duplicates`). If the URL is set and the sidecar does not answer, the run is marked `failed`
-with the null's predictions kept. No LLM is involved, so the budget guard does not apply.
-
-How to read it: `sova forecast show SPY` lists both agents' calls with outcomes once scored.
-`make score` (`sova score --by agent`) grades them with every other agent after the horizon
-ends and the daily bar exists; the calibration table (`GET /api/v0/calibration`) then carries
-`forecast.timesfm` and `forecast.persistence` rows. That is the gate: TimesFM gets a reader
-(risk overlay, swarm input) only when its Brier and reliability beat the persistence null over a
-meaningful sample — the null is the climatology baseline, always `neutral` with confidence =
-P(stays inside the band). Nothing reads these forecasts yet.
-
-Manual: `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [PROVIDER=timesfm|persistence|both]
-[REFRESH=1] [DRY=1]` (`sova forecast run …`); `REFRESH=1` pulls the last 60 days of 1d bars
-through the market-data chain first so the forecast anchors on today's close.
-
-**2026-11-02 — the sidecar now serves TimesFM 3.0** (ledger B40 → R27; details and the
-2.5-vs-3.0 comparison in docs/research/forecast-timesfm-2026-10.md "2026-11-02: TimesFM 3.0").
-`docker/ml.Dockerfile` pins `timesfm[torch]==3.0.2`, `TIMESFM_REPO_ID=google/timesfm-3.0-pytorch`
-(0.3B parameters, 1.32 GB `model.safetensors`, hard cap 15 360 context points; the sidecar keeps the
-1024-point window so inputs are identical to the 2.5 era). Everything above still applies — same
-`make ml-up` / `ml-health` / `ml-logs`, same `127.0.0.1:8100` and `http://ml:8000`, same request
-and response JSON (only `mean` is now `null`: 3.0 has no mean head) — with these differences:
-`make ml-health` prints `google/timesfm-3.0-pytorch@43046b85ec22 (timesfm 3.0.2, torch 2.14.1+cpu, 4
-threads)`; `GET /health` additionally reports `license: "non-commercial (TimesFM 3.0)"`, `device`,
-`model_max_context`, `input_patch_len`/`output_patch_len` and the inference options; first start
-downloads 1.32 GB (6.9 s here) and loads in ~14 s; RSS ≈ 1.5 GiB (was ≈ 1.05–1.3 GiB); 9 series ×
-5 steps ≈ 1.45 s. The 925 MB 2.5 snapshot stays in the `timesfm_weights` volume (rollback is
-`git checkout` of the two docker files + `make ml-up`, or `docker tag fin-claude-ml:timesfm-2.5
-fin-claude-ml:latest` + `docker compose --profile ml up -d --no-build ml`).
-**Licence condition (owner decision 2026-11-02):** the 3.0 weights are under the TimesFM
-Non-Commercial License v1.0 — "freely available for your non-commercial and non-production use";
-Sova is one person's paper-only research, which qualifies. **If Sova ever goes commercial or
-hosted, switch the sidecar first** to Google Cloud's managed TimesFM (BigQuery ML / Vertex) or back
-to the Apache-2.0 2.5 weights. The Dockerfile header carries the same text; `/health` carries the
-`license` field so a monitor can refuse to start a hosted deployment on it.
+**To bring it back.** Commit `7c980f6` is the last one with the sidecar: `git show
+7c980f6:docker/ml.Dockerfile`, `7c980f6:docker/ml/app.py`,
+`7c980f6:backend/sova/providers/forecast/timesfm_http.py`, and that commit's
+docs/operations.md section "Forecast sidecar (TimesFM 2.5; optional, $0)" for the how-to. The
+3.0 weights carry the TimesFM Non-Commercial License v1.0: not for a commercial or hosted Sova.
 
 ## One scheduler: the compose worker. `sova gateway` is the viewer (2026-11-08, S8)
 
@@ -525,7 +481,7 @@ configured bind as `api bind` (FAIL when non-loopback and ungated). `make api` s
 Nothing updates itself. The cadence is monthly, on a weekend, with the worker paused:
 
 1. `make deps-outdated` — lists outdated Python packages (uv), dashboard packages (pnpm) and
-   the pinned Docker base/sidecar versions to check by hand.
+   the pinned Docker base image versions to check by hand.
 2. Python: `cd backend && uv lock --upgrade && uv sync`, then `make lint` and the full suite.
    Pin-sensitive packages: `yfinance` (API churn, see lessons), `alpaca-py`, `boto3`
    (new Bedrock model ids), `apscheduler` (cron semantics, lessons/0015), `sqlalchemy`/`alembic`.
@@ -542,12 +498,15 @@ Nothing updates itself. The cadence is monthly, on a weekend, with the worker pa
      back to `timesfm[torch]==2.0.2` + `google/timesfm-2.5-200m-pytorch` BEFORE any commercial or
      hosted use). See "Forecast sidecar" (dated note) and ledger R27. `make deps-outdated` still
      greps the `timesfm[torch]==` pin.
+   - **2026-12-05 update (supersedes both notes above):** the sidecar, `docker/ml.Dockerfile`
+     and `make ml-up` were removed; there is no TimesFM pin any more. The containers to bump by
+     hand are the Postgres/pgvector image tag (compose.yaml) and `backend/Dockerfile`'s base.
 5. After any upgrade: `sova doctor --llm`, `make worker-restart`, watch `make worker-status`
    through one full weekday of jobs.
 
 ## Run shapes cheat-sheet (2026-11-02)
 
-Docker's role: Postgres (`db`), the scheduler (`worker`) and the TimesFM sidecar (`ml`) are
+Docker's role: Postgres (`db`) and the scheduler (`worker`) are
 containers with `restart: unless-stopped`. That policy only works if the Docker daemon itself
 starts at boot (`sudo systemctl enable docker`, done on the dev host 2026-11-02). "Unless
 stopped" means: a container you stopped on purpose (`make worker-down`, `docker compose stop`)
@@ -563,14 +522,14 @@ sova setup                      # db container, migrations, seed, check-llm, das
 sova doctor                     # all OK/WARN, no FAIL
 ```
 Then pick ONE scheduler shape:
-- **Always-on (recommended):** `make worker-up` (+ `make ml-up` for forecasts). Survives
+- **Always-on (recommended):** `make worker-up`. Survives
   reboots. Add `sova gateway` in tmux whenever you want the UI on
   http://127.0.0.1:8000; stop it with Ctrl-C without affecting the schedule.
 - **Everything in one terminal:** `sova gateway` in tmux (needs the compose worker down:
   `make worker-down`). Killing it stops the schedule too; nothing survives a reboot.
 
 **B. Restart after you stopped it (same machine).**
-- Stopped with `make worker-down` → `make worker-up` (and `make ml-up` if you stopped `ml`).
+- Stopped with `make worker-down` → `make worker-up`.
 - Stopped a `sova gateway` with Ctrl-C → run `sova gateway` again.
 - Only `.env` changed → `make worker-restart` (no rebuild). Code changed → `make worker-up`.
 
@@ -595,6 +554,15 @@ swarm has not reached yet (an election result, a central-bank surprise, an escal
 bars that look like unadjusted splits or bad prints; re-pull a hit with
 `sova bars <symbol> --days 400` (Alpaca history is split-adjusted since 2026-11-06). Run it
 after any bars backfill; `^VIX` and the 3x ETFs showing up on a crash day is normal.
+
+Splits (2026-12-05, lessons/0025): `sova splits sync` asks yfinance for the split record of
+every equity / ETF that is held, on order or shows such a jump in the last 10 days, and applies
+each new split (ex-date within 45 days) once: re-pulls the stored bars, scales what is still on
+the old share basis, scales open lots / positions / orders placed before the ex-date, cancels
+orders sized against the unadjusted holding, and writes a `corporate_actions` row plus an
+audit entry. Fills are never rewritten. `sova splits list` shows what was applied. The same
+sync runs after every daily equity bar refresh and at 03:10 / 13:10 UTC. Not handled:
+dividends, mergers, symbol changes, splits older than 45 days (re-pull bars by hand).
 
 Code changes to the worker (jobs, risk engine, adapters) need `make worker-up` (rebuilds the
 image); `make worker-restart` only re-reads `.env`.

@@ -87,7 +87,7 @@ RUN_EVENT_TYPE = "market.forecast_run"
 UNIVERSE_KEY = "forecast_core"
 UNIVERSES_PATH = Path(__file__).resolve().parents[1] / "knowledge" / "seed" / "universes.yaml"
 MIN_HISTORY_BARS = 300
-CONTEXT_BARS = 1024  # sidecar context window (TIMESFM_MAX_CONTEXT); the null uses its own
+CONTEXT_BARS = 1024  # closes offered to a provider (what TimesFM saw); the null uses its own
 MAX_STALE = timedelta(days=4)  # Friday close is still fresh on a Monday-evening run
 MIN_CONFIDENCE, MAX_CONFIDENCE = 0.05, 0.95
 BAND_PCT = NEUTRAL_BAND_PCT

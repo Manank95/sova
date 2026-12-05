@@ -1,6 +1,11 @@
 # Can TimesFM give a useful 1–2 year range for VTI/VOO-type funds? (2026-11-21)
 
 Offline research study. Nothing here trades, registers a prediction or changes Sova's code.
+
+> **Removed 2026-12-05:** the forecast sidecar and `scripts/research/timesfm_long_horizon.py`
+> are no longer in the repository; both are in git history at commit `7c980f6`
+> (docs/operations.md "Forecast sidecar (removed 2026-12-05)"). The results below stand.
+
 Reproduce with `scripts/research/timesfm_long_horizon.py` (header says how). All numbers below
 are from one run on 2026-11-21 against the running sidecar
 (`google/timesfm-3.0-pytorch@43046b85ec22`, CPU, context cap 1,024, max horizon 128, deciles

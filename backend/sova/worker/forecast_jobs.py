@@ -3,11 +3,12 @@ bars job (21:15) and the 22:05/22:20/22:25 LLM passes, forecast the `forecast_co
 universe `forecast_horizon_sessions` sessions ahead and register the calls as predictions
 (intelligence/forecast_agent.py). No LLM, so no budget guard; a few seconds of DB work.
 
-Two agents per run: the persistence null (`forecast.persistence`, always) and TimesFM 2.5
-(`forecast.timesfm`) when `SOVA_FORECAST_URL` points at the `ml` compose sidecar
-(`make ml-up`; docs/research/deferred-for-host-limitations.md). A blank URL records
-`skipped` for TimesFM; a URL that does not answer raises `JobFailed` after the null's
-predictions were written, so the run shows `failed` with the null's output kept.
+One agent per run today: the persistence baseline (`forecast.persistence`). The TimesFM
+sidecar agent (`forecast.timesfm`) was switched off on 2026-11-22 and its code removed on
+2026-12-05 (docs/operations.md "Forecast sidecar (removed 2026-12-05)"); its stored rows
+stay. The loop below still takes any list of `ForecastProvider`s, baseline first: a later
+provider that cannot answer raises `JobFailed` after the baseline's predictions were
+written, so the run shows `failed` with the baseline's output kept.
 """
 
 from __future__ import annotations
@@ -18,28 +19,18 @@ from typing import Any
 
 from sova.config import Settings, get_settings
 from sova.providers.base import SchedulerPort
-from sova.providers.forecast import (
-    ForecastProvider,
-    ForecastUnavailable,
-    PersistenceProvider,
-    TimesFMHTTPProvider,
-)
+from sova.providers.forecast import ForecastProvider, ForecastUnavailable, PersistenceProvider
 from sova.worker.jobs import JobFailed, _record_run
 
 log = logging.getLogger("sova.jobs.forecast")
 
 JOB_KEY = "forecast.daily"
-TIMESFM_SKIP = "SOVA_FORECAST_URL not set; persistence null only (make ml-up, then set the URL)"
 
 
 def forecast_providers(settings: Settings) -> list[ForecastProvider]:
-    """The null first (it never fails), then TimesFM when the sidecar URL is configured."""
-    providers: list[ForecastProvider] = [PersistenceProvider()]
-    if settings.forecast_url:
-        providers.append(
-            TimesFMHTTPProvider(settings.forecast_url, timeout=settings.forecast_timeout_s)
-        )
-    return providers
+    """What the daily job runs: the persistence baseline (it never fails). Append another
+    forecaster here, after the baseline, to have it registered and scored alongside."""
+    return [PersistenceProvider()]
 
 
 def run_forecast_job(
@@ -58,8 +49,6 @@ def run_forecast_job(
         "horizon": s.forecast_horizon_sessions,
         "universe": s.forecast_universe,
     }
-    if not s.forecast_url:
-        out["timesfm"] = {"skipped": TIMESFM_SKIP}
     failures: list[str] = []
     for provider in providers if providers is not None else forecast_providers(s):
         try:
@@ -82,7 +71,7 @@ def run_forecast_job(
 
 
 def job_forecast_daily() -> None:
-    _record_run(JOB_KEY, "Daily forecast (TimesFM 2.5 + persistence null)", run_forecast_job)
+    _record_run(JOB_KEY, "Daily forecast (persistence baseline)", run_forecast_job)
 
 
 def register_forecast_jobs(scheduler: SchedulerPort, settings: Settings | None = None) -> None:

@@ -1573,43 +1573,22 @@ def cmd_worker(args: argparse.Namespace) -> int:
 
 
 def cmd_forecast(args: argparse.Namespace) -> int:
-    """`sova forecast run|show|health|compare`: model-only forecasts (TimesFM 2.5 sidecar +
-    the persistence null) registered as predictions the scorer grades; `show <symbol>` lists
-    them with the evaluator's reading (context, deciles at h, P(up/neutral/down), the call)
-    and outcomes; `health` probes the sidecar; `compare [--days N] [--symbols A,B]` is the
-    like-for-like TimesFM-vs-null table (3-way Brier, CRPS, coverage, paired difference) and
-    the gate verdict (intelligence/forecast_agent.py, intelligence/forecast_eval.py)."""
+    """`sova forecast run|show|compare`: model-only forecasts (the persistence baseline;
+    the TimesFM sidecar was removed on 2026-12-05) registered as predictions the scorer
+    grades; `show <symbol>` lists them with the evaluator's reading (context, deciles at h,
+    P(up/neutral/down), the call) and outcomes; `compare [--days N] [--symbols A,B]` is the
+    like-for-like table over every stored forecast agent, the historical `forecast.timesfm`
+    rows included (3-way Brier, CRPS, coverage, paired difference), and the gate verdict
+    (intelligence/forecast_agent.py, intelligence/forecast_eval.py)."""
     import json
 
     from sova.intelligence.forecast_agent import run_forecast, show_forecasts, universe_symbols
 
     if args.action == "compare":
         return _forecast_compare(args)
-    from sova.providers.forecast import (
-        ForecastUnavailable,
-        PersistenceProvider,
-        TimesFMHTTPProvider,
-    )
-    from sova.providers.forecast.timesfm_http import DEFAULT_URL
+    from sova.providers.forecast import ForecastUnavailable, get_forecast_provider
 
     settings = get_settings()
-    if args.action == "health":
-        prov = TimesFMHTTPProvider(args.url or settings.forecast_url or DEFAULT_URL, timeout=10.0)
-        try:
-            body = prov.health()
-        except ForecastUnavailable as exc:
-            print(f"FAIL {exc}")
-            return 1
-        if args.json:
-            print(json.dumps(body, indent=2, default=str))
-        else:
-            print(
-                f"OK {prov.url}: {body.get('model')} (timesfm {body.get('timesfm')}, torch "
-                f"{body.get('torch')}, {body.get('threads')} threads); "
-                f"load {body.get('load_seconds')}s, {body.get('forecasts_served')} forecasts served"
-            )
-        return 0
-
     if args.action == "show":
         if not args.symbol:
             print("show needs a symbol: sova forecast show SPY")
@@ -1675,18 +1654,7 @@ def cmd_forecast(args: argparse.Namespace) -> int:
     if not symbols:
         symbols = universe_symbols(settings.forecast_universe)
     horizon = args.horizon or settings.forecast_horizon_sessions
-    which = args.provider or ("both" if settings.forecast_url else "persistence")
-    providers = []
-    if which in ("both", "persistence"):
-        providers.append(PersistenceProvider())
-    if which in ("both", "timesfm"):
-        url = args.url or settings.forecast_url
-        if not url:
-            print(
-                "SOVA_FORECAST_URL is not set (or pass --url); start the sidecar with `make ml-up`"
-            )
-            return 2
-        providers.append(TimesFMHTTPProvider(url, timeout=settings.forecast_timeout_s))
+    providers = [get_forecast_provider(settings, args.provider)]
     rc = 0
     with session_scope() as session:
         if args.refresh:
@@ -1764,7 +1732,8 @@ def _fmt(v, spec: str = ".3f", none: str = "-") -> str:
 
 
 def _forecast_compare(args: argparse.Namespace) -> int:
-    """`sova forecast compare [--days N] [--symbols A,B] [--json]`: TimesFM vs the persistence
+    """`sova forecast compare [--days N] [--symbols A,B] [--json]`: the stored TimesFM rows
+    (agent `forecast.timesfm`, no longer produced since 2026-11-22) vs the persistence
     null like for like (intelligence/forecast_eval.py) - per-agent and per-symbol 3-way Brier,
     CRPS, 10-90 % coverage and directional hit rate over scored rows, the paired difference
     with a bootstrap 90 % CI, the gate verdict, and the open predictions' standing labelled
@@ -2156,6 +2125,41 @@ def cmd_bars_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_splits(args: argparse.Namespace) -> int:
+    """`sova splits sync`: look up splits for held / on-order / gapped equities and ETFs and
+    apply each once to the stored bars and the paper ledger. `sova splits list`: what was
+    applied (sova/execution/corporate_actions.py, lessons/0025)."""
+    from sqlalchemy import select
+
+    from sova.execution import corporate_actions
+    from sova.ingestion.registry import build_market_data
+    from sova.models import CorporateAction, Instrument
+
+    with session_scope() as session:
+        if args.action == "sync":
+            out = corporate_actions.sync(session, chain=build_market_data(get_settings()))
+            print(f"checked {out['checked']} instruments; applied {len(out['applied'])}")
+            for a in out["applied"]:
+                print(
+                    f"  {a['symbol']} {a['ex_date']} x{a['ratio']}: lots={a['lots']} "
+                    f"positions={len(a['positions'])} orders scaled={a['orders_scaled']} "
+                    f"cancelled={a['orders_cancelled']} bars={a['bars']}"
+                )
+            for sym, err in out["errors"].items():
+                print(f"  {sym}: lookup failed: {err}")
+            return 0
+        rows = session.execute(
+            select(CorporateAction, Instrument.symbol)
+            .join(Instrument, Instrument.id == CorporateAction.instrument_id)
+            .order_by(CorporateAction.ex_date)
+        ).all()
+        for action, symbol in rows:
+            print(f"{symbol:<12}{action.ex_date}  x{action.ratio:f}  applied {action.applied_at}")
+        if not rows:
+            print("no splits applied")
+    return 0
+
+
 def cmd_calls(args: argparse.Namespace) -> int:
     """`sova calls report [--since YYYY-MM-DD] [--calls]`: per source agent, the calls the
     paper call follower followed / could not express / skipped / had rejected, and their
@@ -2444,11 +2448,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser(
         "forecast",
-        help="model-only forecasts: run [--symbols A,B] [--horizon N] [--provider timesfm|"
-        "persistence|both] [--refresh] [--dry-run] | show <symbol> | health | "
-        "compare [--days N] [--symbols A,B] (TimesFM vs null gate)",
+        help="model-only forecasts: run [--symbols A,B] [--horizon N] [--provider persistence] "
+        "[--refresh] [--dry-run] | show <symbol> | "
+        "compare [--days N] [--symbols A,B] (stored TimesFM rows vs the persistence null)",
     )
-    p.add_argument("action", choices=["run", "show", "health", "compare"])
+    p.add_argument("action", choices=["run", "show", "compare"])
     p.add_argument("symbol", nargs="?", help="show: the symbol to list")
     p.add_argument(
         "--days",
@@ -2465,16 +2469,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--model",
         default="",
-        help="compare: only TimesFM rows whose attrs.model starts with this prefix "
+        help="compare: only the stored TimesFM rows whose attrs.model starts with this prefix "
         "(e.g. google/timesfm-3.0); default pools every model",
     )
     p.add_argument(
         "--provider",
         default="",
-        choices=["", "timesfm", "persistence", "both"],
-        help="run: which agent(s); default both when SOVA_FORECAST_URL is set, else persistence",
+        choices=["", "persistence"],
+        help="run: which forecaster; persistence is the only one (and the default)",
     )
-    p.add_argument("--url", default="", help="sidecar URL override (default SOVA_FORECAST_URL)")
     p.add_argument(
         "--refresh", action="store_true", help="run: pull the last 60 days of 1d bars first"
     )
@@ -2576,6 +2579,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=150)
     p.add_argument("--threshold", type=float, default=0.35, help="fraction, 0.35 = 35%%")
     p.set_defaults(fn=cmd_bars_audit)
+
+    p = sub.add_parser("splits", help="stock splits applied to bars and the ledger: sync | list")
+    p.add_argument("action", choices=["sync", "list"])
+    p.set_defaults(fn=cmd_splits)
 
     p = sub.add_parser("themes", help="cross-event market themes: show | update | attention")
     p.add_argument("action", nargs="?", default="show", choices=["show", "update", "attention"])

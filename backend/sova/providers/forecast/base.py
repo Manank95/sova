@@ -1,10 +1,9 @@
 """ForecastProvider port: probabilistic multi-step forecasts for numeric series.
 
 A forecast is a set of quantile paths over `horizon` steps; the point forecast is the
-median (q = 0.5) path. Adapters: `timesfm_http.TimesFMHTTPProvider` (TimesFM 2.5 running
-CPU-only in the `ml` compose sidecar, docs/research/deferred-for-host-limitations.md) and
-`persistence.PersistenceProvider`, the null every forecaster has to beat: flat last value
-with bands from realized volatility.
+median (q = 0.5) path. Adapter: `persistence.PersistenceProvider`, the null every
+forecaster has to beat: flat last value with bands from realized volatility. (A TimesFM
+HTTP sidecar adapter existed until 2026-12-05; docs/operations.md has the removal note.)
 
 The port knows nothing about instruments, bars or calendars: `intelligence/forecast_agent.py`
 turns stored closes into `Series` and quantile paths into scoreable predictions, and the
@@ -20,15 +19,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-# TimesFM 2.5's quantile heads (deciles). The persistence null produces the same set so
-# the two agents are compared like for like.
+# Deciles: every adapter produces the same set so agents are compared like for like (and
+# the stored `forecast.timesfm` rows used these levels).
 DEFAULT_QUANTILES: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
-MAX_HORIZON = 128  # the sidecar compiles TimesFM for this many steps; plenty for sessions
+MAX_HORIZON = 128  # steps; plenty for sessions
 
 
 class ForecastUnavailable(RuntimeError):
-    """The model could not answer: sidecar down or still loading, network error, a malformed
-    reply, or a request it rejected. Callers record the miss and move on."""
+    """The model could not answer: its backend is down or still loading, network error, a
+    malformed reply, or a request it rejected. Callers record the miss and move on."""
 
 
 def normalise_quantiles(quantiles: Sequence[float] | None) -> tuple[float, ...]:
@@ -45,7 +44,7 @@ def normalise_quantiles(quantiles: Sequence[float] | None) -> tuple[float, ...]:
 @dataclass
 class Series:
     """One univariate input series, oldest value first. `freq` is a hint ('D' = one value
-    per session/day); TimesFM 2.5 ignores it, other models may not."""
+    per session/day); a model may ignore it."""
 
     id: str
     values: list[float]
@@ -68,7 +67,7 @@ class Series:
 class Forecast:
     """Quantile paths for one series: `quantiles[q][k]` is the level-q quantile of the value
     `k + 1` steps ahead. `point` is the median path; `mean` is the model's mean path when it
-    reports one (TimesFM does; persistence returns the flat last value)."""
+    reports one (persistence returns the flat last value)."""
 
     id: str
     horizon: int

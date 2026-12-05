@@ -201,6 +201,9 @@ class Settings(BaseSettings):
     cron_bars_in: str = "15 10 * * 1-5"
     cron_bars_24x7: str = "5 */4 * * *"
     cron_bars_24x7_daily: str = "10 0 * * *"
+    # Splits: before the NSE open (03:45 UTC) and the US open (13:30 / 14:30 UTC); also run
+    # after each daily equity bar refresh (sova/execution/corporate_actions.py).
+    cron_corporate_actions: str = "10 3,13 * * 1-5"
     triage_limit: int = 150  # events per triage pass (15 per LLM call -> 10 calls)
     # Events per embed pass. 500 left half of a day's 2,000-4,300 events without an
     # embedding, so they were never duplicate-checked or available to the theme layer; 2,000
@@ -282,18 +285,14 @@ class Settings(BaseSettings):
     typesafe_price_in_per_m: float = 0.042
     typesafe_price_out_per_m: float = 0.0
 
-    # --- Forecast sidecar: TimesFM (3.0 since 2026-11-02) in the `ml` compose profile
-    # (`make ml-up`; docs/research/
-    # deferred-for-host-limitations.md). Blank URL = the persistence null only. The worker job
-    # `forecast.daily` and `sova forecast run` register both agents' calls as predictions the
-    # scorer grades like any other agent - the calibration gate; nothing trades on them.
-    # Host CLI: http://127.0.0.1:8100 in .env. The compose worker gets http://ml:8000 from
-    # compose.yaml's worker `environment:` (overrides .env), so .env never needs the
-    # container address.
-    forecast_url: str = ""
+    # --- Forecast baseline: the worker job `forecast.daily` and `sova forecast run` register
+    # the persistence baseline's calls as predictions the scorer grades like any other agent;
+    # nothing trades on them. The TimesFM sidecar and its SOVA_FORECAST_URL /
+    # SOVA_WORKER_FORECAST_URL / SOVA_FORECAST_TIMEOUT_S settings were removed on 2026-12-05
+    # (docs/operations.md "Forecast sidecar (removed 2026-12-05)"); a leftover line in .env
+    # is ignored.
     forecast_horizon_sessions: int = 5
     forecast_universe: str = "forecast_core"  # universes.yaml; only names with >= 300 daily bars
-    forecast_timeout_s: float = 120.0  # the first call after a cold start can take a while on CPU
     cron_forecast: str = "40 22 * * 1-5"  # after bars.us (21:15) and the 22:05/:20/:25 LLM passes
 
     # --- Worker supervision (sova.worker.heartbeat; docs/operations.md "Start, stop") ---

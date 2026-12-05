@@ -16,7 +16,8 @@ MAX_DAYS = 3660
 def forecast_compare(
     days: int | None = None, symbols: str | None = None, model: str | None = None
 ) -> dict:
-    """TimesFM vs the persistence null, like for like: per-agent and per-symbol 3-way
+    """The stored TimesFM rows (sidecar removed 2026-12-05) vs the persistence null, like
+    for like: per-agent and per-symbol 3-way
     Brier / CRPS / coverage / directional hit over scored rows registered in the last
     `days` days (all when omitted), the paired differences with bootstrap 90 % CIs, the gate
     verdict (NOT_READY / PASS / FAIL) and the open predictions' standing labelled `unscored`
