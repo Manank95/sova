@@ -350,6 +350,8 @@ def theme_kwargs(s: Settings) -> dict:
         "max_analyses": s.themes_max_analyses,
         "max_calls": s.themes_max_calls,
         "dormant_days": s.themes_dormant_days,
+        "dormant_days_small": s.themes_dormant_days_small or None,
+        "merge_similarity": s.themes_merge_similarity,
         "watch_days": s.themes_watch_days,
         "watch_min_similarity": s.themes_watch_min_similarity,
         "watch_min_similarity_overlap": s.themes_watch_min_similarity_overlap,
@@ -368,31 +370,47 @@ def theme_attention_step(s: Settings) -> dict:
         from sova.intelligence.theme_attention import run_attention_pass
 
         return run_attention_pass(
-            max_themes=s.themes_attention_max_themes, timespan=s.themes_attention_timespan
+            max_themes=s.themes_attention_max_themes,
+            timespan=s.themes_attention_timespan,
+            tries=s.themes_attention_tries,
+            min_interval_s=s.themes_attention_interval_s,
+            max_seconds=3000.0,
+            max_failures_in_a_row=None,  # one unlucky theme must not end a patient run
         ).as_dict()
     except Exception as exc:  # noqa: BLE001 - belt and braces around a context-only step
         log.exception("theme attention step failed")
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
+def job_theme_attention() -> None:
+    """GDELT coverage and tone for the largest active themes (`themes.attention`). Its own
+    job since 2026-12-05: at 30 s between calls and up to three tries it takes minutes, and
+    the intelligence pass must not wait behind it. The HTTP phase holds no transaction."""
+    s = get_settings()
+    out = (
+        theme_attention_step(s)
+        if s.themes_enabled
+        else {"skipped": "theme layer disabled (SOVA_THEMES_ENABLED=0)"}
+    )
+    _record_run("themes.attention", "Theme attention (GDELT)", lambda session: out)
+
+
 def job_themes() -> None:
-    """Theme layer (intelligence/themes.py): GDELT attention readings -> watch-list
-    matching (code only) -> storylines -> theme map -> theme analyses with history. At most
-    1 + `themes_max_analyses` model calls per pass; budget-guarded. The attention step and
-    the watch-list matching make no model call; attention is skipped with the layer."""
+    """Theme layer (intelligence/themes.py): watch-list matching (code only) -> storylines
+    -> theme map -> theme analyses with history. At most 1 + `themes_max_analyses` model
+    calls per pass; budget-guarded. The GDELT attention readings the analyses quote come
+    from the separate `themes.attention` job."""
     from sova.intelligence.cost import budget_guard
     from sova.intelligence.themes import update_themes
 
     s = get_settings()
-    attention = theme_attention_step(s) if s.themes_enabled else None
 
     def run(session):
         if not s.themes_enabled:
             return {"skipped": "theme layer disabled (SOVA_THEMES_ENABLED=0)"}
         if not budget_guard(session, "themes"):
-            return {"skipped": BUDGET_SKIP, "attention": attention}
+            return {"skipped": BUDGET_SKIP}
         rep = update_themes(session, _llm(), **theme_kwargs(s))
-        rep.attention = attention or {}
         if rep.failed:  # the map call failed: a green run would hide a dead theme layer
             raise JobFailed("theme map call failed: " + "; ".join(rep.errors)[:300], rep.as_dict())
         return rep.as_dict()
@@ -554,6 +572,7 @@ def register_intelligence_jobs(scheduler: SchedulerPort, settings: Settings | No
     each one sequential job; the old twice-an-hour rhythm is one .env change away."""
     s = settings or get_settings()
     scheduler.add_cron_job("intelligence.pass", s.cron_triage, job_intelligence_pass)
+    scheduler.add_cron_job("themes.attention", s.cron_themes_attention, job_theme_attention)
     scheduler.add_cron_job("score", s.cron_score, job_score)  # after all closes
 
 

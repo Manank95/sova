@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     # the backup bills at Bedrock rates. Needs bedrock_model_id + aws_region; False = fail.
     anthropic_backup_bedrock: bool = True
     anthropic_backup_cooldown_s: int = 600
+    # The day the API key stops working (YYYY-MM-DD, empty = no expiry). Doctor warns from
+    # 7 days before: past it every chat call goes to the Bedrock backup, which until B33 is
+    # resolved means Haiku 4.5 at ten times the price.
+    anthropic_key_expires: str = ""
 
     ollama_host: str = "http://localhost:11434"
     ollama_chat_model: str = "qwen3:8b"
@@ -239,6 +243,10 @@ class Settings(BaseSettings):
     themes_max_analyses: int = 3
     themes_max_calls: int = 2  # scoreable predictions per analysed theme
     themes_dormant_days: float = 7.0
+    themes_dormant_days_small: float = 3.0  # themes under 8 events; 0 = same as above
+    themes_merge_similarity: float = (
+        0.65  # a new theme this close to a tracked one joins it; 0 = off
+    )
     # Watch-list matching (themes.match_watch_items): each analysis' "watch next" items are
     # matched against events that arrive later; hit rate = items hit within
     # `themes_watch_days` / items issued. 0 days switches the step off. Similarity is
@@ -252,7 +260,12 @@ class Settings(BaseSettings):
     # and tone against their trailing average. Two requests per theme, >= 6 s apart
     # (GDELT's limit is one every 5 s), so ten themes add about two minutes to a pass.
     themes_attention_enabled: bool = True
-    themes_attention_max_themes: int = 10
+    themes_attention_max_themes: int = 8  # the largest active themes
+    themes_attention_interval_s: float = 40.0  # gap between GDELT calls (shared address: 429s)
+    themes_attention_tries: int = 6  # per call; 1 call in 3 to 1 in 8 is answered from this host
+    # Own job, 55 min before each intelligence pass (02:05 / 11:05 / 22:05 UTC); a run takes
+    # up to 50 min and holds no transaction while it waits.
+    cron_themes_attention: str = "10 1,10,21 * * *"
     themes_attention_timespan: str = "7d"  # GDELT `timespan`: 72h, 7d, 4w, 3m
 
     # --- LLM cost (intelligence/cost.py; `sova cost`, GET /api/v0/cost) ---

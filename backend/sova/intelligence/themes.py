@@ -202,6 +202,7 @@ class ThemeReport:
     duplicate_calls: int = 0  # a call the analyst already has open
     failed: bool = False  # the map call failed: nothing was updated this pass
     themes_new: int = 0
+    themes_merged: int = 0  # a would-be new theme filed under the tracked theme it repeats
     themes_reactivated: int = 0
     dormant: int = 0
     analysed: int = 0
@@ -368,6 +369,13 @@ def _call(session, llm, schema, system, user, report: ThemeReport, what: str, ma
 
 
 # -------------------------------------------------------------------- step 2: map
+# The map can only reuse a theme it is shown. At 25 the list was shorter than the active set
+# (37 on 2026-12-05) and the hidden themes were re-created under new titles.
+KNOWN_THEMES_LIMIT = 80
+MERGE_SIMILARITY = 0.65  # centroid cosine; the closest live pair on 2026-12-05 was 0.67
+SMALL_THEME_EVENTS = 8
+
+
 def _known_themes(session: Session, now: datetime, recall_days: int) -> list[Theme]:
     """Themes the map may attach storylines to: every active theme and dormant ones seen
     in the last `recall_days` (older dormant themes come back through step 3's history)."""
@@ -376,10 +384,11 @@ def _known_themes(session: Session, now: datetime, recall_days: int) -> list[The
             select(Theme)
             .where(
                 (Theme.status == "active")
-                | (Theme.last_event_at >= now - timedelta(days=recall_days))
+                | (Theme.last_event_at >= now - timedelta(days=recall_days)),
+                Theme.attrs["merged_into"].astext.is_(None),
             )
             .order_by(Theme.last_event_at.desc())
-            .limit(25)
+            .limit(KNOWN_THEMES_LIMIT)
         ).scalars()
     )
 
@@ -448,7 +457,9 @@ def render_map_prompt(
         "one underlying cause. Reuse `theme_ref` when a storyline continues a tracked theme "
         "(also a dormant one), copying the ref exactly; null starts a new theme. A storyline "
         "marked `already in T-...` stays in that theme. A storyline may sit in at most one "
-        "theme; leave unrelated storylines out. Prefer few, real themes over many."
+        "theme; leave unrelated storylines out. Prefer few, real themes over many. A theme is "
+        "a cause, not a direction: news that contradicts or reverses a tracked theme (jobs "
+        "data now strong where the theme said weak) belongs in THAT theme, not a new one."
     )
     return "\n".join(lines)
 
@@ -462,6 +473,7 @@ def apply_map(
     report: ThemeReport,
     min_events: int,
     owners: dict[int, Theme] | None = None,
+    merge_similarity: float = MERGE_SIMILARITY,
 ) -> list[Theme]:
     """...
 ..."""
@@ -488,6 +500,11 @@ def apply_map(
         taken.update(idx)
         first = min(e.discovered_at for e in events)
         last = max(e.discovered_at for e in events)
+        if theme is None and merge_similarity > 0:
+            # a new title over a story a tracked theme already covers: file it there
+            theme = nearest_theme(events, known, merge_similarity)
+            if theme is not None:
+                report.themes_merged += 1
         if theme is None:
             theme = Theme(
                 title=_clip(draft.title, 200),
@@ -525,6 +542,79 @@ def apply_map(
         _refresh_centroid(session, theme, now)
 
 
+def nearest_theme(events: list[Event], themes: list[Theme], min_similarity: float) -> Theme | None:
+    """The active theme whose centroid is closest to these events' centroid, when the cosine
+    similarity reaches `min_similarity`."""
+    vecs = [_unit(e.embedding) for e in events if e.embedding is not None]
+    if not vecs:
+        return None
+    centre = _unit(np.mean(vecs, axis=0))
+    best, best_sim = None, float(min_similarity)
+    for theme in themes:
+        if theme.status != "active" or theme.embedding is None:
+            continue
+        sim = float(np.dot(centre, _unit(theme.embedding)))
+        if sim >= best_sim:
+            best, best_sim = theme, sim
+    return best
+
+
+def similar_theme_pairs(
+    session: Session, min_similarity: float = 0.55
+) -> list[tuple[float, Theme, Theme]]:
+    """Active theme pairs whose centroids are at least `min_similarity` alike, closest first:
+    candidates for `merge_themes` (the owner decides; similar is not the same)."""
+    themes = [
+        t
+        for t in session.execute(select(Theme).where(Theme.status == "active")).scalars()
+        if t.embedding is not None and not (t.attrs or {}).get("merged_into")
+    ]
+    units = [_unit(t.embedding) for t in themes]
+    out = []
+    for i in range(len(themes)):
+        for j in range(i + 1, len(themes)):
+            sim = float(np.dot(units[i], units[j]))
+            if sim >= min_similarity:
+                out.append((sim, themes[i], themes[j]))
+    return sorted(out, key=lambda r: -r[0])
+
+
+def find_theme(session: Session, ref: str) -> Theme | None:
+    """A theme by the `T-xxxxxxxx` ref the CLI and the prompts show."""
+    wanted = ref.strip().lower()
+    for theme in session.execute(select(Theme)).scalars():
+        if _ref(theme).lower() == wanted:
+            return theme
+    return None
+
+
+def merge_themes(session: Session, keep: Theme, drop: Theme, now: datetime) -> int:
+    """File `drop`'s events under `keep` and retire `drop` (dormant, `attrs.merged_into`, never
+    offered to the map again). Its analyses, calls, watch items and readings stay as history
+    under its own id. Returns the number of events moved."""
+    have = set(
+        session.execute(select(ThemeEvent.event_id).where(ThemeEvent.theme_id == keep.id)).scalars()
+    )
+    moved = 0
+    for link in session.execute(select(ThemeEvent).where(ThemeEvent.theme_id == drop.id)).scalars():
+        if link.event_id in have:
+            continue
+        session.add(ThemeEvent(theme_id=keep.id, event_id=link.event_id, role=link.role))
+        moved += 1
+    keep.first_seen_at = min(keep.first_seen_at, drop.first_seen_at)
+    keep.last_event_at = max(keep.last_event_at, drop.last_event_at)
+    keep.attrs = {
+        **(keep.attrs or {}),
+        "new_events": int((keep.attrs or {}).get("new_events", 0)) + moved,
+        "merged_from": [*(keep.attrs or {}).get("merged_from", []), _ref(drop)],
+    }
+    drop.status = "dormant"
+    drop.attrs = {**(drop.attrs or {}), "merged_into": _ref(keep), "merged_at": now.isoformat()}
+    session.flush()
+    _refresh_centroid(session, keep, now)
+    return moved
+
+
 def _refresh_centroid(session: Session, theme: Theme, now: datetime, days: int = 14) -> None:
     vecs = [
         _unit(v)
@@ -543,20 +633,38 @@ def _refresh_centroid(session: Session, theme: Theme, now: datetime, days: int =
         theme.embedding = _unit(np.mean(vecs, axis=0)).tolist()
 
 
-def mark_dormant(session: Session, now: datetime, dormant_days: float) -> int:
+def mark_dormant(
+    session: Session,
+    now: datetime,
+    dormant_days: float,
+    small_days: float | None = None,
+    small_events: int = SMALL_THEME_EVENTS,
+) -> int:
+    """Active themes with no event for `dormant_days` go dormant; a theme that never grew
+    past `small_events` events goes after `small_days` (a three-headline story that stopped).
+    A dormant theme is still offered to the map and comes back when its story does."""
+    first_cut = min(float(dormant_days), float(small_days or dormant_days))
+    sizes = dict(
+        session.execute(
+            select(ThemeEvent.theme_id, func.count()).group_by(ThemeEvent.theme_id)
+        ).all()
+    )
     rows = (
         session.execute(
             select(Theme).where(
-                Theme.status == "active",
-                Theme.last_event_at < now - timedelta(days=float(dormant_days)),
+                Theme.status == "active", Theme.last_event_at < now - timedelta(days=first_cut)
             )
         )
         .scalars()
         .all()
     )
+    n = 0
     for t in rows:
-        t.status = "dormant"
-    return len(rows)
+        old = t.last_event_at < now - timedelta(days=float(dormant_days))
+        if old or sizes.get(t.id, 0) < small_events:
+            t.status = "dormant"
+            n += 1
+    return n
 
 
 # --------------------------------------------------------------- step 3: analysis
@@ -754,8 +862,9 @@ def render_analysis_prompt(
         "developments this theme implies, dated when scheduled; each one concrete enough that a "
         "later headline can be recognised as it - name the actor or instrument; keep an earlier "
         "item's wording when it still stands, drop the ones that were hit or no longer matter), "
-        "search_terms (2-4 names or short phrases a news article about this theme would contain, "
-        f"the most distinctive first) and at most {max_calls} calls. "
+        "search_terms (2-4 keywords for a news search: each ONE word or a two-word name that "
+        "headlines about this theme actually print - `Hormuz`, `tanker`, `Sabine Pass`, not a "
+        f"description; the most distinctive first) and at most {max_calls} calls. "
         "A call is a scoreable prediction on a symbol from the price list, for the NEXT move the "
         "theme implies - a sector or instrument that has not repriced yet - not a restatement "
         "of the move already in the 1d/5d columns. No call is a valid answer."
@@ -1324,6 +1433,8 @@ def update_themes(
     min_new_events: int = 3,
     max_calls: int = 2,
     dormant_days: float = 7.0,
+    dormant_days_small: float | None = 3.0,
+    merge_similarity: float = MERGE_SIMILARITY,
     recall_days: int = 45,
     watch_days: float = 14.0,
     watch_min_similarity: float = WATCH_MIN_SIMILARITY,
@@ -1335,7 +1446,7 @@ def update_themes(
     report = ThemeReport()
     events = candidate_events(session, window_h=window_h, min_importance=min_importance, now=now)
     report.candidates = len(events)
-    report.dormant = mark_dormant(session, now, dormant_days)
+    report.dormant = mark_dormant(session, now, dormant_days, dormant_days_small)
     # Watch lists first, and independent of the model: store the items of analyses not yet
     # stored (the first pass after migration 0008 back-fills the live themes), then match
     # what arrived since. A failed map call below must not cost the pass its foresight score.

@@ -15,11 +15,18 @@ written, not what is true, and anyone can add to it.
 
 Shape of a pass (lessons/0013: no network call while a transaction holds locks):
 1. a short read-only session picks the themes and builds their queries;
-2. the HTTP calls run with NO session open, one at a time, at least 6 s apart;
+2. the HTTP calls run with NO session open, one at a time, `min_interval_s` apart;
 3. a second short session stores the readings.
 GDELT failing (throttled, plain-text reply, timeout) is a soft failure: it is reported in
-the job output and the theme pass goes on. Two failures in a row end the attention step
-for this pass - when the address is throttled every further call would only wait and fail.
+the job output. Measured 2026-12-05 (lessons/0026): this host is answered HTTP 429 on about
+two calls in three even 30 s apart, later the same day on seven in eight (the address is
+shared; the limit is per address). So the scheduled job (`themes.attention`, its own cron,
+not part of the intelligence pass) spaces calls 40 s, tries each one up to six times, goes
+on to the next theme after a failure and stops at a wall-clock ceiling. Still well under
+GDELT's stated limit of one request per 5 s.
+The first 18 readings were all empty for another reason: the queries were long exact
+phrases ("US jobs miss November payrolls") that no article contains. A query is now built
+from single keywords and two-word names only.
 """
 
 from __future__ import annotations
@@ -27,17 +34,18 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from sova.ingestion.news.gdelt_doc import GdeltDocClient, Timeline
 from sova.models import Theme
-from sova.models.themes import ThemeAttention
+from sova.models.themes import ThemeAttention, ThemeEvent
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +54,15 @@ MIN_TERM_CHARS = 3  # GDELT rejects shorter keywords ("The specified phrase is t
 MAX_TERM_CHARS = 40
 LATEST_WINDOW_H = 24.0  # "now" = the last 24 h of the series; a single step is noise
 MIN_BASELINE_POINTS = 3
-MAX_PASS_SECONDS = 180.0  # wall-clock ceiling for the HTTP phase of one pass
-MAX_CONSECUTIVE_FAILURES = 2
+MAX_PASS_SECONDS = 180.0  # default wall-clock ceiling for the HTTP phase of one pass
+MAX_CONSECUTIVE_FAILURES = 3  # themes that failed every try, in a row
+MAX_TERM_WORDS = 2  # a longer phrase is cut to its keywords: nobody prints it verbatim
+_STOPWORDS = frozenset(
+    """a an and the of in on at to for from by with amid over under after before into as is are
+    was vs via new us u.s usa january february march april may june july august september
+    october november december miss misses beat beats risk risks signal signals or not
+    near""".split()
+)
 FRESH_H = 36.0  # a reading older than this is not shown as current
 _TERM_CHARS_RE = re.compile(r"[^A-Za-z0-9&.'\- ]+")
 _FUTURES_RE = re.compile(r"[=^]")  # NG=F, ^VIX: a quote symbol, not a news search term
@@ -77,7 +92,7 @@ def clean_term(term: Any) -> str | None:
     """A model- or news-derived term made safe for the query string: letters, digits and a
     few joiners only (no quotes, parentheses or operators), bounded length, and not a
     futures/index quote symbol."""
-    raw = str(term or "")
+    raw = unicodedata.normalize("NFKD", str(term or "")).encode("ascii", "ignore").decode()
     if _FUTURES_RE.search(raw):
         return None
     text = " ".join(_TERM_CHARS_RE.sub(" ", raw).split()).strip(" .-'&")
@@ -86,6 +101,23 @@ def clean_term(term: Any) -> str | None:
     if text.upper() in ("AND", "OR", "NOT", "NEAR"):
         return None
     return text
+
+
+def keywords(term: str) -> list[str]:
+    """A cleaned term as search keywords. Up to `MAX_TERM_WORDS` words stay one term (a
+    name: "Sabine Pass"); a longer phrase gives its two most distinctive words - proper
+    nouns first, then the longest - because GDELT matches a quoted phrase exactly."""
+    words = term.split()
+    if len(words) <= MAX_TERM_WORDS:
+        return [term]
+    usable = [
+        w.strip(".-'&")
+        for w in words
+        if w.lower().strip(".-'&") not in _STOPWORDS and len(w.strip(".-'&")) >= MIN_TERM_CHARS
+    ]
+    # acronyms (NATO, RBI), then names, then the longest plain words
+    ranked = sorted(usable, key=lambda w: (not w.isupper(), not w[:1].isupper(), -len(w)))
+    return ranked[:2]
 
 
 def _quoted(term: str) -> str:
@@ -100,11 +132,10 @@ def build_query(terms: list[str]) -> str | None:
     out: list[str] = []
     for raw in terms:
         term = clean_term(raw)
-        if term and term.lower() not in seen:
-            seen.add(term.lower())
-            out.append(term)
-        if len(out) >= MAX_QUERY_TERMS:
-            break
+        for word in keywords(term) if term else []:
+            if word.lower() not in seen and len(out) < MAX_QUERY_TERMS:
+                seen.add(word.lower())
+                out.append(word)
     if not out:
         return None
     if len(out) <= 2:
@@ -240,11 +271,15 @@ def run_attention_pass(
     max_themes: int = 10,
     timespan: str = "7d",
     min_gap_h: float = 4.0,
+    tries: int = 1,
+    min_interval_s: float | None = None,
+    max_seconds: float = MAX_PASS_SECONDS,
+    max_failures_in_a_row: int | None = MAX_CONSECUTIVE_FAILURES,
     client: GdeltDocClient | None = None,
     now: datetime | None = None,
     session_factory=None,
 ) -> AttentionReport:
-    """One attention pass over the active themes, most recently active first. Never
+    """One attention pass over the active themes, largest first. Never
     raises: every failure ends up in the report. A theme read less than `min_gap_h` ago
     is left alone, so a manual `sova themes update` right after a scheduled pass does not
     spend the rate limit on numbers that cannot have changed."""
@@ -261,11 +296,17 @@ def run_attention_pass(
     try:
         plan: list[tuple[Any, str, list[str]]] = []
         with scope() as session:
+            size = (
+                select(func.count())
+                .where(ThemeEvent.theme_id == Theme.id)
+                .correlate(Theme)
+                .scalar_subquery()
+            )
             themes = (
                 session.execute(
                     select(Theme)
                     .where(Theme.status == "active")
-                    .order_by(Theme.last_event_at.desc())
+                    .order_by(size.desc(), Theme.last_event_at.desc())
                     .limit(max(0, int(max_themes)))
                 )
                 .scalars()
@@ -284,26 +325,39 @@ def run_attention_pass(
         report.themes = len(plan)
         if not plan:
             return report
-        client = client or GdeltDocClient()
+        if client is None:
+            client = (
+                GdeltDocClient()
+                if min_interval_s is None
+                else GdeltDocClient(min_interval_s=min_interval_s)
+            )
+
+        def read(query: str, mode: str) -> Timeline:
+            for attempt in range(max(1, int(tries))):
+                report.calls += 1
+                try:
+                    return client.timeline(query, mode, timespan)
+                except SourceUnavailable:
+                    if attempt + 1 >= max(1, int(tries)):
+                        raise
+            raise SourceUnavailable("unreachable")  # pragma: no cover
+
         results: list[tuple[Any, str, list[str], Timeline, Timeline | None]] = []
         streak = 0
         started = time.monotonic()
         for theme_id, query, terms in plan:  # no session is open here
-            if time.monotonic() - started > MAX_PASS_SECONDS:
-                # the swarm waits behind this step: slow answers must not hold it for long
+            if time.monotonic() - started > max_seconds:
                 report.errors.append(
-                    f"stopped after {MAX_PASS_SECONDS:.0f} s; the remaining themes wait for "
+                    f"stopped after {max_seconds:.0f} s; the remaining themes wait for "
                     "the next pass"
                 )
                 break
             try:
-                report.calls += 1
-                volume = client.timeline(query, "timelinevol", timespan)
+                volume = read(query, "timelinevol")
                 tone: Timeline | None = None
                 if volume.points:
-                    report.calls += 1
                     try:
-                        tone = client.timeline(query, "timelinetone", timespan)
+                        tone = read(query, "timelinetone")
                     except SourceUnavailable as exc:  # volume alone is still a reading
                         report.errors.append(f"tone {query!r}: {exc}"[:200])
                 results.append((theme_id, query, terms, volume, tone))
@@ -312,7 +366,8 @@ def run_attention_pass(
                 report.failed += 1
                 streak += 1
                 report.errors.append(f"{query!r}: {type(exc).__name__}: {exc}"[:200])
-                if streak >= MAX_CONSECUTIVE_FAILURES or isinstance(exc, BudgetExhausted):
+                stop = max_failures_in_a_row is not None and streak >= max_failures_in_a_row
+                if stop or isinstance(exc, BudgetExhausted):
                     report.stopped = (
                         f"stopped after {streak} failure(s) in a row; "
                         f"{len(plan) - len(results) - report.failed} theme(s) not read"

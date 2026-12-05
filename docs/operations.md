@@ -23,6 +23,7 @@ computation from Saturday 2026-10-31 in `tests/test_scheduler_cron.py`.
 | 02:05 / 11:05 / 22:05 | `intelligence.pass`: ONE sequential job (2026-11-07, S1) — **since 2026-11-21 it starts with `prescore`** (Jev scores every fresh untriaged event, ≤2,000 per pass, ≈ $0.10) and triage takes the ≤150 highest-ranked events of the last 48 h, not the newest (see "Triage selection, swarm queue and order expiry"); then triage of ≤150 untriaged events (≈ $0.37 per full pass) → embeddings (≤500), duplicate collapse, history links → research swarms (≤2 per pass, ≈ $0.14 each; highest triage importance first, items queued > 36 h expire; lessons/0019) → Jev decision shadow (one call per triaged event, ≈ $0.00005, only with a TypeSafe key). Each step records its own agent run (`triage.job`, `embeddings.job`, `swarm.consumer`, `decision.shadow.job`); a failing step is recorded and the next still runs | `SOVA_CRON_TRIAGE`, `SOVA_TRIAGE_LIMIT`, `SOVA_EMBED_LIMIT`, `SOVA_SWARM_MAX_PER_RUN`, `SOVA_SWARM_MAX_AGE_H` | `sova triage --limit N` / `make embed` / `sova swarm --max N` / `sova decision shadow` |
 | 00:10 daily | crypto + forex daily bars | `SOVA_CRON_BARS_24X7_DAILY` | `sova bars <symbol>` |
 | 05 past every 4 h | crypto + forex hourly bars | `SOVA_CRON_BARS_24X7` | `sova bars <symbol> --timeframe 1h` |
+| 01:10, 10:10, 21:10 daily | `themes.attention`: GDELT coverage and tone for the 8 largest active themes, 55 min before each intelligence pass; calls 40 s apart, six tries each, up to 50 min, no model call (lessons/0026) | `SOVA_CRON_THEMES_ATTENTION` | `sova themes attention` |
 | 03:10 and 13:10 Mon–Fri | `corporate.actions`: stock splits for held / on-order / gapped equities and ETFs, applied once to stored bars and the paper ledger (before the NSE and US opens; also runs inside `bars.us` / `bars.in` right after the refresh) | `SOVA_CRON_CORPORATE_ACTIONS` | `sova splits sync` |
 | 10:15 Mon–Fri | India daily bars (after NSE close) | `SOVA_CRON_BARS_IN` | `sova bars <symbol>` |
 | 10:19 Mon–Fri | `paper.fill.nse`: NSE/BSE deferred orders, filled at that session's open right after `bars.in` (2026-11-22; before 2026-11-21 India orders had no slot and never filled) | — | `sova paper fill` |
@@ -751,7 +752,10 @@ the code only after its next rebuild (`make worker-up`); until then the tables s
   ten themes, about 20-30 s when GDELT throttles (two failures in a row end the step).
 - **Commands.** `sova themes` shows per theme the attention line, each watch item with
   `[hit|open|miss]` and its matching headlines, and the hit rate. `sova themes attention` runs
-  only the GDELT step. `sova themes update` runs attention and then a full pass.
+  only the GDELT step (up to 50 min: calls are 40 s apart, six tries). `sova themes update` runs a full pass
+  without it (the scheduled `themes.attention` job feeds the readings since 2026-12-05).
+  `sova themes duplicates` lists similar active pairs; `sova themes merge --keep T-.. --drop T-..`
+  retires one into the other.
 - **Settings.** `SOVA_THEMES_WATCH_DAYS` (14; 0 = no matching), `SOVA_THEMES_WATCH_MIN_SIMILARITY`
   (0.50), `SOVA_THEMES_WATCH_MIN_SIMILARITY_OVERLAP` (0.42), `SOVA_THEMES_WATCH_BOOST` (0.15; 0 =
   off), `SOVA_THEMES_ATTENTION_ENABLED` (1), `SOVA_THEMES_ATTENTION_MAX_THEMES` (10),

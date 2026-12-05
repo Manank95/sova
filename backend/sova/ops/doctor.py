@@ -316,7 +316,7 @@ def check_env(ctx: DoctorContext) -> list[Check]:
         backup_on = str(info["backup"]).startswith("on")
         if key_set:  # the name and where it was found - never the value
             where = ".env" if (values.get("ANTHROPIC_API_KEY") or "").strip() else "environment"
-            rows.append(Check("anthropic key", OK, f"ANTHROPIC_API_KEY present ({where})"))
+            rows.append(_anthropic_key_row(s.anthropic_key_expires, where, ctx.now.date()))
         else:
             rows.append(
                 Check(
@@ -812,6 +812,32 @@ def check_follower(ctx: DoctorContext) -> list[Check]:
             "the next market slot",
         )
     ]
+
+
+def _anthropic_key_row(expires: str, where: str, today) -> Check:
+    """OK, or WARN from 7 days before `SOVA_ANTHROPIC_KEY_EXPIRES` (the name and the date,
+    never the value)."""
+    from datetime import date
+
+    detail = f"ANTHROPIC_API_KEY present ({where})"
+    try:
+        left = (date.fromisoformat(expires.strip()) - today).days if expires.strip() else None
+    except ValueError:
+        return Check(
+            "anthropic key", WARN, f"{detail}; SOVA_ANTHROPIC_KEY_EXPIRES is not YYYY-MM-DD"
+        )
+    if left is None:
+        return Check("anthropic key", OK, detail)
+    if left > 7:
+        return Check("anthropic key", OK, f"{detail}; expires {expires.strip()} ({left} days)")
+    when = f"expires in {left} day(s)" if left >= 0 else f"expired {-left} day(s) ago"
+    return Check(
+        "anthropic key",
+        WARN,
+        f"{detail}; {when} ({expires.strip()}): chat then runs on the Bedrock backup",
+        "create a new key at console.anthropic.com, replace ANTHROPIC_API_KEY and "
+        "SOVA_ANTHROPIC_KEY_EXPIRES in .env, then make worker-restart",
+    )
 
 
 def check_calendars(ctx: DoctorContext) -> list[Check]:

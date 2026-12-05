@@ -102,7 +102,13 @@ def test_query_is_built_from_cleaned_terms_only():
     assert ta.build_query(["Hormuz"]) == "Hormuz"
     # operators, quotes and brackets from model or news text never reach the query syntax
     assert ta.build_query(['Iran") OR (sourcecountry:us', "NG=F", "^VIX", "AI", "OR", "iran"]) == (
-        '"Iran OR sourcecountry us" iran'
+        "Iran sourcecountry"
+    )
+    # a description is cut to its keywords: GDELT matches a quoted phrase exactly, and the
+    # first 18 live readings were empty because nobody prints these phrases (lessons/0026)
+    assert (
+        ta.build_query(["US jobs miss November payrolls", "Fed rate-cut repricing labour market"])
+        == "payrolls (jobs OR Fed OR repricing)"
     )
     assert ta.build_query(["NG=F", "x", "", None, "a" * 50]) is None
 
@@ -158,8 +164,13 @@ def test_attention_pass_stores_a_reading_and_soft_fails(db_session):
 
     down = FakeClient(fail=True)
     rep = ta.run_attention_pass(client=down, now=NOW, session_factory=scope)
-    assert (rep.themes, rep.stored, rep.failed, rep.no_terms) == (3, 0, 2, 1)
-    assert len(down.calls) == 2 and "stopped after 2 failure(s)" in rep.stopped  # third not tried
+    assert (rep.themes, rep.stored, rep.failed, rep.no_terms) == (3, 0, 3, 1)
+    assert len(down.calls) == 3 and "stopped after 3 failure(s)" in rep.stopped
+    retried = FakeClient(fail=True)
+    rep = ta.run_attention_pass(
+        client=retried, now=NOW, session_factory=scope, max_themes=1, tries=3
+    )
+    assert (rep.calls, rep.failed, len(retried.calls)) == (3, 1, 3)  # three tries, one theme
     assert ta.attention_line(db_session, themes[0], NOW) is None
 
     ok = FakeClient()

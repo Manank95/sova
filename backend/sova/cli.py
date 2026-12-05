@@ -2005,14 +2005,20 @@ def cmd_themes(args: argparse.Namespace) -> int:
     """`sova themes [show|update]`: the cross-event theme layer (intelligence/themes.py).
     `show` (default) prints the tracked themes with their causal chain, history links, the
     watch list with what later events matched it (hit rate) and the GDELT attention reading;
-    `update` runs one pass now (1 + up to `themes_max_analyses` model calls, after the
-    attention step); `attention` runs only the GDELT attention step (no model call)."""
+    `update` runs one pass now (1 + up to `themes_max_analyses` model calls); `attention`
+    runs the GDELT attention step (no model call; minutes, calls are 30 s apart);
+    `duplicates` lists active theme pairs with similar centroids; `merge --keep T-.. --drop
+    T-..` files one theme's events under another and retires it."""
     from datetime import UTC, datetime
 
     from sqlalchemy import select
 
     from sova.intelligence.theme_attention import format_attention, latest_attention
     from sova.intelligence.themes import (
+        _ref,
+        find_theme,
+        merge_themes,
+        similar_theme_pairs,
         update_themes,
         watch_hit_rates,
         watch_item_status,
@@ -2021,8 +2027,26 @@ def cmd_themes(args: argparse.Namespace) -> int:
     from sova.models import Event, Theme, ThemeEvent
     from sova.worker.jobs import theme_attention_step, theme_kwargs
 
-    if args.action in ("update", "attention"):
-        s = get_settings()
+    if args.action == "duplicates":
+        with session_scope() as session:
+            pairs = similar_theme_pairs(session, args.min_similarity)
+            for sim, a, b in pairs:
+                print(f"{sim:.2f}  {_ref(a)} {a.title[:60]}\n      {_ref(b)} {b.title[:60]}")
+            if not pairs:
+                print(f"no active theme pair at or above {args.min_similarity:.2f}")
+        return 0
+    if args.action == "merge":
+        with session_scope() as session:
+            keep = find_theme(session, args.keep or "")
+            drop = find_theme(session, args.drop or "")
+            if keep is None or drop is None or keep.id == drop.id:
+                print("give two different themes: --keep T-xxxxxxxx --drop T-xxxxxxxx")
+                return 1
+            moved = merge_themes(session, keep, drop, datetime.now(UTC))
+            print(f"{_ref(drop)} retired into {_ref(keep)}: {moved} event(s) moved")
+        return 0
+    s = get_settings()
+    if args.action == "attention":
         att = theme_attention_step(s)
         print(
             "attention: "
@@ -2047,7 +2071,7 @@ def cmd_themes(args: argparse.Namespace) -> int:
         for t in themes:
             a = t.attrs or {}
             print(
-                f"\n[{t.status}/{t.stage or '?'}] {t.title}  "
+                f"\n{_ref(t)} [{t.status}/{t.stage or '?'}] {t.title}  "
                 f"({t.first_seen_at.date()} .. {t.last_event_at.date()})"
             )
             print(f"  cause: {t.summary or '-'}")
@@ -2584,8 +2608,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=["sync", "list"])
     p.set_defaults(fn=cmd_splits)
 
-    p = sub.add_parser("themes", help="cross-event market themes: show | update | attention")
-    p.add_argument("action", nargs="?", default="show", choices=["show", "update", "attention"])
+    p = sub.add_parser(
+        "themes",
+        help="cross-event market themes: show | update | attention | duplicates | merge",
+    )
+    p.add_argument(
+        "action",
+        nargs="?",
+        default="show",
+        choices=["show", "update", "attention", "duplicates", "merge"],
+    )
+    p.add_argument("--keep", default=None, help="merge: the theme that stays (T-xxxxxxxx)")
+    p.add_argument("--drop", default=None, help="merge: the theme retired into it")
+    p.add_argument("--min-similarity", type=float, default=0.55, help="duplicates: floor")
     p.add_argument("--all", action="store_true", help="include dormant themes")
     p.add_argument("--limit", type=int, default=12)
     p.add_argument("--events", type=int, default=8, help="events listed per theme")

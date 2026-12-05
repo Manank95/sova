@@ -224,3 +224,28 @@ prompts labelled as such.
   confirmed from another network); the step stores nothing and fails quietly until that lifts.
 - Known and accepted: embedding calls for watch items run inside the themes transaction, like
   the model calls; a manual swarm run during a themes pass would skip just-boosted messages.
+
+## Addendum 2026-12-05: why themes multiplied and why GDELT read nothing (lessons/0026)
+
+- **Count.** 5 active themes on 2026-11-23, 37 on 2026-12-05. Cause: the map prompt listed at
+  most 25 tracked themes, so the others could not be reused and were started again. Now 80.
+  Not the cause: thin themes at birth (almost every small theme already had 3+ events over
+  2+ days when created, so a stricter creation floor would have removed nothing).
+- **Repeat guard.** A draft with no `theme_ref` whose events' centroid is within 0.65 cosine
+  of an active theme's centroid joins that theme (`themes_merged` in the report). 0.65 is a
+  first setting: the closest live pair was 0.67 (labour market "deterioration" vs
+  "resilience"), the 99th percentile of all pairs 0.55, the median 0.17. Watch
+  `themes_merged` and `sova themes duplicates` and tune `SOVA_THEMES_MERGE_SIMILARITY`.
+- **Direction is not a theme.** The map prompt now says contradicting news belongs in the
+  tracked theme.
+- **Small themes** (under 8 events) go dormant after 3 days without an event instead of 7.
+  Dormant themes are still offered to the map and come back when their story does.
+- **Existing look-alikes are not merged automatically.** `sova themes duplicates` lists
+  them; `sova themes merge` is the owner's call (similar is not the same: chip export
+  controls and the Nvidia governance story score 0.67 and are different causes).
+- **GDELT.** The first 18 readings were `empty`, not throttled: queries were exact phrases.
+  They are now keywords (acronyms first, then names, then the longest words of each term)
+  and the analyst is asked for keywords. Readings moved to their own job: 8 largest themes,
+  40 s between calls, six tries, three runs a day. This host's address is shared and is
+  answered on only 1 call in 3 to 1 in 8, so a run is slow and may still miss themes; a host
+  with its own address would not have this problem.
