@@ -86,6 +86,49 @@ def _cal(code: str, start: str = "2015-01-01", end: str | None = None) -> xc.Exc
     return _cache[key]
 
 
+def _is_session(code: str, cal: xc.ExchangeCalendar, day: date) -> bool:
+    """`cal.is_session`, except past a precomputed calendar's last covered date (XBOM ends
+    2026-12-31 in exchange-calendars 4.13.x): there the library raises DateOutOfBounds, so
+    every weekday counts as a session. Holidays past the coverage are therefore unknown -
+    `sova doctor` warns as the end approaches (lessons/0024)."""
+    cov = coverage_end(code)
+    if cov is not None and day > cov:
+        return day.weekday() < 5
+    return bool(cal.is_session(pd.Timestamp(day)))
+
+
+def _past_coverage(code: str, cal: xc.ExchangeCalendar, ts: datetime) -> bool:
+    """True when `ts` is at or after the last session's open of a precomputed calendar:
+    from there the library cannot answer next_open / next_close / is_open_on_minute."""
+    if coverage_end(code) is None:
+        return False
+    return _utc(ts) >= cal.session_open(cal.last_session)
+
+
+def _weekday_window(cal: xc.ExchangeCalendar, day: date) -> tuple[datetime, datetime]:
+    """Open and close of `day` at the exchange's usual hours (those of the last covered
+    session), in UTC. Only used past the calendar's coverage."""
+    last = cal.last_session
+    o = cal.session_open(last).to_pydatetime().astimezone(UTC)
+    c = cal.session_close(last).to_pydatetime().astimezone(UTC)
+    start = datetime.combine(day, o.time(), tzinfo=UTC)
+    return start, start + (c - o)
+
+
+def _next_weekday_edge(code: str, cal: xc.ExchangeCalendar, ts: datetime, edge: int) -> datetime:
+    """First open (edge 0) or close (edge 1) after `ts`, past the calendar's coverage:
+    covered sessions as recorded, then every weekday."""
+    t = ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+    day = t.astimezone(UTC).date() - timedelta(days=1)
+    for _ in range(16):
+        if _is_session(code, cal, day):
+            when = _weekday_window(cal, day)[edge]
+            if when > t:
+                return when
+        day += timedelta(days=1)
+    raise RuntimeError("no session found within 15 days")
+
+
 def _utc(ts: datetime) -> pd.Timestamp:
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=UTC)
@@ -98,10 +141,15 @@ def is_open(market: str, ts: datetime) -> bool:
     t = _utc(ts)
     if spec.custom_open is not None:
         local = ts.astimezone(spec.custom_tz)
-        session = pd.Timestamp(local.date())
-        if not cal.is_session(session):
+        if not _is_session(spec.calendar_code, cal, local.date()):
             return False
         return spec.custom_open <= local.time() <= spec.custom_close
+    if _past_coverage(spec.calendar_code, cal, ts):
+        day = t.to_pydatetime().date()
+        if not _is_session(spec.calendar_code, cal, day):
+            return False
+        open_, close = _weekday_window(cal, day)
+        return open_ <= t.to_pydatetime() <= close
     return bool(cal.is_open_on_minute(t))
 
 
@@ -113,10 +161,12 @@ def next_open(market: str, ts: datetime) -> datetime:
         day = local.date()
         for _ in range(15):
             candidate = datetime.combine(day, spec.custom_open, tzinfo=spec.custom_tz)
-            if cal.is_session(pd.Timestamp(day)) and candidate > local:
+            if _is_session(spec.calendar_code, cal, day) and candidate > local:
                 return candidate.astimezone(UTC)
             day += timedelta(days=1)
         raise RuntimeError("no session found within 15 days")
+    if _past_coverage(spec.calendar_code, cal, ts):
+        return _next_weekday_edge(spec.calendar_code, cal, ts, 0)
     return cal.next_open(_utc(ts)).to_pydatetime().astimezone(UTC)
 
 
@@ -128,17 +178,32 @@ def next_close(market: str, ts: datetime) -> datetime:
         day = local.date()
         for _ in range(15):
             candidate = datetime.combine(day, spec.custom_close, tzinfo=spec.custom_tz)
-            if cal.is_session(pd.Timestamp(day)) and candidate > local:
+            if _is_session(spec.calendar_code, cal, day) and candidate > local:
                 return candidate.astimezone(UTC)
             day += timedelta(days=1)
         raise RuntimeError("no session found within 15 days")
+    if _past_coverage(spec.calendar_code, cal, ts):
+        return _next_weekday_edge(spec.calendar_code, cal, ts, 1)
     return cal.next_close(_utc(ts)).to_pydatetime().astimezone(UTC)
 
 
 def sessions_between(market: str, start: date, end: date) -> list[date]:
-    cal = _cal(MARKETS[market].calendar_code)
-    idx = cal.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end))
-    return [d.date() for d in idx]
+    code = MARKETS[market].calendar_code
+    cal = _cal(code)
+    cov = coverage_end(code)
+    if cov is None or end <= cov:
+        idx = cal.sessions_in_range(pd.Timestamp(start), pd.Timestamp(end))
+        return [d.date() for d in idx]
+    # the range runs past the calendar's coverage: known sessions up to it, weekdays after
+    out: list[date] = []
+    if start <= cov:
+        out = [d.date() for d in cal.sessions_in_range(pd.Timestamp(start), pd.Timestamp(cov))]
+    day = max(start, cov + timedelta(days=1))
+    while day <= end:
+        if day.weekday() < 5:
+            out.append(day)
+        day += timedelta(days=1)
+    return out
 
 
 def holidays(market: str, year: int) -> list[date]:

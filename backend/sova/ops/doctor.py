@@ -814,6 +814,51 @@ def check_follower(ctx: DoctorContext) -> list[Check]:
     ]
 
 
+def check_calendars(ctx: DoctorContext) -> list[Check]:
+    """Exchange calendars that are precomputed lists (XBOM for NSE / BSE) end on a fixed
+    date. Past it the code treats every weekday as a session, so holidays are unknown
+    (lessons/0024)."""
+    from sova.knowledge import calendar
+
+    today = ctx.now.date()
+    out: list[Check] = []
+    seen: set[str] = set()
+    for market, spec in calendar.MARKETS.items():
+        code = spec.calendar_code
+        if code in seen:
+            continue
+        seen.add(code)
+        try:
+            cov = calendar.coverage_end(code)
+        except Exception:
+            cov = None
+        if cov is None:
+            continue
+        left = (cov - today).days
+        if left < 0:
+            out.append(
+                Check(
+                    "calendar",
+                    WARN,
+                    f"{code} ({market}) holidays are recorded only through {cov}: every weekday "
+                    "now counts as a session",
+                    "upgrade exchange-calendars when it carries the new year; until then a "
+                    "holiday shows up as a flat zero-volume bar, which fills already skip",
+                )
+            )
+        elif left <= 45:
+            out.append(
+                Check(
+                    "calendar",
+                    WARN,
+                    f"{code} ({market}) holidays are recorded only through {cov} ({left} days "
+                    "left); after that every weekday counts as a session",
+                    "check for a newer exchange-calendars before that date",
+                )
+            )
+    return out or [Check("calendar", OK, "exchange calendars cover the next 45 days")]
+
+
 PROBES: list[Callable[[DoctorContext], list[Check]]] = [
     check_python,
     check_docker,
@@ -830,6 +875,7 @@ PROBES: list[Callable[[DoctorContext], list[Check]]] = [
     check_strategies,
     check_decisions,
     check_follower,
+    check_calendars,
     check_dashboard,
     check_cli,
 ]

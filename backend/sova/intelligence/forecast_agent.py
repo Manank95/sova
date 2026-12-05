@@ -491,7 +491,11 @@ def run_forecast(
         except ValueError as exc:
             report.errors[s.id] = f"mapping failed: {exc}"
             continue
-        horizon_end = horizon_end_after(si.market, si.last_close_at, horizon)
+        try:
+            horizon_end = horizon_end_after(si.market, si.last_close_at, horizon)
+        except Exception as exc:  # a calendar that cannot answer must not strand the run
+            report.errors[s.id] = f"horizon end unavailable: {type(exc).__name__}: {exc}"[:200]
+            continue
         row = {
             **call.as_dict(),
             "market": si.market,
