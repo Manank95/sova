@@ -1,0 +1,26 @@
+# Exchange holidays the calendar library does not carry yet (sova/knowledge/calendar.py).
+#
+# exchange-calendars' XBOM calendar (used for NSE, BSE and MCX) is a precomputed list that ends
+# 2026-12-31. Past that date the code treats every weekday as a session, minus the days listed
+# here. Keyed by calendar code, then year.
+#
+# How to fill a year (each December, when the exchange publishes its circular):
+#   1. NSE: nseindia.com > Resources > Exchange Communication > Holidays (trading holidays,
+#      equity segment). Copy every WEEKDAY trading holiday as `YYYY-MM-DD: name`.
+#   2. Set `complete: true` and put the circular reference in `source`.
+#   3. `sova doctor` then stops warning for that year. No deploy step beyond `make worker-up`.
+# Remove a year once an exchange-calendars release covers it (the library wins for covered dates).
+#
+# 2027: the circular was not out on 2026-12-06. The three days below are fixed by date or by
+# rule and have been NSE trading holidays every year; the lunar-calendar holidays (Holi, Eid,
+# Ram Navami, Muharram, Ganesh Chaturthi, Dussehra, Diwali, Guru Nanak Jayanti, ...) are
+# missing. Fixed-date holidays that fall on a weekend in 2027 need no entry: Maharashtra Day
+# (Sat 1 May), Independence Day (Sun 15 Aug), Gandhi Jayanti (Sat 2 Oct), Christmas (Sat 25 Dec).
+XBOM:
+  2027:
+    complete: false
+    source: "provisional: fixed-date holidays only; NSE circular for 2027 not yet published"
+    days:
+      2027-01-26: Republic Day
+      2027-03-26: Good Friday
+      2027-04-14: Dr. Baba Saheb Ambedkar Jayanti

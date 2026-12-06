@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from functools import lru_cache
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import exchange_calendars as xc
@@ -56,6 +58,43 @@ MARKETS: dict[str, MarketSpec] = {
 }
 
 _cache: dict[str, xc.ExchangeCalendar] = {}
+HOLIDAYS_FILE = Path(__file__).parent / "seed" / "holidays.yaml"
+
+
+@lru_cache(maxsize=1)
+def _seed_holidays() -> dict[str, dict[int, dict]]:
+    """`seed/holidays.yaml`: {calendar code: {year: {"complete": bool, "source": str,
+    "days": {date: name}}}}. A missing or unreadable file is an empty answer, never an error:
+    the calendar must keep working (weekday fallback)."""
+    import yaml
+
+    try:
+        raw = yaml.safe_load(HOLIDAYS_FILE.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    out: dict[str, dict[int, dict]] = {}
+    for code, years in raw.items():
+        for year, spec in (years or {}).items():
+            days = {
+                (d if isinstance(d, date) else date.fromisoformat(str(d))): str(name)
+                for d, name in ((spec or {}).get("days") or {}).items()
+            }
+            out.setdefault(str(code), {})[int(year)] = {
+                "complete": bool((spec or {}).get("complete")),
+                "source": str((spec or {}).get("source") or ""),
+                "days": days,
+            }
+    return out
+
+
+def listed_holidays(code: str, year: int) -> dict | None:
+    """The seed file's entry for a calendar code and year, or None."""
+    return _seed_holidays().get(code, {}).get(year)
+
+
+def _listed_holiday(code: str, day: date) -> bool:
+    spec = listed_holidays(code, day.year)
+    return spec is not None and day in spec["days"]
 
 
 def coverage_end(code: str) -> date | None:
@@ -89,11 +128,12 @@ def _cal(code: str, start: str = "2015-01-01", end: str | None = None) -> xc.Exc
 def _is_session(code: str, cal: xc.ExchangeCalendar, day: date) -> bool:
     """`cal.is_session`, except past a precomputed calendar's last covered date (XBOM ends
     2026-12-31 in exchange-calendars 4.13.x): there the library raises DateOutOfBounds, so
-    every weekday counts as a session. Holidays past the coverage are therefore unknown -
-    `sova doctor` warns as the end approaches (lessons/0024)."""
+    every weekday counts as a session except the days listed in `seed/holidays.yaml`. A year
+    that file does not mark complete still has unknown holidays - `sova doctor` warns
+    (lessons/0024)."""
     cov = coverage_end(code)
     if cov is not None and day > cov:
-        return day.weekday() < 5
+        return day.weekday() < 5 and not _listed_holiday(code, day)
     return bool(cal.is_session(pd.Timestamp(day)))
 
 
@@ -200,7 +240,7 @@ def sessions_between(market: str, start: date, end: date) -> list[date]:
         out = [d.date() for d in cal.sessions_in_range(pd.Timestamp(start), pd.Timestamp(cov))]
     day = max(start, cov + timedelta(days=1))
     while day <= end:
-        if day.weekday() < 5:
+        if _is_session(code, cal, day):
             out.append(day)
         day += timedelta(days=1)
     return out
@@ -211,7 +251,12 @@ def holidays(market: str, year: int) -> list[date]:
     code = MARKETS[market].calendar_code
     cov = coverage_end(code)
     if cov is not None and cov < date(year, 1, 1):
-        raise ValueError(f"{code} holidays are only recorded through {cov}; {year} is not covered")
+        spec = listed_holidays(code, year)
+        if spec is None:
+            raise ValueError(
+                f"{code} holidays are only recorded through {cov}; {year} is not covered"
+            )
+        return sorted(d for d in spec["days"] if d.weekday() < 5)
     end_day = min(cov, date(year, 12, 31)) if cov is not None else date(year, 12, 31)
     cal = _cal(code, end=(end_day + timedelta(days=5)).isoformat())
     days = pd.bdate_range(f"{year}-01-01", end_day.isoformat())

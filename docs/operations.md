@@ -556,6 +556,11 @@ bars that look like unadjusted splits or bad prints; re-pull a hit with
 `sova bars <symbol> --days 400` (Alpaca history is split-adjusted since 2026-11-06). Run it
 after any bars backfill; `^VIX` and the 3x ETFs showing up on a crash day is normal.
 
+Exchange holidays past the calendar library's coverage (2026-12-06, lessons/0024): XBOM
+(NSE / BSE / MCX) ends 2026-12-31 in exchange-calendars. Later holidays come from
+`backend/sova/knowledge/seed/holidays.yaml`; the steps to fill a year are at the top of that
+file. `sova doctor` warns until the year after the coverage is marked `complete: true`.
+
 Splits (2026-12-05, lessons/0025): `sova splits sync` asks yfinance for the split record of
 every equity / ETF that is held, on order or shows such a jump in the last 10 days, and applies
 each new split (ex-date within 45 days) once: re-pulls the stored bars, scales what is still on

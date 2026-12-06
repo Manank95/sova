@@ -17,7 +17,7 @@ import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sova.config import REPO_ROOT, Settings, get_settings
@@ -861,14 +861,23 @@ def check_calendars(ctx: DoctorContext) -> list[Check]:
         if cov is None:
             continue
         left = (cov - today).days
+        nxt = calendar.listed_holidays(code, (cov + timedelta(days=1)).year)
+        if nxt is not None and nxt["complete"]:
+            continue  # the seed file carries the year after the library's coverage
+        listed = (
+            f"; seed/holidays.yaml lists {len(nxt['days'])} day(s), not marked complete"
+            if nxt is not None
+            else ""
+        )
         if left < 0:
             out.append(
                 Check(
                     "calendar",
                     WARN,
                     f"{code} ({market}) holidays are recorded only through {cov}: every weekday "
-                    "now counts as a session",
-                    "upgrade exchange-calendars when it carries the new year; until then a "
+                    "now counts as a session" + listed,
+                    "fill backend/sova/knowledge/seed/holidays.yaml from the exchange circular "
+                    "(or upgrade exchange-calendars when it carries the year); until then a "
                     "holiday shows up as a flat zero-volume bar, which fills already skip",
                 )
             )
@@ -878,8 +887,9 @@ def check_calendars(ctx: DoctorContext) -> list[Check]:
                     "calendar",
                     WARN,
                     f"{code} ({market}) holidays are recorded only through {cov} ({left} days "
-                    "left); after that every weekday counts as a session",
-                    "check for a newer exchange-calendars before that date",
+                    "left); after that every weekday counts as a session" + listed,
+                    "fill backend/sova/knowledge/seed/holidays.yaml from the exchange circular "
+                    "before that date (steps are in the file)",
                 )
             )
     return out or [Check("calendar", OK, "exchange calendars cover the next 45 days")]

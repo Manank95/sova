@@ -45,3 +45,14 @@ def test_covered_dates_are_unchanged_by_the_fallback():
         date(2026, 12, 24),
         date(2026, 12, 28),
     ]
+
+
+def test_listed_holidays_are_not_sessions_past_the_coverage():
+    """seed/holidays.yaml: 2027-01-26 (Republic Day, a Tuesday) is listed for XBOM."""
+    republic = date(2027, 1, 26)
+    days = calendar.sessions_between("NSE", date(2027, 1, 25), date(2027, 1, 27))
+    assert days == [date(2027, 1, 25), date(2027, 1, 27)]
+    assert not calendar.is_open("NSE", _u(2027, 1, 26, 5))
+    assert calendar.next_open("NSE", _u(2027, 1, 25, 12)) == _u(2027, 1, 27, 3, 45)
+    assert republic in calendar.holidays("NSE", 2027)
+    assert calendar.listed_holidays("XBOM", 2027)["complete"] is False
