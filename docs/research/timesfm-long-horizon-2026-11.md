@@ -3,7 +3,7 @@
 Offline research study. Nothing here trades, registers a prediction or changes Sova's code.
 
 > **Removed 2026-12-05:** the forecast sidecar and `scripts/research/timesfm_long_horizon.py`
-> are no longer in the repository; both are in git history at commit `250fffa`
+> are no longer in the repository; both are in git history at commit an earlier commit
 > (docs/operations.md "Forecast sidecar (removed 2026-12-05)"). The results below stand.
 
 Reproduce with `scripts/research/timesfm_long_horizon.py` (header says how). All numbers below
