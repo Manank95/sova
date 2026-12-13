@@ -1001,6 +1001,15 @@ def list_intake(
     return out
 
 
+def _source_name(path: Path) -> str:
+    """The intake file as recorded in the spec: relative to the repo when it lives in it, so a
+    committed spec never carries a machine's home directory."""
+    try:
+        return path.resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return path.name
+
+
 def run_elicitation(
     session: Session,
     llm: LLMProvider,
@@ -1013,7 +1022,7 @@ def run_elicitation(
     """CLI orchestration: read -> elicit -> write md+json -> ensure draft row."""
     p = Path(path)
     text = read_intake(p)
-    es = elicit_strategy(session, llm, text, source_name=str(p), key=key, model=model)
+    es = elicit_strategy(session, llm, text, source_name=_source_name(p), key=key, model=model)
     md_path, json_path = write_spec_files(es, out_dir)
     row, created = ensure_draft_strategy(session, es, md_path, json_path)
     return ElicitReport(
