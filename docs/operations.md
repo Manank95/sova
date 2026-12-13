@@ -401,9 +401,9 @@ and `scripts/research/timesfm_long_horizon.py`.
   3.0 swap), docs/research/timesfm-long-horizon-2026-11.md (the 12/24-month study),
   lessons/0017.
 
-**To bring it back.** Commit `7c980f6` is the last one with the sidecar: `git show
-7c980f6:docker/ml.Dockerfile`, `7c980f6:docker/ml/app.py`,
-`7c980f6:backend/sova/providers/forecast/timesfm_http.py`, and that commit's
+**To bring it back.** Commit `250fffa` is the last one with the sidecar: `git show
+250fffa:docker/ml.Dockerfile`, `250fffa:docker/ml/app.py`,
+`250fffa:backend/sova/providers/forecast/timesfm_http.py`, and that commit's
 docs/operations.md section "Forecast sidecar (TimesFM 2.5; optional, $0)" for the how-to. The
 3.0 weights carry the TimesFM Non-Commercial License v1.0: not for a commercial or hosted Sova.
 
