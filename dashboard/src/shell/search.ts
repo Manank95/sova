@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { SearchHit, SearchKind } from "../api/types";
+import { parseReportId, type ReportRef } from "../pages/reports/reportRef";
 
 export type SearchScope = "all" | "actions" | "instruments" | "themes";
 
@@ -41,6 +42,11 @@ export type HitTarget =
   | { type: "strategy"; key: string }
   | { type: "instrument"; symbol: string }
   | { type: "chain"; kind: string; id: string }
+  | { type: "theme"; id: string }
+  /** `ref` is null when the id does not parse: the hit then opens the reports index. */
+  | { type: "report"; ref: ReportRef | null }
+  | { type: "sources"; source: string }
+  | { type: "agent"; key: string }
   | { type: "later"; milestone: string };
 
 export function hitTarget(kind: SearchKind, hit: SearchHit): HitTarget {
@@ -54,9 +60,15 @@ export function hitTarget(kind: SearchKind, hit: SearchHit): HitTarget {
     case "event":
       return { type: "chain", kind, id: hit.ref.id };
     case "theme":
+      return { type: "theme", id: hit.ref.id };
     case "agent":
-    case "report":
-      return { type: "later", milestone: "M2" };
+      return { type: "agent", key: hit.ref.id };
+    case "source":
+      return { type: "sources", source: hit.ref.id };
+    case "report": {
+      // The id is the path after /reports/: "<kind>/<date>?market=US&variant=full".
+      return { type: "report", ref: parseReportId(hit.ref.id) };
+    }
     case "entity":
       return { type: "later", milestone: "M6" };
     case "job":
@@ -73,6 +85,7 @@ export const KIND_LABEL: Record<SearchKind, string> = {
   entity: "Entities",
   prediction: "Calls",
   event: "Events",
+  source: "Sources",
   report: "Reports",
 };
 

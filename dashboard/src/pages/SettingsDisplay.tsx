@@ -1,5 +1,6 @@
 import type { Money } from "../api/types";
 import { THEME_AXES, type Choice, type Theme } from "../theme/sets";
+import { useMe } from "../shell/MeContext";
 import { useTheme } from "../theme/ThemeProvider";
 import { Badge, Button, cx, DataTable, MoneyText, Panel, Pct, RangeBar, Sparkline, StatusDot, useToast, type Column } from "../ui";
 import { Prose } from "../ui/Prose";
@@ -10,6 +11,7 @@ const AXIS_LABEL: Record<keyof Theme, string> = {
   font: "Fonts",
   radius: "Corners",
   density: "Density",
+  ticker: "News ticker",
 };
 
 interface AxisProps<K extends keyof Theme> {
@@ -119,6 +121,7 @@ function Preview() {
 
 /** Settings, Display: choose the look; every choice applies at once and is kept on this device. */
 export default function SettingsDisplay() {
+  const me = useMe();
   const { resetTheme } = useTheme();
   const toast = useToast();
   return (
@@ -148,6 +151,7 @@ export default function SettingsDisplay() {
             <Axis axis="font" choices={THEME_AXES.font} />
             <Axis axis="radius" choices={THEME_AXES.radius} />
             <Axis axis="density" choices={THEME_AXES.density} />
+            {me.sections.includes("news") && <Axis axis="ticker" choices={THEME_AXES.ticker} />}
           </div>
         </Panel>
         <Preview />

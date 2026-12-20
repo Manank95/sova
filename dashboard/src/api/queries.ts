@@ -55,6 +55,12 @@ export const keys = {
   review: ["review"] as const,
   riskLimits: ["risk-limits"] as const,
   chain: ["chain"] as const,
+  // Intelligence (M2): one prefix per activity topic, so `calls`, `themes` and `news` each
+  // refetch their own screens. The news stream is the exception (see api/intel.ts).
+  calls: ["calls"] as const,
+  themes: ["themes"] as const,
+  news: ["news"] as const,
+  reports: ["reports"] as const,
 };
 
 export const meQuery = queryOptions({
@@ -107,7 +113,7 @@ export const usersQuery = queryOptions({
 });
 
 /** `?a=1&b=2` from the entries that have a value. */
-function query(params: Record<string, string | number | null | undefined>): string {
+export function query(params: Record<string, string | number | boolean | null | undefined>): string {
   const search = new URLSearchParams();
   for (const [name, value] of Object.entries(params)) {
     if (value !== null && value !== undefined && value !== "") search.set(name, String(value));
@@ -138,13 +144,22 @@ export const strategyPositionsQuery = (key: string) =>
     queryFn: ({ signal }) => getJson<PositionsOut>(v1(`/strategies/${enc(key)}/positions`), signal),
   });
 
-/** Pages by cursor: `next_cursor` is null on the last page. */
-function pages<TPage extends { next_cursor?: string | null }>(queryKey: readonly unknown[], path: string, filters: Record<string, string | undefined>) {
+/**
+ * Pages by cursor: `next_cursor` is null on the last page. A paged list is something a person
+ * is part-way through, so it never refetches by itself: not on window focus, not on remount,
+ * not on reconnect, and it does not go stale. Rows change only when the reader asks (Load
+ * more, a filter, a "new rows" pill) or when the activity feed names the list's topic.
+ */
+export function pages<TPage extends { next_cursor?: string | null }>(queryKey: readonly unknown[], path: string, filters: Record<string, string | number | boolean | undefined>) {
   return infiniteQueryOptions({
     queryKey: [...queryKey, filters],
     queryFn: ({ pageParam, signal }) => getJson<TPage>(v1(`${path}${query({ ...filters, cursor: pageParam })}`), signal),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? null,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: false,
   });
 }
 

@@ -1,0 +1,66 @@
+/* Printing (a report, mostly): black on white whatever the palette, the shell left out by
+   `print:hidden` on its parts, and the page allowed to run past one screen. */
+@media print {
+  :root,
+  :root[data-mode][data-palette] {
+    color-scheme: light !important;
+    --sv-bg: #fff !important;
+    --sv-surface: #fff !important;
+    --sv-raised: #f2f2f2 !important;
+    --sv-line: #999 !important;
+    --sv-text: #000 !important;
+    --sv-muted: #333 !important;
+    --sv-accent: #000 !important;
+    --sv-signal: #000 !important;
+    --sv-gain: #000 !important;
+    --sv-loss: #000 !important;
+    --sv-info: #000 !important;
+    --sv-fault: #000 !important;
+  }
+  html,
+  body {
+    background: #fff !important;
+  }
+  /* Landscape: the report tables have a dozen columns and do not fit a portrait page at a
+     size anyone can read. The text keeps its reading measure; tables take the full width. */
+  @page {
+    size: A4 landscape;
+    margin: 12mm;
+  }
+  .sv-markdown > :not(.sv-table) {
+    max-width: 46rem;
+  }
+  .sv-markdown :is(h1, h2, h3, h4) {
+    break-after: avoid;
+  }
+  .sv-markdown :is(pre, blockquote) {
+    break-inside: avoid;
+  }
+  /* A wide table is printed whole: no scroll box, the page's full width, a smaller face. It
+     may run over several pages, with its header repeated and no row split in two. */
+  .sv-markdown .sv-table {
+    overflow: visible !important;
+  }
+  .sv-markdown table {
+    width: 100%;
+    font-size: 7.5pt;
+    line-height: 1.25;
+    break-inside: auto;
+  }
+  .sv-markdown :is(th, td) {
+    padding: 1.5pt 3pt;
+    /* Whole words where they fit; a word longer than its column breaks instead of running off
+       the paper. (`anywhere` would let every column shrink to one letter.) */
+    overflow-wrap: break-word;
+  }
+  .sv-markdown thead {
+    display: table-header-group;
+  }
+  .sv-markdown tr {
+    break-inside: avoid;
+  }
+  .sv-markdown :is(h1, h2, h3, h4),
+  .sv-markdown table {
+    font-family: var(--sv-font-prose);
+  }
+}

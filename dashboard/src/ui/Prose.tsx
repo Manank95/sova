@@ -7,5 +7,5 @@ import "../styles/fonts-prose.css";
  * with the screens that show prose.
  */
 export function Prose({ children }: { children: ReactNode }) {
-  return <div className="max-w-measure font-prose text-prose text-text [&>p]:m-0 [&>p+p]:mt-4">{children}</div>;
+  return <div className="max-w-measure font-prose print:max-w-none text-prose text-text [&>p]:m-0 [&>p+p]:mt-4">{children}</div>;
 }

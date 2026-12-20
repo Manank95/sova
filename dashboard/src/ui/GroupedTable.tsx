@@ -39,7 +39,7 @@ export function GroupedTable<T>({ label, columns, groups, rowKey, onRowClick, ro
     );
   }
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table aria-label={label} className="w-full border-collapse font-data text-data">
         <thead>
           <tr>

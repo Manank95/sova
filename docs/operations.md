@@ -826,3 +826,21 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
   `idempotency_keys` and are pruned after 7 days. Migration `0011_idempotency_search` also adds
   the `pg_trgm` extension and a trigram index on `events.title` for search.
 - **Not exposed anywhere in the API:** promotion, order entry, the owner reserve, `paper_mode`.
+
+## P5 dashboard, milestone M2 (2026-12-20)
+
+- **Pages.** Intelligence: `/calls` (scoreboard and ledger), `/themes`, `/themes/<id>`, `/news`
+  (stream and Sources); `/graph` and `/map` are placeholders until M6. `/reports` and
+  `/reports/<kind>/<date>`; a strategy page has a Reports tab. The bottom ticker can be paused
+  or switched off in Settings › Display.
+- **Where the numbers come from.** The scoreboard is `scorer.calibration_table`, the same table
+  `sova score --by agent` prints; followed P&L is `call_follower.follow_report` (`sova calls
+  report`); watch hit rates are the ones `sova themes show` prints. If a screen and a CLI
+  command disagree, that is a bug.
+- **Theme merge** is offered to the owner under Themes › Possible duplicates. The dashboard
+  refuses a merge that would uncap exposure; `sova themes merge` still does whatever it is told.
+- **Reports** are read from `data/reports/` through `ReportStore`; a file over 5 MB is listed
+  but not opened. Printing a report uses landscape A4.
+- **Settings.** `SOVA_NEWS_TICKER_MIN_IMPORTANCE` (default 0.5) is the floor for the ticker and
+  for `event.triaged` items in the activity feed.
+- **Migration** `0012_news_stream_indexes`: six concurrent indexes on `events` (about 14 MB).

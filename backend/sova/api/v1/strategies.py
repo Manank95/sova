@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from sova.api.v1 import history
 from sova.api.v1 import portfolio as views
-from sova.api.v1.access import Principal, ledger_text, money
+from sova.api.v1.access import Principal, ledger_text, money, visible_before
 from sova.api.v1.desk import OPEN_ORDER_STATUSES, _last_decisions, _pct
 from sova.api.v1.rows import clamp, decode_cursor, encode_cursor
 from sova.api.v1.schemas import (
@@ -253,7 +253,8 @@ def detail(
     mine = [m for m in b.marks if m.position.strategy_id == s.id]
     flags: list[str] = []
     pnl = ledger.strategy_pnl(session, portfolio, s.id, now, marks=b.marks)
-    allocator = views.SharedAllocator(session, portfolio)
+    cutoff = visible_before(p, now)
+    allocator = views.SharedAllocator(session, portfolio, cutoff)
     view = views.allocation_view(session, p, b, allocator).get(s.id)
     alloc = view[0] if view else None
     bucket = (
@@ -289,10 +290,12 @@ def detail(
         )
     ).scalar_one()
     stats = allocator.call_stats(s.key)
+    from sova.api.v1.calls import open_calls_clause
+
     open_calls = session.execute(
         select(func.count())
         .select_from(Prediction)
-        .where(*_calls_of(s), Prediction.status == "open", Prediction.mode == "live")
+        .where(*_calls_of(s), *open_calls_clause(cutoff))
     ).scalar_one()
     backtests = session.execute(
         select(func.count()).select_from(Backtest).where(Backtest.strategy_id == s.id)
@@ -354,7 +357,29 @@ def performance(
         if row is not None and row.target_pct
         else None
     )
-    return history.strategy_performance(session, p, portfolio, s, denominator, range_key, now)
+    out = history.strategy_performance(session, p, portfolio, s, denominator, range_key, now)
+    out.notes.append(_baseline_note(session, s, out.benchmark))
+    return out
+
+
+def _baseline_note(session: Session, s: Strategy, benchmark: str | None) -> str:
+    """Why `baselines` is empty. The null twins (`null_buy_hold`, `null_random`) exist
+    only inside backtests, which store summary figures and no per-day series, and they
+    have never traded on paper; so there is no stored curve to draw. The benchmark line
+    of this chart is the price-return buy-and-hold over the same range."""
+    has_summary = session.execute(
+        select(func.count())
+        .select_from(Backtest)
+        .where(Backtest.strategy_id == s.id, Backtest.metrics.has_key("baselines"))
+    ).scalar_one()
+    where = (
+        "its backtests store the null baselines as summary figures only (Backtests tab: "
+        "total return and Sharpe of buy-and-hold and of the seeded random strategy)"
+        if has_summary
+        else "no backtest of it stores a null baseline"
+    )
+    line = f"; the {benchmark} line is buy-and-hold over this range" if benchmark else ""
+    return f"no null-baseline series is stored for this strategy: {where}{line}"
 
 
 def positions(session: Session, p: Principal, portfolio: Portfolio, key: str) -> PositionsOut:
@@ -372,7 +397,14 @@ def _calls_of(s: Strategy) -> tuple:
     return (or_(Prediction.strategy_id == s.id, Prediction.id.in_(followed)),)
 
 
-def prediction_rows(session: Session, rows: list[Prediction]) -> list[PredictionRow]:
+def prediction_rows(
+    session: Session, rows: list[Prediction], cutoff: datetime | None = None
+) -> list[PredictionRow]:
+    """`cutoff` is the caller's plan delay (`access.visible_before`): a score written
+    after it is not shown and the call reads as it stood then (`calls.seen_status`)."""
+    from sova.api.v1.calls import seen_status
+
+    seen = {r.id: seen_status(r, cutoff) for r in rows}
     agents = dict(session.execute(select(Agent.id, Agent.key)).all())
     strategies = dict(session.execute(select(Strategy.id, Strategy.key)).all())
     symbols = {}
@@ -394,11 +426,11 @@ def prediction_rows(session: Session, rows: list[Prediction]) -> list[Prediction
             direction=r.direction,
             confidence=float(r.confidence),
             horizon_end=r.horizon_end,
-            status=r.status,
+            status=seen[r.id],
             mode=r.mode,
             claim=r.claim,
-            hit=bool((r.outcome or {}).get("hit")) if r.status == "scored" else None,
-            brier=float(r.brier) if r.brier is not None else None,
+            hit=bool((r.outcome or {}).get("hit")) if seen[r.id] == "scored" else None,
+            brier=float(r.brier) if r.brier is not None and seen[r.id] == "scored" else None,
             skill_version_id=str(r.skill_version_id) if r.skill_version_id else None,
         )
         for r in rows
@@ -410,15 +442,21 @@ def calls(
     key: str,
     cursor: str | None = None,
     limit: int | None = None,
+    p: Principal | None = None,
 ) -> StrategyCalls:
-    """Predictions are global rows (not portfolio-scoped): the `calls` section decides."""
+    """Predictions are global rows (not portfolio-scoped): the `calls` section decides.
+    With a principal whose plan delays intelligence, calls and scores newer than the
+    cutoff are left out (`access.visible_before`)."""
     from sqlalchemy import tuple_
 
     from sova.intelligence.scorer import calibration_table
 
     s = get_strategy(session, key)
     n = clamp(limit)
+    cutoff = visible_before(p) if p is not None else None
     stmt = select(Prediction).where(*_calls_of(s), Prediction.mode == "live")
+    if cutoff is not None:
+        stmt = stmt.where(Prediction.registered_at <= cutoff)
     at = decode_cursor(cursor)
     if at is not None:
         stmt = stmt.where(tuple_(Prediction.registered_at, Prediction.id) < tuple_(*at))
@@ -432,7 +470,11 @@ def calls(
         rows = rows[:n]
         nxt = encode_cursor(rows[-1].registered_at, rows[-1].id)
     stats = next(
-        (r for r in calibration_table(session, group_by="strategy") if r["strategy"] == s.key),
+        (
+            r
+            for r in calibration_table(session, group_by="strategy", as_of=cutoff)
+            if r["strategy"] == s.key
+        ),
         None,
     )
     return StrategyCalls(
@@ -444,7 +486,7 @@ def calls(
         else None,
         mean_confidence=stats["mean_confidence"] if stats else None,
         calibration=[CalibrationBin(**b) for b in stats["reliability"]] if stats else [],
-        items=prediction_rows(session, rows),
+        items=prediction_rows(session, rows, cutoff),
         next_cursor=nxt,
     )
 

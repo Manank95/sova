@@ -348,6 +348,9 @@ class Settings(BaseSettings):
     # decision, booked once that day's bar is stored; "last_close" = the old behaviour (the
     # latest stored close at the fill slot, i.e. the price from before the decision).
     paper_deferred_fill: str = "next_open"
+    # P5 M2: the dashboard ticker (`GET /api/v1/events/ticker`) and the activity feed's
+    # `event.triaged` items show triaged events at or above this importance.
+    news_ticker_min_importance: float = 0.5
 
     @field_validator("paper_deferred_fill")
     @classmethod

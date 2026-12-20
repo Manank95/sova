@@ -35,12 +35,19 @@ export const DENSITIES = [
   { value: "comfortable", label: "Comfortable", note: "36 px rows" },
 ] as const satisfies readonly Choice<string>[];
 
+export const TICKERS = [
+  { value: "on", label: "On", note: "Latest triaged headlines along the bottom, from 640 px wide" },
+  { value: "off", label: "Off", note: "No ticker; the news stream is unchanged" },
+] as const satisfies readonly Choice<string>[];
+
 export interface Theme {
   mode: (typeof MODES)[number]["value"];
   palette: (typeof PALETTES)[number]["value"];
   font: (typeof FONTS)[number]["value"];
   radius: (typeof RADII)[number]["value"];
   density: (typeof DENSITIES)[number]["value"];
+  /** Not a look, but a display choice kept with the others: the news ticker in the shell. */
+  ticker: (typeof TICKERS)[number]["value"];
 }
 
 export const DEFAULT_THEME: Theme = {
@@ -49,6 +56,7 @@ export const DEFAULT_THEME: Theme = {
   font: "plex",
   radius: "sharp",
   density: "compact",
+  ticker: "on",
 };
 
 export const THEME_AXES = {
@@ -57,4 +65,5 @@ export const THEME_AXES = {
   font: FONTS,
   radius: RADII,
   density: DENSITIES,
+  ticker: TICKERS,
 } as const satisfies Record<keyof Theme, readonly Choice<string>[]>;

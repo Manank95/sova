@@ -2,16 +2,18 @@ import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import type { AuditChain, ChainSignal, DecisionRow, FillRow, LotRow, OrderRow, PredictionRow } from "../../api/types";
 import { formatPct, formatPrice, formatQuantity, formatStamp, humanize } from "../../lib/format";
-import { Icon, MoneyText, StatusDot } from "../../ui";
+import { Icon, MoneyText, StatusDot, Untrusted } from "../../ui";
+import { InjectionFlag } from "../../pages/news/marks";
 import { RiskChecks } from "../../pages/shared/RiskChecks";
 
-type Hop = "documents" | "claims" | "events" | "predictions" | "signals" | "decisions" | "orders" | "fills" | "lots" | "positions";
+type Hop = "documents" | "claims" | "events" | "themes" | "predictions" | "signals" | "decisions" | "orders" | "fills" | "lots" | "positions";
 
 /** The chain in causal order, top to bottom. */
 const HOPS: readonly { hop: Hop; one: string; many: string }[] = [
   { hop: "documents", one: "Document", many: "Documents" },
   { hop: "claims", one: "Claim", many: "Claims" },
   { hop: "events", one: "Event", many: "Events" },
+  { hop: "themes", one: "Theme", many: "Themes" },
   { hop: "predictions", one: "Call", many: "Calls" },
   { hop: "signals", one: "Signal", many: "Signals" },
   { hop: "decisions", one: "Decision", many: "Decisions" },
@@ -165,7 +167,25 @@ function Lot({ row }: { row: LotRow }) {
   );
 }
 
+/** Ids of the claims and documents that belong to an event triage flagged: their text is the
+ * same suspect text, one hop earlier, so they carry the same marker. */
+function flaggedSources(chain: AuditChain): { claims: Set<string>; documents: Set<string> } {
+  const events = new Set((chain.events ?? []).filter((event) => event.needs_human_review).map((event) => event.id));
+  const claims = (chain.claims ?? []).filter((claim) => events.has(claim.event_id));
+  const documents = new Set(claims.flatMap((claim) => (claim.document_id ? [claim.document_id] : [])));
+  // A chain with one event, flagged: every document in it is that event's.
+  if (events.size > 0 && (chain.events ?? []).length === 1) for (const document of chain.documents ?? []) documents.add(document.id);
+  return { claims: new Set(claims.map((claim) => claim.id)), documents };
+}
+
+const Flag = () => (
+  <p className="m-0">
+    <InjectionFlag />
+  </p>
+);
+
 function blocks(chain: AuditChain, hop: Hop): { id: string; body: ReactNode }[] {
+  const flagged = flaggedSources(chain);
   switch (hop) {
     case "documents":
       return (chain.documents ?? []).map((row) => ({
@@ -174,6 +194,7 @@ function blocks(chain: AuditChain, hop: Hop): { id: string; body: ReactNode }[] 
           <>
             {/* Fetched text and address: shown as text, never as markup or a live link. */}
             <p className="m-0 text-ui break-words">{row.title || "Untitled document"}</p>
+            {flagged.documents.has(row.id) && <Flag />}
             <Facts>
               {row.source ?? "unknown source"}
               {row.published_at && `, published ${formatStamp(row.published_at)}`}
@@ -188,6 +209,7 @@ function blocks(chain: AuditChain, hop: Hop): { id: string; body: ReactNode }[] 
         body: (
           <>
             <p className="m-0 text-ui break-words">{row.text}</p>
+            {flagged.claims.has(row.id) && <Flag />}
             {typeof row.confidence === "number" && <Facts>confidence {row.confidence.toFixed(2)}</Facts>}
           </>
         ),
@@ -198,10 +220,29 @@ function blocks(chain: AuditChain, hop: Hop): { id: string; body: ReactNode }[] 
         body: (
           <>
             <p className="m-0 text-ui break-words">{row.title}</p>
+            {row.needs_human_review && <Flag />}
             <Facts>
               {humanize(row.event_type)}
               {row.occurred_at && `, ${formatStamp(row.occurred_at)}`}
               {typeof row.importance === "number" && `, importance ${row.importance.toFixed(2)}`}
+            </Facts>
+          </>
+        ),
+      }));
+    case "themes":
+      return (chain.themes ?? []).map((row) => ({
+        id: row.id,
+        body: (
+          <>
+            {/* Model-written title: text only. */}
+            <p className="m-0 text-ui break-words">
+              <Link to="/themes/$id" params={{ id: row.id }} search={{}} className={LINK}>
+                <Untrusted>{row.title}</Untrusted>
+              </Link>
+            </p>
+            <Facts>
+              {row.stage ? `${humanize(row.stage)}, ` : ""}
+              {row.status}, reached through {row.via.length > 0 ? row.via.map((via) => (via === "prediction" ? "the call" : `the ${via}`)).join(" and ") : "the chain"}
             </Facts>
           </>
         ),
@@ -244,7 +285,7 @@ interface StepRow {
   body: ReactNode;
 }
 
-function Rows({ rows, startId, many }: { rows: StepRow[]; startId: string; many: string }) {
+function Rows({ rows, startId, many, detail }: { rows: StepRow[]; startId: string; many: string; detail?: ReactNode }) {
   const [all, setAll] = useState(false);
   // The row the drawer was opened on is always among those shown.
   const first = rows.slice(0, PER_HOP);
@@ -258,6 +299,7 @@ function Rows({ rows, startId, many }: { rows: StepRow[]; startId: string; many:
           <div key={row.id} className={`flex flex-col gap-0.5 rounded-control border px-2 py-1.5 ${isStart ? "border-muted bg-raised" : "border-line"}`}>
             {isStart && <span className="text-data text-muted">Opened from this row</span>}
             {row.body}
+            {isStart && detail}
           </div>
         );
       })}
@@ -272,11 +314,19 @@ function Rows({ rows, startId, many }: { rows: StepRow[]; startId: string; many:
 
 /**
  * The chain as connected steps, top to bottom. A hop with no rows is left out; a hop the
- * viewer's access does not cover is named as such. The row the drawer was opened on is marked.
+ * viewer's access does not cover is named as such. The row the drawer was opened on is marked,
+ * and `detail` (a call's rationale, an event's triage) is shown inside it.
  */
-export function ChainSteps({ chain }: { chain: AuditChain }) {
-  const withheld = new Set(chain.withheld ?? []);
-  const steps = HOPS.map((entry) => ({ ...entry, rows: blocks(chain, entry.hop), hidden: withheld.has(entry.hop) })).filter((step) => step.rows.length > 0 || step.hidden);
+export function ChainSteps({ chain, detail }: { chain: AuditChain; detail?: ReactNode }) {
+  // `withheld` entries are sentences that name the hops ("themes (section 'themes')"). A hop
+  // is marked as not part of the access only when it is named and has no row to show.
+  const withheld = chain.withheld ?? [];
+  // The part in brackets names the section, not a hop ("... and lots (section 'positions')").
+  const named = (hop: Hop) => withheld.some((entry) => new RegExp(`\\b${hop}\\b`).test(entry.replace(/\(.*\)/, "")));
+  const steps = HOPS.map((entry) => {
+    const rows = blocks(chain, entry.hop);
+    return { ...entry, rows, hidden: rows.length === 0 && named(entry.hop) };
+  }).filter((step) => step.rows.length > 0 || step.hidden);
   if (steps.length === 0) return <p className="m-0 text-ui text-muted">Nothing is linked to this row yet.</p>;
   return (
     <ol className="m-0 list-none p-0">
@@ -291,7 +341,7 @@ export function ChainSteps({ chain }: { chain: AuditChain }) {
               Not part of your access.
             </p>
           ) : (
-            <Rows rows={step.rows} startId={chain.start.id} many={step.many} />
+            <Rows rows={step.rows} startId={chain.start.id} many={step.many} detail={detail} />
           )}
         </li>
       ))}

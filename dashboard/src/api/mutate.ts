@@ -1,15 +1,17 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { apiUrl, failureDetail, requestHeaders, v1 } from "./client";
 import { keys } from "./queries";
-import type { BoundsBody, MutationResult, ReasonBody, RiskLimitBody, TargetBody } from "./types";
+import type { BoundsBody, MutationResult, ReasonBody, RiskLimitBody, TargetBody, ThemeMergeBody } from "./types";
 
 /** One owner action: where it goes, what it says, and which strategy it touches. */
 export interface MutationRequest {
   method: "POST" | "PUT";
   path: string;
-  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody;
+  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody;
   /** The strategy whose screens must refetch afterwards. */
   strategy?: string;
+  /** Further query groups this action changes, beyond the fund's own. */
+  touches?: QueryKey[];
 }
 
 const enc = encodeURIComponent;
@@ -55,6 +57,14 @@ export const setRiskLimit = (key: string, body: RiskLimitBody): MutationRequest 
   body,
 });
 
+/** Files the dropped theme's events under the kept one and retires it (admin). */
+export const mergeThemes = (body: ThemeMergeBody): MutationRequest => ({
+  method: "POST",
+  path: v1("/themes/merge"),
+  body,
+  touches: [keys.themes],
+});
+
 /** A refused or failed action, already put in plain words for the dialog. */
 class MutationError extends Error {
   readonly status: number | null;
@@ -84,14 +94,14 @@ function explainMutation(status: number | null, detail: string): string {
 
 /** The query groups an owner action can change. The activity stream names the same groups a
  * moment later; refetching here means the screen does not wait for it. */
-function keysAfterMutation(strategy?: string): QueryKey[] {
-  const out: QueryKey[] = [keys.strategies, keys.portfolio, keys.desk, keys.review, keys.riskLimits];
+function keysAfterMutation({ strategy, touches = [] }: MutationRequest): QueryKey[] {
+  const out: QueryKey[] = [keys.strategies, keys.portfolio, keys.desk, keys.review, keys.riskLimits, ...touches];
   if (strategy) out.push(keys.strategy(strategy));
   return out;
 }
 
-function refetch(client: QueryClient, strategy?: string): void {
-  for (const queryKey of keysAfterMutation(strategy)) void client.invalidateQueries({ queryKey });
+function refetch(client: QueryClient, request: MutationRequest): void {
+  for (const queryKey of keysAfterMutation(request)) void client.invalidateQueries({ queryKey });
 }
 
 /**
@@ -111,11 +121,11 @@ export async function mutate(client: QueryClient, request: MutationRequest, idem
     throw new MutationError(null, explainMutation(null, ""));
   }
   if (!resp.ok) {
-    if (resp.status === 409) refetch(client, request.strategy);
+    if (resp.status === 409) refetch(client, request);
     throw new MutationError(resp.status, explainMutation(resp.status, await failureDetail(resp)));
   }
   const result = (await resp.json()) as MutationResult;
-  refetch(client, request.strategy);
+  refetch(client, request);
   return result;
 }
 

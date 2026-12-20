@@ -8,6 +8,13 @@ behind the same function; handlers do not change.
 - Sections decide what a user may see (`require_section`). Admin-only areas are not
   sections a grant can hold (`require_admin`).
 - A plan decides what a user may spend (`require_capability`): chat, agents, intelligence.
+  Intelligence gates the three sections that are the shared engine's output (calls,
+  themes, news): with it switched off they read as not available everywhere
+  (`Principal.can_see`), and with `delay_hours` they are read that long ago
+  (`visible_before`). The delay covers what the engine concluded, not what the fund did:
+  a delayed user who also holds `positions` sees live orders and fills, including those
+  a call they cannot read yet has caused. That is inherent; do not grant both where the
+  delay must hold.
 - `X-Sova-View-As: <user id>` lets an admin receive exactly what that user would receive.
   It can only lower what the caller sees, and every mutation refuses while it is set.
 - Amounts leave the API only as `Money`; `money()` hides the number for a principal with
@@ -20,6 +27,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Any
 
@@ -33,6 +41,13 @@ from sova.models import Plan, Portfolio, PortfolioGrant, User, UserAccess
 from sova.models.tenancy import ADMIN_SECTIONS, CAPABILITIES, GRANTABLE_SECTIONS
 
 VIEW_AS_HEADER = "x-sova-view-as"
+# Sections that are the shared engine's output: gated by the plan's `intelligence`
+# capability as well as by the grant (P5 plan §4: "restrictions follow cost").
+INTELLIGENCE_SECTIONS = ("calls", "themes", "news")
+NO_INTELLIGENCE = "your plan does not include intelligence"
+# The longest delay a plan may carry. Anything above it (or not a finite number of
+# hours) is not a delay anybody meant: it hides the engine's output altogether.
+MAX_DELAY_HOURS = 24 * 365 * 10
 ALL_SECTIONS = GRANTABLE_SECTIONS + ADMIN_SECTIONS
 
 
@@ -53,7 +68,16 @@ class Principal:
     viewing_as: bool = False
 
     def can_see(self, section: str) -> bool:
-        return section in self.sections
+        """Granted, and - for the shared engine's output (calls, themes, news) - on a
+        plan that includes intelligence. A plan with `intelligence.enabled = false` sees
+        none of it anywhere: no route, no feed item, no search hit, no derived count."""
+        if section not in self.sections:
+            return False
+        return section not in INTELLIGENCE_SECTIONS or self.has_intelligence
+
+    @property
+    def has_intelligence(self) -> bool:
+        return self.is_admin or self.capability("intelligence").enabled
 
     def capability(self, name: str) -> Capability:
         return self.capabilities.get(name) or Capability(enabled=False)
@@ -181,8 +205,10 @@ Caller = Annotated[Principal, Depends(principal)]
 
 def require_section(section: str):
     def dependency(p: Caller) -> Principal:
-        if not p.can_see(section):
+        if section not in p.sections:
             raise HTTPException(status_code=403, detail=f"section '{section}' is not granted")
+        if not p.can_see(section):  # granted, but the plan has intelligence switched off
+            raise HTTPException(status_code=403, detail=NO_INTELLIGENCE)
         return p
 
     return dependency
@@ -220,6 +246,55 @@ Performance = Annotated[Principal, Depends(require_section("performance"))]
 PortfolioView = Annotated[Principal, Depends(require_section("portfolio"))]
 Positions = Annotated[Principal, Depends(require_section("positions"))]
 Calls = Annotated[Principal, Depends(require_section("calls"))]
+Themes = Annotated[Principal, Depends(require_section("themes"))]
+News = Annotated[Principal, Depends(require_section("news"))]
+Reports = Annotated[Principal, Depends(require_section("reports"))]
+
+# An `intelligence.delay_hours` nobody can read as a sane number of hours hides
+# everything (fail closed) instead of meaning "no delay".
+_NOTHING_VISIBLE = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def intelligence_delay(p: Principal) -> timedelta | None:
+    """The plan's delay on the shared engine's output, or None when the caller reads it
+    live. Raises ValueError for anything that is not a finite number of hours between 0
+    and MAX_DELAY_HOURS (a string, a boolean, NaN, a negative, 1e400)."""
+    raw = p.capability("intelligence").limits.get("delay_hours")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int | float | Decimal):
+        raise ValueError("delay_hours must be a number of hours")
+    try:
+        hours = float(raw)
+    except OverflowError as exc:  # an integer too large for a float
+        raise ValueError("delay_hours is out of range") from exc
+    if hours != hours or hours < 0 or hours > MAX_DELAY_HOURS:
+        raise ValueError(f"delay_hours must be between 0 and {MAX_DELAY_HOURS}")
+    return timedelta(hours=hours) if hours > 0 else None
+
+
+def visible_before(p: Principal, now: datetime | None = None) -> datetime | None:
+    """The newest instant of intelligence output (events, themes, predictions and what
+    is derived from them) this caller may read: None when their plan is live, else
+    `now - intelligence.delay_hours`. Every read of those tables takes this cutoff, so a
+    delayed plan sees the views as they stood then: rows that came later are left out,
+    and a score, a triage or an analysis written later reads as not yet done. The owner
+    and the seeded family plan have no delay.
+
+    What a delay cannot hide. Trading rows are not intelligence: a delayed viewer who
+    also holds `positions` sees orders, fills and positions live, including the ones a
+    call registered inside the delay caused (a `call_follower` buy an hour ago names the
+    instrument and the direction of a call they may not read until tomorrow). The delay
+    covers the engine's reasoning and its scores, not what the fund did with them; a
+    plan that must hide both should not be granted `positions`. Feed health on
+    `/sources` (last error, last skip) is operational and is shown as it is now."""
+    try:
+        delay = intelligence_delay(p)
+    except (TypeError, ValueError, OverflowError):
+        return _NOTHING_VISIBLE
+    if delay is None:
+        return None
+    return (now or datetime.now(UTC)) - delay
 
 
 def money(p: Principal, amount: Decimal | int | float | str | None, currency: str) -> Money:

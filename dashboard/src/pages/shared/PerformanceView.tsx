@@ -14,17 +14,18 @@ const RANGE_OPTIONS: readonly { value: RangeKey; label: string }[] = [
   { value: "all", label: "All" },
 ];
 
-function Swatch({ kind }: { kind: "solid" | "dashed" | "area" }) {
+function Swatch({ kind }: { kind: "solid" | "dashed" | "area" | "baseline" }) {
   return (
     <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true" className="shrink-0">
       {kind === "area" && <rect x="0" y="1" width="18" height="6" fillOpacity="0.4" className="fill-loss" />}
       {kind === "solid" && <line x1="0" x2="18" y1="4" y2="4" strokeWidth="2" className="stroke-accent" />}
       {kind === "dashed" && <line x1="0" x2="18" y1="4" y2="4" strokeWidth="1.5" strokeDasharray="4 3" className="stroke-text" />}
+      {kind === "baseline" && <line x1="0" x2="18" y1="4" y2="4" strokeWidth="1.5" strokeDasharray="4 3" className="stroke-gain" />}
     </svg>
   );
 }
 
-function Legend({ name, kind, value }: { name: string; kind: "solid" | "dashed" | "area"; value: number | null | undefined }) {
+function Legend({ name, kind, value }: { name: string; kind: "solid" | "dashed" | "area" | "baseline"; value: number | null | undefined }) {
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
       <Swatch kind={kind} />
@@ -43,6 +44,12 @@ function seriesOf(data: Performance, name: string): ChartSeries[] {
   const drawdown = points.flatMap((point) => (point.drawdown_pct === null ? [] : [{ t: point.t, value: point.drawdown_pct }]));
   const out: ChartSeries[] = [{ id: name, kind: "line", tone: "accent", unit: "percent", points: curve }];
   if (benchmark.length > 1) out.push({ id: "benchmark", kind: "line", tone: "text", dashed: true, unit: "percent", points: benchmark });
+  // Null / baseline twins, when a series is stored for one (none is today): measured from the
+  // same first point, so they share the axis. Nothing is drawn for an empty list.
+  for (const baseline of data.baselines ?? []) {
+    const twin = baseline.points.flatMap((point) => (point.rebased_pct === null ? [] : [{ t: point.t, value: point.rebased_pct }]));
+    if (twin.length > 1) out.push({ id: `baseline:${baseline.key}`, kind: "line", tone: "gain", dashed: true, unit: "percent", points: twin });
+  }
   if (drawdown.length > 1) out.push({ id: "drawdown", kind: "area", tone: "loss", unit: "percent", pane: 1, points: drawdown });
   return out;
 }
@@ -101,6 +108,11 @@ export function PerformanceView({ result, name, range, onRange }: PerformanceVie
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-data text-data">
             <Legend name={`${name}, since ${formatDate(data.points[0]!.t)}`} kind="solid" value={last?.rebased_pct} />
             {data.benchmark && series.some((entry) => entry.id === "benchmark") && <Legend name={`${data.benchmark}, same dates`} kind="dashed" value={last?.benchmark_pct} />}
+            {(data.baselines ?? [])
+              .filter((baseline) => series.some((entry) => entry.id === `baseline:${baseline.key}`))
+              .map((baseline) => (
+                <Legend key={baseline.key} name={`${baseline.label}, baseline`} kind="baseline" value={baseline.points[baseline.points.length - 1]?.rebased_pct} />
+              ))}
             {series.some((entry) => entry.id === "drawdown") && <Legend name="Drawdown" kind="area" value={last?.drawdown_pct} />}
           </div>
         )}

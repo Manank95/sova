@@ -2,6 +2,7 @@ import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, Co
 import type { ReactNode } from "react";
 import { Dialog } from "./Dialog";
 import { Icon, type IconName } from "./Icon";
+import { InjectionFlag } from "./InjectionFlag";
 
 export interface PaletteItem {
   /** Unique; handed back to `onAction` when the item runs. */
@@ -15,6 +16,8 @@ export interface PaletteItem {
   /** Shown but not runnable; `note` says why ("opens in M2"). */
   disabled?: boolean;
   note?: string;
+  /** The label is an event headline that triage flagged as a possible injected instruction. */
+  flagged?: boolean;
 }
 
 export interface PaletteGroup {
@@ -82,9 +85,11 @@ export default function CommandPalette({ open, onOpenChange, query, onQueryChang
                     </CommandItemIcon>
                   )}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">{item.label}</span>
-                    {item.sublabel && <span className="block truncate text-data text-muted">{item.sublabel}</span>}
+                    {/* A hit's label can be a headline or a model-written title: isolated. */}
+                    <bdi className="block truncate">{item.label}</bdi>
+                    {item.sublabel && <bdi className="block truncate text-data text-muted">{item.sublabel}</bdi>}
                   </span>
+                  {item.flagged && <InjectionFlag />}
                   {item.note && <span className="shrink-0 text-data text-muted">{item.note}</span>}
                 </CommandItem>
               ))}

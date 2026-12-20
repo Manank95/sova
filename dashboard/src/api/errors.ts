@@ -36,10 +36,22 @@ export function explainError(error: unknown, what: string): ErrorExplanation {
       hint: `${error.path} answered 404. Restart the gateway on the current code with \`sova gateway\`.`,
     };
   }
+  if (error.status === 400 || error.status === 422) {
+    // Not an outage: the request itself was refused. The server's sentence is quoted as text.
+    return {
+      title: `${what}: this link or filter is not valid`,
+      hint: `The server did not accept the request and said: "${error.message}". Nothing is wrong with Sova; change or clear the filter, or go back to the list.`,
+    };
+  }
   return {
     title: `${what} failed to load`,
     hint: `${error.path} answered ${error.status}: ${error.message}. Run \`sova doctor\` to see what is down.`,
   };
+}
+
+/** A request the server refused as malformed (a bad filter value, a broken link). */
+export function isInvalidRequest(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 400 || error.status === 422);
 }
 
 export function isUnauthorized(error: unknown): boolean {

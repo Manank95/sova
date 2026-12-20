@@ -27,6 +27,8 @@ const KIND_ICON: Partial<Record<SearchKind, IconName>> = {
   event: "reports",
   theme: "intelligence",
   report: "reports",
+  source: "reports",
+  agent: "intelligence",
   job: "operations",
 };
 
@@ -107,6 +109,7 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
         label: hit.label,
         sublabel: hit.sublabel || undefined,
         icon: KIND_ICON[group.kind],
+        flagged: hit.needs_human_review,
         disabled: target.type === "later",
         note: target.type === "later" ? `opens in ${target.milestone}` : undefined,
       };
@@ -119,6 +122,11 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
     if (target?.type === "strategy") void navigate({ to: "/strategies/$key", params: { key: target.key } });
     else if (target?.type === "instrument") void navigate({ to: "/instruments/$symbol", params: { symbol: target.symbol } });
     else if (target?.type === "chain") chain.open(target.kind, target.id);
+    else if (target?.type === "theme") void navigate({ to: "/themes/$id", params: { id: target.id }, search: {} });
+    else if (target?.type === "report" && target.ref) void navigate({ to: "/reports/$kind/$date", params: { kind: target.ref.kind, date: target.ref.date }, search: { market: target.ref.market, variant: target.ref.variant } });
+    else if (target?.type === "report") void navigate({ to: "/reports", search: {} });
+    else if (target?.type === "sources") void navigate({ to: "/news", search: { tab: "sources" } });
+    else if (target?.type === "agent") void navigate({ to: "/calls", search: { row: target.key } });
     else if (value === "action:mode") setTheme({ mode: nextMode });
     else if (value === "action:exit-preview") viewAs(null);
     else if (value === "goto:allocation") void navigate({ to: "/portfolio", search: { tab: "allocation" } });

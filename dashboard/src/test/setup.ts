@@ -8,9 +8,17 @@ export function setViewport(kind: "phone" | "desktop"): void {
   phone = kind === "phone";
 }
 
+// Tests that need the still ticker switch this on with `setReducedMotion(true)`.
+let reducedMotion = false;
+
+export function setReducedMotion(on: boolean): void {
+  reducedMotion = on;
+}
+
 vi.stubGlobal("matchMedia", (query: string) => ({
   media: query,
   get matches() {
+    if (query.includes("prefers-reduced-motion")) return reducedMotion;
     return phone && query.includes("max-width: 639px");
   },
   addEventListener: () => undefined,
@@ -23,6 +31,7 @@ vi.stubGlobal("scrollTo", () => undefined);
 afterEach(() => {
   cleanup();
   setViewport("desktop");
+  setReducedMotion(false);
   localStorage.clear();
   sessionStorage.clear();
 });

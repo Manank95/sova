@@ -1,58 +1,20 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { explainError } from "../../api/errors";
+import { calibrationQuery } from "../../api/intel";
 import { strategyCallsQuery } from "../../api/queries";
-import type { PredictionRow } from "../../api/types";
-import { formatPct, formatRelative, formatShortStamp, formatStamp } from "../../lib/format";
-import { useNow } from "../../lib/useNow";
+import { formatPct } from "../../lib/format";
 import { useChainParam } from "../../shell/audit/chainRef";
-import { DataTable, EmptyState, ErrorState, Panel, ReliabilityDiagram, SkeletonRows, Stat, type Column } from "../../ui";
+import { DataTable, EmptyState, ErrorState, Panel, ReliabilityDiagram, SkeletonRows, Stat } from "../../ui";
+import { THEME_LEDGER_COLUMNS } from "../calls/ledgerColumns";
 import { LoadMore } from "../shared/LoadMore";
 
-function Horizon({ row }: { row: PredictionRow }) {
-  const now = useNow();
-  const open = row.status === "open";
-  return (
-    <time dateTime={row.horizon_end} title={formatStamp(row.horizon_end)} className="whitespace-nowrap">
-      {open ? formatRelative(row.horizon_end, now) : formatShortStamp(row.horizon_end)}
-    </time>
-  );
-}
-
-function Outcome({ row }: { row: PredictionRow }) {
-  if (row.hit === null || row.hit === undefined) return <span className="text-muted">{row.status}</span>;
-  return (
-    <span className="whitespace-nowrap">
-      {row.hit ? "came true" : "did not come true"}
-      {typeof row.brier === "number" && <span className="text-muted">, Brier {row.brier.toFixed(3)}</span>}
-    </span>
-  );
-}
-
-const COLUMNS: Column<PredictionRow>[] = [
-  { id: "registered", header: "Registered", cell: (row) => <span className="whitespace-nowrap" title={formatStamp(row.registered_at)}>{formatShortStamp(row.registered_at)}</span>, sortValue: (row) => row.registered_at },
-  {
-    id: "call",
-    header: "Call",
-    primary: true,
-    cell: (row) => (
-      <span className="whitespace-nowrap">
-        <span className="font-ui font-semibold">{row.symbol ?? row.market ?? "market"}</span> {row.direction}
-      </span>
-    ),
-    sortValue: (row) => row.symbol ?? "",
-  },
-  { id: "confidence", header: "Stated", align: "right", primary: true, cell: (row) => formatPct(row.confidence * 100, 0), sortValue: (row) => row.confidence },
-  { id: "horizon", header: "Horizon", cell: (row) => <Horizon row={row} />, sortValue: (row) => row.horizon_end },
-  { id: "outcome", header: "Outcome", primary: true, cell: (row) => <Outcome row={row} />, sortValue: (row) => row.status },
-  { id: "agent", header: "Agent", cell: (row) => row.agent ?? <span className="text-muted">none</span> },
-  // Model-written: text only.
-  { id: "claim", header: "Claim", cell: (row) => <span className="line-clamp-2 max-w-[28rem] min-w-48 break-words">{row.claim}</span> },
-];
-
 /** The operating agent's calls: how often they came true, how well stated probability matched
- * outcome, and the ledger. A row opens its audit chain. */
+ * outcome, and the ledger. The rows are drawn by the same columns as the Calls ledger, so a
+ * call reads the same on both screens. A row opens its audit chain. */
 export function CallsTab({ strategy }: { strategy: string }) {
   const chain = useChainParam();
+  // The reference a Brier is read against comes from the API, as on the scoreboard.
+  const reference = useQuery(calibrationQuery({ by: "strategy" }, strategy)).data?.reference_brier;
   const { data, error, isPending, refetch, hasNextPage, isFetchingNextPage, fetchNextPage } = useInfiniteQuery(strategyCallsQuery(strategy));
   if (isPending) return <SkeletonRows rows={6} label="Loading calls" />;
   if (error) return <ErrorState compact explanation={explainError(error, "Calls")} onRetry={() => void refetch()} />;
@@ -67,7 +29,7 @@ export function CallsTab({ strategy }: { strategy: string }) {
           <dl className="m-0 flex flex-wrap gap-x-8 gap-y-2">
             <Stat label="Scored calls">{stats ? stats.scored : 0}</Stat>
             <Stat label="Came true">{stats && stats.hit_rate !== null ? formatPct(stats.hit_rate * 100, 0) : <span className="text-muted">none scored</span>}</Stat>
-            <Stat label="Brier score" sub="0 is perfect, 0.25 is a coin flip">
+            <Stat label="Brier score" sub={reference === undefined ? "0 is perfect; lower is better" : `0 is perfect, ${reference.toFixed(2)} is always saying 50%`}>
               {stats && stats.brier !== null ? stats.brier.toFixed(3) : <span className="text-muted">none scored</span>}
             </Stat>
             <Stat label="Mean stated probability">{first.mean_confidence === null ? <span className="text-muted">no calls</span> : formatPct(first.mean_confidence * 100, 0)}</Stat>
@@ -84,7 +46,7 @@ export function CallsTab({ strategy }: { strategy: string }) {
       <Panel title="Ledger" flush>
         <DataTable
           label="Calls"
-          columns={COLUMNS}
+          columns={THEME_LEDGER_COLUMNS}
           rows={rows}
           rowKey={(row) => row.id}
           onRowClick={(row) => chain.open("prediction", row.id)}

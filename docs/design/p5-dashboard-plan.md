@@ -606,6 +606,37 @@ Left for later milestones: null-baseline series on strategy charts and the Repor
 reviewer allocation proposals (M5); search hits for themes, agents and reports open in M2/M6/M7;
 semantic search (M7); no owner action has been run against the live book yet.
 
+## M2 as built (2026-12-20)
+
+Built and verified: Calls (scoreboard per agent or strategy with its null baselines, the 0.25
+reference, the paired difference and its interval, evidence against the ledger's thresholds,
+paper P&L of followed calls; calibration; the prediction ledger), Themes (list, detail with
+causal chain, watch list, history links, attention, exposure, positions; duplicates and merge),
+News (triaged stream with filters and facets, event detail, ticker, sources), Reports (index,
+viewer, print stylesheet, strategy Reports tab), the Desk's Active themes and Calls maturing
+panels, real navigation for theme, call, event, report and source search hits, and a themes
+hop in the audit drawer. Migration 0012 (six indexes for the news stream). Two fresh-context
+reviews: 5 must-fixes and 21 should-fixes, all fixed with tests (lessons/0029).
+
+Decisions made while building (say if any should differ):
+- **Theme merge from the dashboard refuses** to drop a theme whose calls hold money or have
+  unfilled buys: the merge would take that exposure out of the news-theme cap and there is no
+  un-merge. Merging the other way round keeps it counted, and the refusal says so. `sova themes
+  merge` is unchanged.
+- **The injection flag travels with an event's text everywhere**, whatever its triage state or
+  the viewer's plan delay; flagged rows show the title only outside the drawer.
+- **Paged lists never refetch by themselves** (focus, reconnect, remount); new news arrives as
+  an "n new events" pill.
+- **Plans.** `intelligence.enabled = false` removes calls, themes and news (403, and nothing in
+  the nav, Desk, ticker, feed or search); `delay_hours` withholds everything newer than the
+  cutoff, including theme titles, counts and followed P&L. Inherent limit, stated in the code:
+  a delayed viewer who may see positions sees live trades that later calls caused.
+
+Left for later: `limit` on `/themes` (the Desk loads all active themes to show five);
+`reference_brier` on the strategy calls payload; which agents are followed when P&L is withheld
+under a delay; graph and map (M6); print checked only as screen emulation; every non-owner
+state was checked with canned identities because the owner is the only user.
+
 ## 14. Still open for the owner
 
 1. Which flow sources (§9) are worth an adapter — asked again at M6 with samples of each feed.

@@ -13,28 +13,39 @@ Two properties of the underlying rows shape the reader:
 
 Titles are plain text built from our own fields (symbols, keys, statuses). `detail` may
 carry model- or news-derived text and is always rendered as text by the client.
+
+Plan delay (P5 M2). Calls, events and themes are the shared engine's output, and a plan
+may read them `intelligence.delay_hours` late (`access.intelligence_delay`). For such a
+caller an item of those kinds enters the feed when it becomes visible: its `at` stays
+the true time, its `cursor` (its position in THIS caller's feed) is `at + delay`, and
+the feed is ordered and paged by that position. Otherwise a delayed item would arrive
+hours behind a cursor that the caller's live items (fills, decisions) keep moving, and
+would never be delivered.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from sova.api.v1.access import Principal
+from sova.api.v1.access import Principal, intelligence_delay
 from sova.api.v1.schemas import ActivityItem, ActivityPage, RunningJob
 from sova.models import (
     Agent,
     AgentRun,
     AuditLog,
     Decision,
+    Event,
     Fill,
     Instrument,
     Order,
     Prediction,
     Signal,
     Strategy,
+    Theme,
 )
 
 OVERLAP = timedelta(minutes=10)
@@ -87,8 +98,15 @@ def decode_cursor(value: str | None) -> datetime | None:
     return ts if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
-def _item(at: datetime, **fields) -> ActivityItem:
-    return ActivityItem(at=at, cursor=encode_cursor(at), **fields)
+def _item(at: datetime, shift: timedelta | None = None, **fields) -> ActivityItem:
+    """`shift` is the caller's plan delay for this kind of item: the item's place in the
+    feed is `at + shift`, the moment the caller may first see it."""
+    return ActivityItem(at=at, cursor=encode_cursor(at + shift if shift else at), **fields)
+
+
+def _pos(item: ActivityItem) -> datetime:
+    """Where an item sits in the caller's feed (equal to `at` unless delayed)."""
+    return decode_cursor(item.cursor) or item.at
 
 
 def _clip(text: str | None, n: int = 240) -> str:
@@ -150,8 +168,17 @@ def _runs(
 
 
 def _predictions(
-    session: Session, since: datetime, until: datetime | None, newest: bool
+    session: Session,
+    since: datetime,
+    until: datetime | None,
+    newest: bool,
+    shift: timedelta | None = None,
+    cutoff: datetime | None = None,
 ) -> list[ActivityItem]:
+    """`cutoff` is the caller's plan delay as an instant: a score written after it is
+    not visible, so a registered call's status reads as it stood then."""
+    from sova.api.v1.calls import seen_status
+
     out: list[ActivityItem] = []
     base = (
         select(Prediction, Agent.key, Instrument.symbol, Strategy.key)
@@ -175,12 +202,13 @@ def _predictions(
         out.append(
             _item(
                 pred.registered_at,
+                shift,
                 id=f"prediction.registered:{pred.id}",
                 kind="prediction.registered",
                 title=f"{agent or 'unknown'} called {symbol or pred.market or '—'} "
                 f"{pred.direction} at {float(pred.confidence):.2f}",
                 detail=_clip(pred.claim),
-                status=pred.status,
+                status=seen_status(pred, cutoff),
                 symbol=symbol,
                 market=pred.market,
                 refs={"prediction": str(pred.id)},
@@ -197,6 +225,7 @@ def _predictions(
         out.append(
             _item(
                 pred.scored_at,
+                shift,
                 id=f"prediction.scored:{pred.id}",
                 kind="prediction.scored",
                 title=f"{agent or 'unknown'} {symbol or pred.market or '—'} "
@@ -347,11 +376,128 @@ def _audit(
     return out
 
 
+def _events(
+    session: Session,
+    since: datetime,
+    until: datetime | None,
+    newest: bool,
+    floor: float,
+    shift: timedelta | None = None,
+) -> list[ActivityItem]:
+    """Events triage scored at or above the ticker floor. The title is ours; the
+    headline goes in `detail`, as text."""
+    stmt = select(
+        Event.id, Event.title, Event.importance, Event.event_type, Event.triaged_at, Event.attrs
+    ).where(
+        Event.triaged_at > since,
+        # A Decimal, like the column: a float is compared as double precision and no
+        # index on `importance` can serve it.
+        Event.importance >= Decimal(str(floor)),
+        Event.created_by_kind == "system",
+        ~Event.attrs.has_key("duplicate_of"),
+    )
+    if until is not None:
+        stmt = stmt.where(Event.triaged_at <= until)
+    out: list[ActivityItem] = []
+    for e in session.execute(_ordered(stmt, Event.triaged_at, newest)):
+        attrs = e.attrs or {}
+        symbols = (attrs.get("triage") or {}).get("affected_symbols") or []
+        flagged = bool(attrs.get("injection_flag"))
+        out.append(
+            _item(
+                e.triaged_at,
+                shift,
+                id=f"event.triaged:{e.id}",
+                kind="event.triaged",
+                title=f"News triaged at {float(e.importance):.2f} ({e.event_type})"
+                + (" - flagged for review" if flagged else ""),
+                detail=_clip(e.title),
+                status="needs_human_review" if flagged else "triaged",
+                symbol=str(symbols[0])[:32] if symbols else None,
+                refs={"event": str(e.id)},
+                topics=["news"],
+            )
+        )
+    return out
+
+
+def _stamp(value) -> datetime | None:
+    try:
+        ts = datetime.fromisoformat(str(value)) if value else None
+    except ValueError:
+        return None
+    return ts if ts is None or ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def _themes(
+    session: Session,
+    since: datetime,
+    until: datetime | None,
+    newest: bool,
+    shift: timedelta | None = None,
+    cutoff: datetime | None = None,
+) -> list[ActivityItem]:
+    """A theme analysed, re-activated or merged away, from the stamps on the theme row
+    (`last_analysed_at`, `attrs.reactivated_at`, `attrs.merged_at`). The row keeps only
+    the latest of each, which is all a live feed needs. Only themes with a stamp inside
+    the window are read (the stream asks every two seconds); under a plan delay a theme
+    is named by the title the caller may read."""
+    from sova.api.v1.calls import theme_titles
+
+    out: list[ActivityItem] = []
+    # ISO stamps in UTC sort like the instants they name; a second of slack covers a
+    # stamp written without microseconds, and the exact test is redone below.
+    edge = (since - timedelta(seconds=1)).isoformat()
+    stmt = select(
+        Theme.id, Theme.title, Theme.stage, Theme.last_analysed_at, Theme.created_at, Theme.attrs
+    ).where(
+        or_(
+            Theme.last_analysed_at > since,
+            Theme.attrs["reactivated_at"].astext > edge,
+            Theme.attrs["merged_at"].astext > edge,
+        )
+    )
+    if cutoff is not None:
+        stmt = stmt.where(Theme.created_at <= cutoff)
+    rows = session.execute(stmt).all()
+    titles = theme_titles(session, [(t.id, t.title, t.last_analysed_at) for t in rows], cutoff)
+    for t in rows:
+        ref = f"T-{str(t.id)[:8]}"
+        attrs = t.attrs or {}
+        into = attrs.get("merged_into")
+        for what, at, title, status in (
+            ("analysed", t.last_analysed_at, f"Theme {ref} analysed: {t.stage or 'unrated'}", None),
+            ("reactivated", _stamp(attrs.get("reactivated_at")), f"Theme {ref} re-activated", None),
+            ("merged", _stamp(attrs.get("merged_at")), f"Theme {ref} merged into {into}", "merged"),
+        ):
+            if at is None or at <= since or (until is not None and at > until):
+                continue
+            out.append(
+                _item(
+                    at,
+                    shift,
+                    id=f"theme.{what}:{t.id}:{encode_cursor(at)}",
+                    kind="theme.updated",
+                    title=title,
+                    detail=_clip(titles[t.id]),
+                    status=status or what,
+                    refs={"theme": str(t.id)},
+                    topics=["themes"],
+                )
+            )
+    out.sort(key=lambda i: i.at)
+    return out[-MAX_LIMIT:] if newest else out[:MAX_LIMIT]
+
+
 def _allowed(p: Principal, kind: str) -> bool:
     if kind.startswith("run.") or kind == "audit":
         return p.is_admin
     if kind.startswith("prediction."):
         return p.can_see("calls")
+    if kind.startswith("event."):
+        return p.can_see("news")
+    if kind.startswith("theme."):
+        return p.can_see("themes")
     return p.can_see("positions")
 
 
@@ -362,22 +508,53 @@ def collect(
     until: datetime | None = None,
     kinds: tuple[str, ...] | None = None,
     newest: bool = False,
+    now: datetime | None = None,
+    dated: bool = False,
 ) -> list[ActivityItem]:
-    """Every item stamped after `since` (and up to `until`) this principal may see,
-    oldest first. Trading rows are limited to the portfolios the principal can read; runs
-    and calls belong to the shared engine. `newest` makes each source keep its latest
-    rows when it has more than MAX_LIMIT in the window."""
+    """Every item whose place in the caller's feed is after `since` (and up to `until`),
+    oldest first. Trading rows are limited to the portfolios the principal can read; runs,
+    calls, events and themes belong to the shared engine, and the last three follow the
+    caller's plan delay (module docstring). `newest` makes each source keep its latest
+    rows when it has more than MAX_LIMIT in the window.
+
+    `dated` is for a read of a stretch of time as it happened (the Desk timeline of a
+    day), not a cursor read: a delayed caller then gets the engine's items of exactly
+    that stretch, at their own times, up to their cutoff - not the items that became
+    visible to them in it, which belong to the day before."""
+    from sova.config import get_settings
 
     def wants(*prefixes: str) -> bool:
         return not kinds or any(k.startswith(prefixes) for k in kinds)
+
+    try:
+        delay = intelligence_delay(p)
+        intelligence = True
+    except (TypeError, ValueError, OverflowError):  # unreadable: hide the engine's output
+        delay, intelligence = None, False
+    # The engine's rows are read `delay` earlier and never past the caller's cutoff.
+    engine_since, engine_until, shift, cutoff = since, until, delay, None
+    if delay:
+        cutoff = (now or datetime.now(UTC)) - delay  # statuses read as they stood then
+        if dated:
+            shift = None
+            engine_until = min(until, cutoff) if until is not None else cutoff
+        else:
+            engine_since = since - delay
+            engine_until = min(until - delay, cutoff) if until is not None else cutoff
+    engine_window = (engine_since, engine_until, newest)
 
     items: list[ActivityItem] = []
     if p.is_admin and wants("run."):
         items += _runs(session, since, until, newest)
     if p.is_admin and wants("audit"):
         items += _audit(session, since, until, newest)
-    if p.can_see("calls") and wants("prediction."):
-        items += _predictions(session, since, until, newest)
+    if intelligence and p.can_see("calls") and wants("prediction."):
+        items += _predictions(session, *engine_window, shift=shift, cutoff=cutoff)
+    if intelligence and p.can_see("news") and wants("event."):
+        floor = float(get_settings().news_ticker_min_importance)
+        items += _events(session, *engine_window, floor, shift=shift)
+    if intelligence and p.can_see("themes") and wants("theme."):
+        items += _themes(session, *engine_window, shift=shift, cutoff=cutoff)
     if p.can_see("positions") and p.portfolio_ids:
         scope = (since, until, newest, p.portfolio_ids, p.hide_amounts)
         if wants("decision."):
@@ -385,7 +562,7 @@ def collect(
         if wants("order.", "fill"):
             items += _orders_and_fills(session, *scope)
     items = [i for i in items if _allowed(p, i.kind) and (not kinds or i.kind in kinds)]
-    items.sort(key=lambda i: (i.at, i.id))
+    items.sort(key=lambda i: (_pos(i), i.id))
     return items
 
 
@@ -405,15 +582,18 @@ def page(
     limit = max(1, min(int(limit), MAX_LIMIT))
     cursor = decode_cursor(after)
     if cursor is None:
-        items = collect(session, p, now - DEFAULT_WINDOW, kinds=kinds, newest=True)[-limit:]
-        return ActivityPage(items=items, next_cursor=encode_cursor(items[-1].at if items else now))
-    items = collect(session, p, cursor - OVERLAP, kinds=kinds)
-    behind = [i for i in items if i.at <= cursor]
-    ahead = [i for i in items if i.at > cursor]
+        found = collect(session, p, now - DEFAULT_WINDOW, kinds=kinds, newest=True, now=now)
+        items = found[-limit:]
+        return ActivityPage(
+            items=items, next_cursor=encode_cursor(_pos(items[-1]) if items else now)
+        )
+    items = collect(session, p, cursor - OVERLAP, kinds=kinds, now=now)
+    behind = [i for i in items if _pos(i) <= cursor]
+    ahead = [i for i in items if _pos(i) > cursor]
     if len(ahead) > limit:
-        edge = ahead[limit - 1].at
-        ahead = [i for i in ahead if i.at <= edge]
-    newest = ahead[-1].at if ahead else cursor
+        edge = _pos(ahead[limit - 1])
+        ahead = [i for i in ahead if _pos(i) <= edge]
+    newest = _pos(ahead[-1]) if ahead else cursor
     return ActivityPage(items=behind + ahead, next_cursor=encode_cursor(newest))
 
 
@@ -428,7 +608,7 @@ def timeline(
         since, until = start - timedelta(microseconds=1), start + timedelta(days=1)
     else:
         since, until = now - DEFAULT_WINDOW, None
-    items = collect(session, p, since, until, kinds=TRADING_KINDS, newest=True)
+    items = collect(session, p, since, until, kinds=TRADING_KINDS, newest=True, now=now, dated=True)
     return list(reversed(items))
 
 

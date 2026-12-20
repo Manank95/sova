@@ -11,7 +11,13 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from sova.api.v1.access import Principal, access_out, merged_capabilities, user_out
+from sova.api.v1.access import (
+    MAX_DELAY_HOURS,
+    Principal,
+    access_out,
+    merged_capabilities,
+    user_out,
+)
 from sova.api.v1.schemas import (
     AccessOut,
     AccessPatch,
@@ -64,6 +70,55 @@ def _validated(session: Session, body: AccessPatch) -> None:
         unknown = sorted(set(body.overrides) - set(CAPABILITIES))
         if unknown:
             raise HTTPException(status_code=422, detail=f"unknown capability: {', '.join(unknown)}")
+        for name, change in body.overrides.items():
+            _check_limits(name, change.model_extra or {})
+    if body.report_kinds is not None:
+        _check_report_kinds(body.report_kinds)
+
+
+# The largest number any limit may hold (an allowance, a count, hours): a bound that
+# keeps a typo from becoming "unlimited" and a float from overflowing downstream.
+LIMIT_MAX = 1_000_000_000
+
+
+def _check_limits(capability: str, limits: dict) -> None:
+    """A capability limit that is a number is finite, not negative and bounded; the
+    intelligence delay must BE such a number, at most `access.MAX_DELAY_HOURS`. Stored
+    junk would otherwise only be caught at read time, where it hides everything."""
+    for key, value in limits.items():
+        is_number = isinstance(value, int | float) and not isinstance(value, bool)
+        if capability == "intelligence" and key == "delay_hours":
+            if not is_number or not (0 <= value <= MAX_DELAY_HOURS):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"intelligence.delay_hours must be a number of hours from 0 to "
+                    f"{MAX_DELAY_HOURS}",
+                )
+            continue
+        if is_number and not (0 <= value <= LIMIT_MAX):  # NaN and the infinities fail too
+            raise HTTPException(
+                status_code=422,
+                detail=f"{capability}.{key} must be a finite number from 0 to {LIMIT_MAX}",
+            )
+
+
+def _check_report_kinds(kinds: list[str]) -> None:
+    """Report kinds an invited user may be given: ones that exist. `*` (every kind,
+    present and future) is the owner's and is not grantable."""
+    from sova.api.v1 import reports
+    from sova.config import get_settings
+
+    if "*" in kinds:
+        raise HTTPException(
+            status_code=422, detail="'*' (every report kind) is the owner's; name the kinds"
+        )
+    known = reports.known_kinds(get_settings())
+    unknown = sorted(set(kinds) - known)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown report kind: {', '.join(unknown)} (known: {', '.join(sorted(known))})",
+        )
 
 
 def create_user(session: Session, p: Principal, body: UserCreate) -> MutationResult:

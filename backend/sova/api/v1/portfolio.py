@@ -26,7 +26,15 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from sova.api.v1.access import Principal, free_text, ledger_text, money, price, qty
+from sova.api.v1.access import (
+    Principal,
+    free_text,
+    ledger_text,
+    money,
+    price,
+    qty,
+    visible_before,
+)
 from sova.api.v1.desk import TRADING_STATUSES, _benchmark
 from sova.api.v1.rows import venue
 from sova.api.v1.schemas import (
@@ -124,9 +132,13 @@ class SharedAllocator(Allocator):
     identity map then answers each lookup) and the calibration table is kept, so a page
     that also shows call statistics does not load it twice. No formula changes."""
 
-    def __init__(self, session: Session, portfolio: Portfolio):
+    def __init__(self, session: Session, portfolio: Portfolio, cutoff: datetime | None = None):
         super().__init__(session)
         self._calibration: dict[str, dict[str, Any]] | None = None
+        # The caller's plan delay (`access.visible_before`): what `call_stats` SHOWS
+        # stops there. The allocator's own arithmetic keeps reading the live table.
+        self._cutoff = cutoff
+        self._shown: dict[str, dict[str, Any]] | None = None
         # Held on the instance: the identity map only keeps objects something refers to.
         self._warm = [
             *session.execute(
@@ -147,8 +159,21 @@ class SharedAllocator(Allocator):
         return self._calibration
 
     def call_stats(self, strategy_key: str) -> dict[str, Any] | None:
-        """One strategy's row of `calibration_table(group_by="strategy", mode="live")`."""
-        return self._calibration_by_key().get(strategy_key)
+        """One strategy's row of `calibration_table(group_by="strategy", mode="live")`,
+        as of the caller's cutoff when their plan is delayed."""
+        if self._cutoff is None:
+            return self._calibration_by_key().get(strategy_key)
+        if self._shown is None:
+            from sova.intelligence.scorer import calibration_table
+
+            self._shown = {
+                r["strategy"]: r
+                for r in calibration_table(
+                    self._session, group_by="strategy", mode="live", as_of=self._cutoff
+                )
+                if r["strategy"]
+            }
+        return self._shown.get(strategy_key)
 
 
 # ------------------------------------------------------------------------- positions
@@ -387,6 +412,49 @@ def _bar(
     )
 
 
+def news_theme_bars(
+    session: Session, p: Principal, b: Book, engine
+) -> list[tuple[Any, Any, ExposureBar, bool]]:
+    """(the engine's row, the row as the cap counts it, its bar, may the caller see the
+    theme) for every ACTIVE intelligence theme: the `news_theme_exposure` risk check's
+    own figures (`RiskEngine.news_theme_exposures`, calls only unless
+    `news_theme_count_affected` is on) against its own cap. The exposure view lists the
+    non-zero ones; the themes page reads the same bar per theme, so the two can never
+    disagree.
+
+    Under a plan delay (`access.visible_before`) a theme created after the caller's
+    cutoff is marked not visible (the exposure view folds its money into "Other"), and
+    a theme analysed after it is labelled with the title the caller may read."""
+    from sova.api.v1.calls import theme_titles
+
+    cap = _limit_pct(engine, b.portfolio, "news_theme_exposure_pct")
+    count_affected = engine._limit(b.portfolio.id, "news_theme_count_affected") > 0
+    cutoff = visible_before(p, b.now)
+    rows = engine.news_theme_exposures(b.portfolio, b.now, valuations=b.marks)
+    titles = theme_titles(
+        session, [(r.theme.id, r.theme.title, r.theme.last_analysed_at) for r in rows], cutoff
+    )
+    out = []
+    for row in rows:
+        counted = row if count_affected else row.calls_only()
+        bar = _bar(
+            p,
+            b,
+            f"news:{row.theme.id}",
+            titles[row.theme.id],
+            counted.total,
+            cap_pct=cap,
+            cap_key="news_theme_exposure_pct",
+            cap_basis="capital",
+            detail="held and pending buys tied to this theme's calls"
+            + (" and its affected list" if count_affected else ""),
+            ref={"kind": "theme", "id": str(row.theme.id)},
+        )
+        seen = cutoff is None or row.theme.created_at <= cutoff
+        out.append((row, counted, bar, seen))
+    return out
+
+
 def exposure(
     session: Session,
     p: Principal,
@@ -517,30 +585,13 @@ def exposure(
             )
             for key, value in sums.items()
         ]
-        news_cap = _limit_pct(engine, portfolio, "news_theme_exposure_pct")
-        count_affected = engine._limit(portfolio.id, "news_theme_count_affected") > 0
-        for row in engine.news_theme_exposures(portfolio, b.now, valuations=b.marks):
-            counted = row if count_affected else row.calls_only()
+        for row, counted, bar, seen in news_theme_bars(session, p, b, engine):
             if not counted.total and not row.total:
                 continue
-            if not see_themes:
+            if not see_themes or not seen:  # no section, or newer than the plan's delay
                 other += counted.total
                 continue
-            bars.append(
-                _bar(
-                    p,
-                    b,
-                    f"news:{row.theme.id}",
-                    row.theme.title,
-                    counted.total,
-                    cap_pct=news_cap,
-                    cap_key="news_theme_exposure_pct",
-                    cap_basis="capital",
-                    detail="held and pending buys tied to this theme's calls"
-                    + (" and its affected list" if count_affected else ""),
-                    ref={"kind": "theme", "id": str(row.theme.id)},
-                )
-            )
+            bars.append(bar)
         if other:
             bars.append(
                 _bar(p, b, "other", "Other (not shown)", other, detail="themes not listed here")
@@ -837,14 +888,12 @@ def instrument(
                 )
     open_calls = None
     if p.can_see("calls"):
+        from sova.api.v1.calls import open_calls_clause
+
         open_calls = session.execute(
             select(func.count())
             .select_from(Prediction)
-            .where(
-                Prediction.instrument_id == inst.id,
-                Prediction.status == "open",
-                Prediction.mode == "live",
-            )
+            .where(Prediction.instrument_id == inst.id, *open_calls_clause(visible_before(p)))
         ).scalar_one()
     return InstrumentDetail(
         **_ref(inst).model_dump(),

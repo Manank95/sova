@@ -11,7 +11,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from sova.api.v1.access import Principal, free_text, ledger_text, money
+from sova.api.v1.access import Principal, free_text, ledger_text, money, visible_before
 from sova.api.v1.schemas import (
     AttentionItem,
     Benchmark,
@@ -94,10 +94,12 @@ def summary(
     initial = Decimal(portfolio.initial_capital)
     total = val.equity - initial
     previous = val.equity - day_total if day_total is not None else None
+    from sova.api.v1.calls import open_calls_clause
+
     calls_open = session.execute(
         select(func.count())
         .select_from(Prediction)
-        .where(Prediction.status == "open", Prediction.mode == "live")
+        .where(*open_calls_clause(visible_before(p, now)))
     ).scalar_one()
     trading = session.execute(
         select(func.count()).select_from(Strategy).where(Strategy.status.in_(TRADING_STATUSES))
@@ -202,7 +204,11 @@ def strategy_board(
     )
     see_positions, see_calls = p.can_see("positions"), p.can_see("calls")
     last = _last_decisions(session, portfolio) if see_positions else {}
-    calls = {r["strategy"]: r for r in calibration_table(session, group_by="strategy")}
+    # Under a plan delay the board shows the scores as they stood at the cutoff.
+    calls = {
+        r["strategy"]: r
+        for r in calibration_table(session, group_by="strategy", as_of=visible_before(p, now))
+    }
     stuck = {r["strategy"] for r in repeated_rejections(session)} if see_positions else set()
     rows: list[StrategyRow] = []
     for s in strategies:

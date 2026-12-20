@@ -8,7 +8,7 @@ const text = (value: unknown): string | undefined => (typeof value === "string" 
 const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined => (allowed.includes(value as T) ? (value as T) : undefined);
 
 export const RANGES = ["1m", "3m", "6m", "ytd", "all"] as const;
-const STRATEGY_TABS = ["performance", "positions", "decisions", "calls", "config", "backtests", "spec"] as const;
+const STRATEGY_TABS = ["performance", "positions", "decisions", "calls", "config", "backtests", "spec", "reports"] as const;
 const PORTFOLIO_TABS = ["overview", "positions", "allocation", "blotter", "limits"] as const;
 const GROUPINGS = ["strategy", "market", "currency"] as const;
 const EXPOSURES = ["strategy", "market", "currency", "theme", "instrument"] as const;
@@ -26,6 +26,49 @@ export interface PortfolioSearch {
   strategy?: string;
   symbol?: string;
   status?: string;
+}
+
+/** A number inside [lo, hi]; anything else is "absent". */
+const within = (value: unknown, lo: number, hi: number): number | undefined => {
+  const number = typeof value === "number" ? value : typeof value === "string" && value !== "" ? Number(value) : NaN;
+  return Number.isFinite(number) && number >= lo && number <= hi ? number : undefined;
+};
+
+const SCORE_BY = ["agent", "strategy"] as const;
+export const SINCE = ["30d", "90d", "1y"] as const;
+const THEME_STATUS = ["active", "dormant", "all"] as const;
+const THEME_TABS = ["overview", "events"] as const;
+const NEWS_TABS = ["stream", "sources"] as const;
+const NEWS_TRIAGE = ["waiting", "all"] as const;
+export const NEWS_RANGES = ["24h", "3d", "7d", "30d"] as const;
+export type ThemeTab = (typeof THEME_TABS)[number];
+export type NewsTab = (typeof NEWS_TABS)[number];
+export interface CallsSearch {
+  by?: (typeof SCORE_BY)[number];
+  since?: (typeof SINCE)[number];
+  market?: string;
+  /** The scoreboard row that is open. */
+  row?: string;
+  status?: string;
+  agent?: string;
+  strategy?: string;
+  symbol?: string;
+  direction?: string;
+  theme?: string;
+}
+export interface NewsSearch {
+  tab?: NewsTab;
+  /** Minimum importance, 0 to 1. */
+  min?: number;
+  range?: (typeof NEWS_RANGES)[number];
+  theme?: string;
+  symbol?: string;
+  country?: string;
+  source?: string;
+  type?: string;
+  q?: string;
+  /** Absent: the triaged stream. "waiting": not triaged yet. "all": both. */
+  triage?: (typeof NEWS_TRIAGE)[number];
 }
 
 // Code-based routes; each page is its own chunk, loaded when its route is first visited.
@@ -106,6 +149,84 @@ const settings = createRoute({
   },
 });
 
+// ---- intelligence (plan §6.4): the sub-page is the path, its filters are search params.
+const intelligence = createRoute({
+  getParentRoute: () => root,
+  path: "/intelligence",
+  component: lazyRouteComponent(() => import("./pages/Intelligence")),
+});
+
+const calls = createRoute({
+  getParentRoute: () => root,
+  path: "/calls",
+  validateSearch: (search: Record<string, unknown>): CallsSearch => ({
+    by: oneOf(search.by, SCORE_BY),
+    since: oneOf(search.since, SINCE),
+    market: text(search.market),
+    row: text(search.row),
+    status: text(search.status),
+    agent: text(search.agent),
+    strategy: text(search.strategy),
+    symbol: text(search.symbol),
+    direction: text(search.direction),
+    theme: text(search.theme),
+  }),
+  component: lazyRouteComponent(() => import("./pages/Calls")),
+});
+
+const themes = createRoute({
+  getParentRoute: () => root,
+  path: "/themes",
+  validateSearch: (search: Record<string, unknown>): { status?: (typeof THEME_STATUS)[number]; q?: string } => ({
+    status: oneOf(search.status, THEME_STATUS),
+    q: text(search.q),
+  }),
+  component: lazyRouteComponent(() => import("./pages/Themes")),
+});
+
+const theme = createRoute({
+  getParentRoute: () => root,
+  path: "/themes/$id",
+  validateSearch: (search: Record<string, unknown>): { tab?: ThemeTab } => ({ tab: oneOf(search.tab, THEME_TABS) }),
+  component: lazyRouteComponent(() => import("./pages/Theme")),
+});
+
+const news = createRoute({
+  getParentRoute: () => root,
+  path: "/news",
+  validateSearch: (search: Record<string, unknown>): NewsSearch => ({
+    tab: oneOf(search.tab, NEWS_TABS),
+    min: within(search.min, 0.05, 1),
+    range: oneOf(search.range, NEWS_RANGES),
+    theme: text(search.theme),
+    symbol: text(search.symbol),
+    country: text(search.country),
+    source: text(search.source),
+    type: text(search.type),
+    q: text(search.q),
+    triage: oneOf(search.triage, NEWS_TRIAGE),
+  }),
+  component: lazyRouteComponent(() => import("./pages/News")),
+});
+
+const IntelPendingPage = lazyRouteComponent(() => import("./pages/IntelPending"));
+const graph = createRoute({ getParentRoute: () => root, path: "/graph", component: () => createElement(IntelPendingPage, { page: "graph" }) });
+const map = createRoute({ getParentRoute: () => root, path: "/map", component: () => createElement(IntelPendingPage, { page: "map" }) });
+
+const reports = createRoute({
+  getParentRoute: () => root,
+  path: "/reports",
+  validateSearch: (search: Record<string, unknown>): { kind?: string } => ({ kind: text(search.kind) }),
+  component: lazyRouteComponent(() => import("./pages/Reports")),
+});
+
+const report = createRoute({
+  getParentRoute: () => root,
+  path: "/reports/$kind/$date",
+  validateSearch: (search: Record<string, unknown>): { market?: string; variant?: string } => ({ market: text(search.market), variant: text(search.variant) }),
+  component: lazyRouteComponent(() => import("./pages/Report")),
+});
+
 const PendingPage = lazyRouteComponent(() => import("./pages/Pending"));
 
 /** A destination that a later milestone builds: an honest empty state, no sample data. */
@@ -125,8 +246,15 @@ const routeTree = root.addChildren([
   strategy,
   portfolio,
   instrument,
-  pending("/intelligence", "Intelligence", "M2", "intelligence", "The calls scoreboard and ledger, themes with their watch lists, and the triaged news stream. The graph and the map follow in M6."),
-  pending("/reports", "Reports", "M2", "reports", "The long-form reports by kind and date, set for reading."),
+  intelligence,
+  calls,
+  themes,
+  theme,
+  news,
+  graph,
+  map,
+  reports,
+  report,
   pending("/review", "Review", "M4", "review", "One inbox for everything waiting on your yes or no: memory proposals, staged skill versions, parameter and allocation proposals."),
   pending("/ops", "Operations", "M7", "operations", "Jobs, cost by agent and model, data quality and the audit log. Worker health and today's model spend are in the top bar now."),
   pending("/settings/access", "Access", "M7", "settings", "Who sees which sections, report kinds and amounts, and each person's plan."),

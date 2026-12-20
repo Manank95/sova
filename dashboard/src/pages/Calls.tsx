@@ -1,0 +1,99 @@
+import { useQuery } from "@tanstack/react-query";
+import { getRouteApi } from "@tanstack/react-router";
+import { explainError } from "../api/errors";
+import { callFacetsQuery, scoreboardQuery, type LedgerFilters, type ScoreboardFilters } from "../api/intel";
+import { formatStamp } from "../lib/format";
+import { SINCE, type CallsSearch } from "../router";
+import { EmptyState, ErrorState, Panel, Segmented, SelectField, SkeletonRows } from "../ui";
+import { BrierLegend } from "./calls/BrierStrip";
+import { Ledger } from "./calls/Ledger";
+import { LedgerFilterBar } from "./calls/LedgerFilterBar";
+import { Scoreboard } from "./calls/Scoreboard";
+import { DelayNote, IntelFrame, Notes } from "./intel/IntelFrame";
+import { facetOptions } from "./shared/facets";
+
+const route = getRouteApi("/calls");
+
+const SINCE_DAYS: Record<(typeof SINCE)[number], number> = { "30d": 30, "90d": 90, "1y": 365 };
+const SINCE_OPTIONS = [
+  { value: "all", label: "All time" },
+  { value: "30d", label: "30 days" },
+  { value: "90d", label: "90 days" },
+  { value: "1y", label: "1 year" },
+] as const;
+
+/** The start of the UTC day that many days back: stable all day, so the query is not re-keyed. */
+function sinceIso(preset: CallsSearch["since"]): string | undefined {
+  if (!preset) return undefined;
+  const day = new Date();
+  day.setUTCHours(0, 0, 0, 0);
+  day.setUTCDate(day.getUTCDate() - SINCE_DAYS[preset]);
+  return day.toISOString();
+}
+
+function Page() {
+  const search = route.useSearch();
+  const navigate = route.useNavigate();
+  const patch = (next: Partial<CallsSearch>) => void navigate({ search: (previous) => ({ ...previous, ...next }), replace: true });
+  const filters: ScoreboardFilters = { by: search.by ?? "agent", since: sinceIso(search.since), market: search.market };
+  const { data, error, isPending, refetch } = useQuery(scoreboardQuery(filters));
+  const ledger: LedgerFilters = { status: search.status, agent: search.agent, strategy: search.strategy, symbol: search.symbol, market: search.market, direction: search.direction, theme: search.theme };
+  const facets = useQuery(callFacetsQuery).data;
+  const clear = () => patch({ status: undefined, agent: undefined, strategy: undefined, symbol: undefined, direction: undefined, theme: undefined, market: undefined });
+
+  return (
+    <>
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+        <Segmented label="One row per" value={filters.by} onChange={(by) => patch({ by: by === "agent" ? undefined : by, row: undefined })} options={[{ value: "agent", label: "By agent" }, { value: "strategy", label: "By strategy" }]} />
+        <Segmented label="Calls registered in" value={search.since ?? "all"} onChange={(since) => patch({ since: since === "all" ? undefined : since })} options={SINCE_OPTIONS} />
+        <SelectField label="Market" value={search.market ?? ""} onChange={(market) => patch({ market: market || undefined })} options={facetOptions(facets?.markets, search.market)} />
+      </div>
+      <Panel title="Scoreboard" meta={data ? `as of ${formatStamp(data.as_of)}` : undefined} flush>
+        {isPending && (
+          <div className="p-pad">
+            <SkeletonRows rows={8} label="Loading the scoreboard" />
+          </div>
+        )}
+        {error && (
+          <div className="p-pad">
+            <ErrorState compact explanation={explainError(error, "The scoreboard")} onRetry={() => void refetch()} />
+          </div>
+        )}
+        {data && data.rows.length === 0 && (
+          <div className="p-pad">
+            <EmptyState compact title="No agent has registered a call in this selection">
+              Widen the dates or clear the market. A row appears when an agent registers its first prediction.
+            </EmptyState>
+          </div>
+        )}
+        {data && data.rows.length > 0 && (
+          <>
+            <div className="border-b border-line px-pad py-1.5">
+              <BrierLegend reference={data.reference_brier} />
+            </div>
+            <Scoreboard data={data} filters={filters} open={search.row} onOpen={(row) => patch({ row })} />
+          </>
+        )}
+      </Panel>
+      {data && (
+        <div className="flex flex-col gap-1">
+          <DelayNote until={data.delayed_until} />
+          <Notes notes={[data.reference_note, ...(data.notes ?? [])]} />
+        </div>
+      )}
+      <Panel title="Ledger" meta="every call, newest first" flush>
+        <LedgerFilterBar filters={ledger} onChange={patch} onClear={clear} />
+        <Ledger filters={ledger} onClear={clear} />
+      </Panel>
+    </>
+  );
+}
+
+/** Calls (plan §6.4): is the engine any good. The scoreboard, then the full ledger. */
+export default function Calls() {
+  return (
+    <IntelFrame page="calls" lead="How each agent's stated probabilities held up against what happened, beside the baselines it has to beat.">
+      <Page />
+    </IntelFrame>
+  );
+}

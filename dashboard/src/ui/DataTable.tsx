@@ -212,8 +212,10 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
       </Suspense>
     );
   }
+  // `relative`: the scroll box is the containing block of visually hidden labels in its cells,
+  // so a very wide row cannot push them (and the document's width) out past the page.
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table aria-label={label} className="w-full border-collapse font-data text-data">
         {head}
         <tbody>{sorted.map(renderRow)}</tbody>

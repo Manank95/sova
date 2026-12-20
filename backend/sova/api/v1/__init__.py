@@ -26,10 +26,14 @@ from sova.api.v1 import (
     controls,
     desk,
     history,
+    news,
+    reports,
     rows,
     search,
+    theme_views,
     users,
 )
+from sova.api.v1 import calls as call_views
 from sova.api.v1 import portfolio as views
 from sova.api.v1 import strategies as strategy
 from sova.api.v1.access import (
@@ -37,10 +41,13 @@ from sova.api.v1.access import (
     AdminWrite,
     Caller,
     Calls,
+    News,
     Performance,
     PortfolioView,
     Positions,
     Principal,
+    Reports,
+    Themes,
 )
 from sova.api.v1.schemas import (
     AccessPatch,
@@ -53,11 +60,17 @@ from sova.api.v1.schemas import (
     BacktestRow,
     BarsOut,
     BoundsBody,
+    CalibrationOut,
+    CallFacets,
     DecisionPage,
     DeskSummary,
+    EventDetail,
+    EventFacets,
+    EventPage,
     ExposureOut,
     FillPage,
     InstrumentDetail,
+    LedgerPage,
     LlmBudget,
     LotPage,
     MarketSession,
@@ -68,17 +81,29 @@ from sova.api.v1.schemas import (
     PlanOut,
     PortfolioSummary,
     PositionsOut,
+    PredictionDetail,
     RangeKey,
     ReasonBody,
+    ReportIndex,
+    ReportOut,
     RiskLimitBody,
     RiskLimitsOut,
+    ScoreboardOut,
     SearchOut,
+    SourcesOut,
     StrategyCalls,
     StrategyConfig,
     StrategyDetail,
     StrategyRow,
     StrategySpec,
     TargetBody,
+    ThemeDetail,
+    ThemeDuplicatesOut,
+    ThemeEventPage,
+    ThemeMergeBody,
+    ThemesOut,
+    ThemeWatchOut,
+    TickerOut,
     TreemapNode,
     UserCreate,
     UserWithAccess,
@@ -258,7 +283,7 @@ def strategy_calls(
 ) -> StrategyCalls:
     with session_scope() as session:
         try:
-            return strategy.calls(session, key, cursor, limit)
+            return strategy.calls(session, key, cursor, limit, p)
         except rows.BadCursor as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -390,7 +415,9 @@ def get_instrument_bars(
 
 
 @router.get("/audit-chain/{kind}/{row_id}", response_model=AuditChain)
-def get_audit_chain(kind: str, row_id: str, p: Positions) -> AuditChain:
+def get_audit_chain(kind: str, row_id: str, p: Caller) -> AuditChain:
+    """The section depends on the kind (`audit_chain._start`): `positions` for a trading
+    row, `calls` for a prediction, `news` for an event."""
     with session_scope() as session:
         return audit_chain.chain(session, p, kind, row_id)
 
@@ -507,6 +534,246 @@ def put_risk_limit(
         body,
         lambda session, portfolio: controls.set_risk_limit(session, p, portfolio, key, body),
     )
+
+
+# --------------------------------------------------------------- intelligence views
+# P5 M2 (plan §6.4, §6.5): calls, themes, news and reports. Each route names the section
+# it needs; a second section a route also reads (a theme's events are news) is checked in
+# the handler. Reads only, except the theme merge at the end.
+def _need(p: Principal, section: str) -> None:
+    if not p.can_see(section):
+        raise HTTPException(status_code=403, detail=f"section '{section}' is not granted")
+
+
+@contextmanager
+def _read() -> Iterator[Session]:
+    """One short session; a cursor this API did not issue is a 400."""
+    with session_scope() as session:
+        try:
+            yield session
+        except rows.BadCursor as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/scoreboard", response_model=ScoreboardOut)
+def get_scoreboard(
+    p: Calls,
+    by: Literal["agent", "strategy"] = "agent",
+    since: datetime | None = None,
+    market: Annotated[str | None, Query(max_length=40)] = None,
+) -> ScoreboardOut:
+    with _read() as session:
+        return call_views.scoreboard(session, p, by, since, market)
+
+
+@router.get("/calibration", response_model=CalibrationOut)
+def get_calibration(
+    p: Calls,
+    agent: Annotated[str | None, Query(max_length=100)] = None,
+    strategy_key: Annotated[str | None, Query(alias="strategy", max_length=100)] = None,
+    since: datetime | None = None,
+    market: Annotated[str | None, Query(max_length=40)] = None,
+) -> CalibrationOut:
+    with _read() as session:
+        return call_views.calibration(session, p, agent, strategy_key, since, market)
+
+
+@router.get("/predictions", response_model=LedgerPage)
+def get_predictions(
+    p: Calls,
+    status: str | None = None,
+    agent: Annotated[str | None, Query(max_length=100)] = None,
+    strategy_key: Annotated[str | None, Query(alias="strategy", max_length=100)] = None,
+    symbol: Annotated[str | None, Query(max_length=64)] = None,
+    market: Annotated[str | None, Query(max_length=40)] = None,
+    direction: str | None = None,
+    theme: str | None = None,
+    order: Literal["registered_desc", "horizon_asc"] = "registered_desc",
+    cursor: str | None = None,
+    limit: PageLimit = rows.DEFAULT_LIMIT,
+) -> LedgerPage:
+    """The ledger. `order=registered_desc` (default) is newest first; `horizon_asc` is
+    the calls that mature soonest first, and unless `status` is given it lists open calls
+    only (the Desk's "Calls maturing"). A cursor belongs to the order that issued it."""
+    with _read() as session:
+        return call_views.predictions_page(
+            session,
+            p,
+            status=status,
+            agent=agent,
+            strategy=strategy_key,
+            symbol=symbol,
+            market=market,
+            direction=direction,
+            theme=theme,
+            order=order,
+            cursor=cursor,
+            limit=limit,
+        )
+
+
+# Declared with the other fixed paths, before any `{id}` route could read them as ids.
+@router.get("/calls/facets", response_model=CallFacets)
+def get_call_facets(p: Calls) -> CallFacets:
+    """The values the ledger's filters can take, with how many calls carry each."""
+    with _read() as session:
+        return call_views.facets(session, p)
+
+
+@router.get("/predictions/{prediction_id}", response_model=PredictionDetail)
+def get_prediction(prediction_id: str, p: Calls) -> PredictionDetail:
+    with _read() as session:
+        return call_views.prediction_detail(session, p, prediction_id)
+
+
+@router.get("/themes", response_model=ThemesOut)
+def get_themes(
+    p: Themes,
+    status: Literal["active", "dormant", "all"] = "active",
+    q: Annotated[str | None, Query(max_length=200)] = None,
+) -> ThemesOut:
+    with _read() as session:
+        return theme_views.list_themes(session, p, status, q)
+
+
+# Declared before `/themes/{theme_id}` so "duplicates" is never read as an id.
+@router.get("/themes/duplicates", response_model=ThemeDuplicatesOut)
+def get_theme_duplicates(
+    p: Admin,
+    min_similarity: Annotated[float, Query(ge=0.3, le=1.0)] = theme_views.DEFAULT_MIN_SIMILARITY,
+) -> ThemeDuplicatesOut:
+    with _read() as session:
+        return theme_views.duplicates(session, min_similarity)
+
+
+@router.get("/themes/{theme_id}", response_model=ThemeDetail)
+def get_theme(theme_id: str, p: Themes) -> ThemeDetail:
+    with _read() as session:
+        return theme_views.detail(session, p, theme_id)
+
+
+@router.get("/themes/{theme_id}/events", response_model=ThemeEventPage)
+def get_theme_events(
+    theme_id: str, p: Themes, cursor: str | None = None, limit: PageLimit = rows.DEFAULT_LIMIT
+) -> ThemeEventPage:
+    _need(p, "news")  # the rows are event titles
+    with _read() as session:
+        return theme_views.events_page(session, p, theme_id, cursor, limit)
+
+
+@router.get("/themes/{theme_id}/watch", response_model=ThemeWatchOut)
+def get_theme_watch(theme_id: str, p: Themes) -> ThemeWatchOut:
+    _need(p, "news")  # the matches are headlines
+    with _read() as session:
+        return theme_views.watch(session, p, theme_id)
+
+
+@router.post("/themes/merge", response_model=MutationResult)
+def merge_themes(
+    body: ThemeMergeBody, p: AdminWrite, idempotency_key: IdempotencyKey = None
+) -> MutationResult:
+    """Owner only, a reason, an Idempotency-Key, one audit row: `sova themes merge`."""
+    with session_scope() as session:
+        return controls.idempotent(
+            session,
+            p,
+            idempotency_key,
+            "POST /themes/merge",
+            body,
+            lambda: theme_views.merge(session, p, body),
+        )
+
+
+@router.get("/events", response_model=EventPage)
+def get_events(
+    p: News,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    min_importance: Annotated[float | None, Query(ge=0, le=1)] = None,
+    theme: str | None = None,
+    symbol: Annotated[str | None, Query(max_length=32)] = None,
+    country: Annotated[str | None, Query(max_length=3)] = None,
+    source: Annotated[str | None, Query(max_length=100)] = None,
+    event_type: Annotated[str | None, Query(alias="type", max_length=100)] = None,
+    triaged: Literal["true", "false", "all"] = "true",
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    cursor: str | None = None,
+    limit: PageLimit = rows.DEFAULT_LIMIT,
+) -> EventPage:
+    """The news stream. `triaged=true` (default) is what triage has scored, `false` what
+    is still waiting, `all` both."""
+    with _read() as session:
+        return news.events_page(
+            session,
+            p,
+            get_settings(),
+            since=since,
+            until=until,
+            min_importance=min_importance,
+            theme=theme,
+            symbol=symbol,
+            country=country,
+            source=source,
+            event_type=event_type,
+            triaged={"true": True, "false": False, "all": None}[triaged],
+            q=q,
+            cursor=cursor,
+            limit=limit,
+        )
+
+
+@router.get("/events/facets", response_model=EventFacets)
+def get_event_facets(p: News) -> EventFacets:
+    """Feeds, event-type families and countries of the last 30 days, with counts."""
+    with _read() as session:
+        return news.facets(session, p)
+
+
+# Declared before `/events/{event_id}` so "ticker" and "facets" are never read as ids.
+@router.get("/events/ticker", response_model=TickerOut)
+def get_ticker(
+    p: News, limit: Annotated[int, Query(ge=1, le=news.TICKER_MAX)] = news.TICKER_DEFAULT
+) -> TickerOut:
+    with _read() as session:
+        return news.ticker(session, p, get_settings(), limit)
+
+
+@router.get("/events/{event_id}", response_model=EventDetail)
+def get_event(event_id: str, p: News) -> EventDetail:
+    with _read() as session:
+        return news.event_detail(session, p, get_settings(), event_id)
+
+
+@router.get("/sources", response_model=SourcesOut)
+def get_sources(p: News) -> SourcesOut:
+    with _read() as session:
+        return news.sources(session, p)
+
+
+@router.get("/reports", response_model=ReportIndex)
+def get_reports(
+    p: Reports, kind: Annotated[str | None, Query(max_length=60)] = None
+) -> ReportIndex:
+    return reports.index(p, reports.local_store(get_settings()), kind)
+
+
+@router.get("/reports/{kind}/{date}", response_model=ReportOut)
+def get_report(
+    kind: str,
+    date: str,
+    p: Reports,
+    market: Annotated[str | None, Query(max_length=10)] = None,
+    variant: Annotated[str | None, Query(max_length=80)] = None,
+) -> ReportOut:
+    return reports.read(p, reports.local_store(get_settings()), kind, date, market, variant)
+
+
+@router.get("/strategies/{key}/reports", response_model=ReportIndex)
+def strategy_reports(key: str, p: Reports) -> ReportIndex:
+    """The report index narrowed to one strategy (the strategy page's Reports tab)."""
+    with session_scope() as session:
+        found = strategy.get_strategy(session, key).key
+    return reports.index(p, reports.local_store(get_settings()), strategy=found)
 
 
 # --------------------------------------------------------------------------- activity

@@ -14,7 +14,15 @@ searched at all, so the result never confirms that something exists there.
 | entity      | name, or a canonical identifier (ticker)  | themes             |
 | prediction  | instrument symbol prefix or agent key     | calls              |
 | event       | title substring (trigram index, 0011)     | news               |
-| report      | report kind or file name                  | reports (+ kinds)  |
+| source      | feed name or kind                         | news               |
+| report      | kind, date, market or title               | reports (+ kinds)  |
+
+Each hit carries the ref its page opens: a theme, prediction or event by id, a source by
+name, a report as `<kind>/<date>` (the path after `/reports/`, with `?market=` when the
+kind has one report per market).
+
+Under a plan delay (`access.visible_before`) themes, predictions and events newer than
+the caller's cutoff are not found.
 
 Event titles, theme titles and prediction claims are fetched or model-written text; they
 are returned as labels for a text renderer (lessons/0002). The user's `%` and `_` are
@@ -23,15 +31,15 @@ escaped, so the query is a literal string, never a pattern.
 
 from __future__ import annotations
 
-from pathlib import Path
+from datetime import datetime
 
 from sqlalchemy import case, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
-from sova.api.v1.access import Principal
+from sova.api.v1.access import Principal, visible_before
 from sova.api.v1.schemas import ChainRef, SearchGroup, SearchHit, SearchOut
 from sova.config import Settings
-from sova.models import Agent, Entity, Event, Instrument, Prediction, Strategy, Theme
+from sova.models import Agent, Entity, Event, Instrument, Prediction, Source, Strategy, Theme
 
 KINDS = (
     "instrument",
@@ -42,6 +50,7 @@ KINDS = (
     "entity",
     "prediction",
     "event",
+    "source",
     "report",
 )
 SECTION = {
@@ -51,6 +60,7 @@ SECTION = {
     "entity": "themes",
     "prediction": "calls",
     "event": "news",
+    "source": "news",
     "report": "reports",
 }
 ADMIN_KINDS = ("agent", "job")
@@ -69,11 +79,12 @@ def _like(q: str) -> str:
     return q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _hit(kind: str, ident, label: str, sublabel: str = "") -> SearchHit:
+def _hit(kind: str, ident, label: str, sublabel: str = "", flagged: bool = False) -> SearchHit:
     return SearchHit(
         label=(label or "")[:200],
         sublabel=(sublabel or "")[:200],
         ref=ChainRef(kind=kind, id=str(ident)),
+        needs_human_review=flagged,
     )
 
 
@@ -137,44 +148,85 @@ def _jobs(settings: Settings, q: str, n: int) -> list[SearchHit]:
     ][:n]
 
 
-def _themes(session: Session, q: str, n: int) -> list[SearchHit]:
+def _themes(session: Session, q: str, n: int, cutoff: datetime | None) -> list[SearchHit]:
+    """By title, then by summary. Under a plan delay the match runs on the text the
+    caller may read (`theme_views.matching`): a theme analysed after their cutoff is
+    found by the title of its last visible analysis and never by its summary, and it is
+    labelled with that title."""
+    from sova.api.v1 import theme_views
+    from sova.api.v1.calls import theme_titles
+
     pat = f"%{_like(q)}%"
     in_title = Theme.title.ilike(pat, escape="\\")
-    rows = session.execute(
-        select(Theme)
-        .where(or_(in_title, Theme.summary.ilike(pat, escape="\\")))
-        .order_by(case((in_title, 0), else_=1), Theme.last_event_at.desc())
-        .limit(n)
-    ).scalars()
+    stmt = select(Theme).options(defer(Theme.embedding))
+    order = (Theme.last_event_at.desc(), Theme.id)
+    if cutoff is None:
+        rows = list(
+            session.execute(
+                stmt.where(or_(in_title, Theme.summary.ilike(pat, escape="\\")))
+                .order_by(case((in_title, 0), else_=1), *order)
+                .limit(n)
+            ).scalars()
+        )
+    else:
+        visible = list(
+            session.execute(stmt.where(Theme.created_at <= cutoff).order_by(*order)).scalars()
+        )
+        rows = theme_views.matching(session, visible, q, cutoff)
+    titles = theme_titles(session, [(t.id, t.title, t.last_analysed_at) for t in rows], cutoff)
+    if cutoff is not None:  # title matches first, as without a delay
+        rows.sort(key=lambda t: q.lower() not in titles[t.id].lower())
+        rows = rows[:n]
     return [
-        _hit("theme", t.id, t.title, " · ".join(x for x in (t.status, t.stage) if x)) for t in rows
+        _hit(
+            "theme",
+            t.id,
+            titles[t.id],
+            " · ".join(
+                x
+                for x in (
+                    t.status,
+                    t.stage
+                    if cutoff is None or not t.last_analysed_at or t.last_analysed_at <= cutoff
+                    else None,
+                )
+                if x
+            ),
+        )
+        for t in rows
     ]
 
 
-def _entities(session: Session, q: str, n: int) -> list[SearchHit]:
+def _entities(session: Session, q: str, n: int, cutoff: datetime | None = None) -> list[SearchHit]:
     """By name, or by a canonical identifier's VALUE (a ticker, an ISIN, an alias).
-    The JSON is unpacked first so its key names ("ticker", "isin") never match."""
+    The JSON is unpacked first so its key names ("ticker", "isin") never match. An
+    entity is something the engine extracted: under a plan delay one first seen after
+    the caller's cutoff is not found."""
     pat = f"%{_like(q)}%"
     in_name = Entity.name.ilike(pat, escape="\\")
     values = func.jsonb_each_text(Entity.canonical).table_valued("key", "value")
     in_canonical = select(1).select_from(values).where(values.c.value.ilike(pat, escape="\\"))
+    stmt = select(Entity)
+    if cutoff is not None:
+        stmt = stmt.where(Entity.created_at <= cutoff)
     rows = session.execute(
-        select(Entity)
-        .where(or_(in_name, in_canonical.exists()))
+        stmt.where(or_(in_name, in_canonical.exists()))
         .order_by(case((in_name, 0), else_=1), Entity.name)
         .limit(n)
     ).scalars()
     return [_hit("entity", e.id, e.name, e.kind) for e in rows]
 
 
-def _predictions(session: Session, q: str, n: int) -> list[SearchHit]:
+def _predictions(session: Session, q: str, n: int, cutoff: datetime | None) -> list[SearchHit]:
+    from sova.api.v1.calls import seen_status, visible
+
     pat = _like(q)
     rows = session.execute(
         select(Prediction, Instrument.symbol, Agent.key)
         .outerjoin(Instrument, Instrument.id == Prediction.instrument_id)
         .outerjoin(Agent, Agent.id == Prediction.agent_id)
         .where(
-            Prediction.mode == "live",
+            *visible(cutoff),
             or_(
                 Instrument.symbol.ilike(f"{pat}%", escape="\\"),
                 Agent.key.ilike(f"%{pat}%", escape="\\"),
@@ -188,24 +240,26 @@ def _predictions(session: Session, q: str, n: int) -> list[SearchHit]:
             "prediction",
             pred.id,
             f"{symbol or pred.market or '?'} {pred.direction} · {float(pred.confidence):.2f}",
-            f"{agent or '?'} · {pred.status} · {pred.registered_at:%Y-%m-%d}",
+            f"{agent or '?'} · {seen_status(pred, cutoff)} · {pred.registered_at:%Y-%m-%d}",
         )
         for pred, symbol, agent in rows
     ]
 
 
-def _events(session: Session, q: str, n: int) -> list[SearchHit]:
+def _events(session: Session, q: str, n: int, cutoff: datetime | None) -> list[SearchHit]:
     """The newest matching titles. Every match is found through the trigram index first
     (the materialised step: otherwise the planner walks `occurred_at` backwards past 128k
     rows for a rare word), carrying only id and time, then the newest `n` are picked and
     only those rows are read in full. No cap on the candidates, so a word with thousands
     of matches still returns its newest ones."""
-    matched = (
-        select(Event.id, Event.occurred_at)
-        .where(Event.title.ilike(f"%{_like(q)}%", escape="\\"))
-        .cte("matched")
-        .prefix_with("MATERIALIZED")
+    from sova.api.v1.news import flagged, seen_type
+
+    found = select(Event.id, Event.occurred_at).where(
+        Event.title.ilike(f"%{_like(q)}%", escape="\\")
     )
+    if cutoff is not None:
+        found = found.where(Event.discovered_at <= cutoff)
+    matched = found.cte("matched").prefix_with("MATERIALIZED")
     newest = (
         select(matched.c.id)
         .order_by(matched.c.occurred_at.desc().nulls_last(), matched.c.id)
@@ -213,7 +267,15 @@ def _events(session: Session, q: str, n: int) -> list[SearchHit]:
         .subquery()
     )
     rows = session.execute(
-        select(Event.id, Event.title, Event.occurred_at, Event.event_type, Event.importance)
+        select(
+            Event.id,
+            Event.title,
+            Event.occurred_at,
+            Event.event_type,
+            Event.importance,
+            Event.triaged_at,
+            Event.attrs,
+        )
         .join(newest, newest.c.id == Event.id)
         .order_by(Event.occurred_at.desc().nulls_last(), Event.id)
     ).all()
@@ -226,37 +288,58 @@ def _events(session: Session, q: str, n: int) -> list[SearchHit]:
                 x
                 for x in (
                     f"{r.occurred_at:%Y-%m-%d}" if r.occurred_at else "",
-                    r.event_type,
-                    f"importance {float(r.importance):.2f}" if r.importance is not None else "",
+                    seen_type(r, cutoff),
+                    f"importance {float(r.importance):.2f}"
+                    if r.importance is not None
+                    and (cutoff is None or (r.triaged_at and r.triaged_at <= cutoff))
+                    else "",
                 )
                 if x
             ),
+            # The label IS the flagged headline: the flag travels with it, whatever the
+            # caller's delay and whether or not this copy was triaged itself.
+            flagged=flagged(r.attrs),
         )
         for r in rows
     ]
 
 
-def _reports(p: Principal, settings: Settings, q: str, n: int) -> list[SearchHit]:
-    """File names under the report directories (kind = directory name). No file is opened."""
-    from sova.worker import heartbeat as hb
+def _sources(session: Session, q: str, n: int) -> list[SearchHit]:
+    pat = f"%{_like(q)}%"
+    rows = session.execute(
+        select(Source.name, Source.kind, Source.is_active)
+        .where(or_(Source.name.ilike(pat, escape="\\"), Source.kind.ilike(pat, escape="\\")))
+        .order_by(Source.is_active.desc(), Source.name)
+        .limit(n)
+    ).all()
+    return [
+        _hit("source", r.name, r.name, f"{r.kind} · {'active' if r.is_active else 'off'}")
+        for r in rows
+    ]
 
-    root = Path(hb.data_dir(settings)) / "reports"
+
+def _reports(p: Principal, settings: Settings, q: str, n: int) -> list[SearchHit]:
+    """The report index (kind, date, market, title), newest first. No body is opened. The
+    ref is `<kind>/<date>` with the query that picks one of several same-day reports."""
+    from sova.api.v1 import reports
+
     needle = q.lower()
-    hits: list[tuple[str, str]] = []
-    try:
-        kinds = sorted(d for d in root.iterdir() if d.is_dir() and not d.is_symlink())
-    except OSError:
-        return []
-    for directory in kinds:
-        kind = directory.name
-        if "*" not in p.report_kinds and kind not in p.report_kinds:
-            continue
-        try:
-            names = sorted((f.stem for f in directory.glob("*.md") if f.is_file()), reverse=True)
-        except OSError:
-            continue
-        hits += [(kind, name) for name in names if needle in f"{kind} {name}".lower()]
-    return [_hit("report", f"{kind}/{name}", name, kind) for kind, name in hits[:n]]
+    hits = []
+    for r in reports.visible_reports(p, reports.local_store(settings)):
+        e = r.entry
+        text = " ".join(x for x in (e.kind, e.date, e.market, e.variant, e.title) if x).lower()
+        if needle in text or needle in e.kind.replace("_", " "):
+            hits.append(
+                _hit(
+                    "report",
+                    e.id,
+                    e.title,
+                    " · ".join(x for x in (e.kind, e.date, e.market, e.variant) if x),
+                )
+            )
+        if len(hits) >= n:
+            break
+    return hits
 
 
 def search(
@@ -274,6 +357,7 @@ def search(
     out = SearchOut(q=q, groups=[], searched=wanted)
     if not q:
         return out
+    cutoff = visible_before(p)
     for kind in wanted:
         if kind == "event" and len(q) < TRIGRAM_MIN:
             out.notes.append(f"events are searched from {TRIGRAM_MIN} characters")
@@ -283,10 +367,11 @@ def search(
             "strategy": lambda: _strategies(session, q, n),
             "agent": lambda: _agents(session, q, n),
             "job": lambda: _jobs(settings, q, n),
-            "theme": lambda: _themes(session, q, n),
-            "entity": lambda: _entities(session, q, n),
-            "prediction": lambda: _predictions(session, q, n),
-            "event": lambda: _events(session, q, n),
+            "theme": lambda: _themes(session, q, n, cutoff),
+            "entity": lambda: _entities(session, q, n, cutoff),
+            "prediction": lambda: _predictions(session, q, n, cutoff),
+            "event": lambda: _events(session, q, n, cutoff),
+            "source": lambda: _sources(session, q, n),
             "report": lambda: _reports(p, settings, q, n),
         }[kind]()
         if hits:

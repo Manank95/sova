@@ -8,25 +8,37 @@ Given any link, the chain is everything upstream of it (what led to it) and ever
 downstream (what it led to). Siblings are not pulled in: starting from one fill shows that
 fill's order, not the order's other fills' lots.
 
+Who may start where: a trading row (position, lot, fill, order, decision, signal) needs
+`positions`; a prediction needs `calls`; an event needs `news`. A caller without
+`positions` who starts from a prediction or an event gets the intelligence hops and the
+trade hops are named in `withheld`.
+
 Scoping (lessons/0027): decisions, orders, fills, lots and positions are read only inside
 the caller's portfolios, and a start row outside them is a 404, not a 403, so its
 existence is not confirmed. Predictions need the `calls` section and events, claims and
-documents the `news` section; a hop the caller may not see is left empty and named in
-`withheld`. Titles, claims and document text come from fetched content: they are returned
-as plain strings for a text renderer and are never interpreted here (lessons/0002).
+documents the `news` section, and the themes those belong to the `themes` section; a hop
+the caller may not see is left empty and named in `withheld`. Under a plan delay
+(`access.visible_before`) events, predictions and themes newer than the caller's cutoff
+are left out (and named in `withheld`), and a start row newer than it is a 404.
+
+Titles, claims and document text come from fetched content: they are returned as plain
+strings for a text renderer and are never interpreted here (lessons/0002).
 """
 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from sova.api.v1 import rows
-from sova.api.v1.access import Principal, free_text, price, qty
+from sova.api.v1.access import Principal, free_text, price, qty, visible_before
+from sova.api.v1.calls import theme_titles
+from sova.api.v1.news import flagged, seen_importance, seen_type
 from sova.api.v1.schemas import (
     AuditChain,
     ChainClaim,
@@ -36,6 +48,7 @@ from sova.api.v1.schemas import (
     ChainRef,
     ChainSignal,
     ChainSkill,
+    ChainTheme,
 )
 from sova.api.v1.strategies import prediction_rows
 from sova.models import (
@@ -54,10 +67,13 @@ from sova.models import (
     Skill,
     SkillVersion,
     Source,
+    Theme,
+    ThemeEvent,
 )
 
 KINDS = ("position", "lot", "fill", "order", "decision", "signal", "prediction", "event")
 LEVELS = ("event", "prediction", "signal", "decision", "order", "fill", "lot")
+TRADE_LEVELS = ("signal", "decision", "order", "fill", "lot")  # need `positions`
 CAP = 50  # rows per hop; an event can sit behind hundreds of predictions
 
 
@@ -164,18 +180,24 @@ def _start(session: Session, p: Principal, kind: str, ident: uuid.UUID) -> tuple
     """(level, ids) the walk starts from; 404 when the row is not the caller's to see."""
     pids = list(p.portfolio_ids)
     missing = HTTPException(status_code=404, detail=f"no such {kind}")
+    cutoff = visible_before(p)
     if kind == "prediction":
         if not p.can_see("calls"):
             raise HTTPException(status_code=403, detail="section 'calls' is not granted")
-        if session.get(Prediction, ident) is None:
+        pred = session.get(Prediction, ident)
+        if pred is None or (cutoff is not None and pred.registered_at > cutoff):
             raise missing
         return "prediction", {ident}
     if kind == "event":
         if not p.can_see("news"):
             raise HTTPException(status_code=403, detail="section 'news' is not granted")
-        if session.get(Event, ident) is None:
+        seen = session.execute(select(Event.discovered_at).where(Event.id == ident)).first()
+        if seen is None or (cutoff is not None and seen[0] > cutoff):
             raise missing
         return "event", {ident}
+    # Every other kind is itself a trading row: `positions`, and the caller's portfolios.
+    if not p.can_see("positions"):
+        raise HTTPException(status_code=403, detail="section 'positions' is not granted")
     if not pids:
         raise missing
     if kind == "position":
@@ -240,13 +262,45 @@ def chain(session: Session, p: Principal, kind: str, raw_id: str) -> AuditChain:
         found[LEVELS[i + 1]] = walk.down(LEVELS[i], found[LEVELS[i]])
 
     out = AuditChain(start=ChainRef(kind=kind, id=str(ident)))
+    if not p.can_see("positions"):
+        # Reached from a prediction (`calls`) or an event (`news`): the caller gets the
+        # hops their sections cover; what the fund did on them is named, not shown.
+        if any(found[level] for level in TRADE_LEVELS):
+            out.withheld.append("signals, decisions, orders, fills and lots (section 'positions')")
+        for level in TRADE_LEVELS:
+            found[level] = set()
     see_calls, see_news = p.can_see("calls"), p.can_see("news")
+    cutoff = visible_before(p)
+    if cutoff is not None:
+        # The walk follows every link; what the caller's plan does not cover yet is
+        # dropped here, before anything is rendered.
+        late_events = late_calls = 0
+        if found["event"]:
+            ok = _ids(
+                session.execute(
+                    select(Event.id).where(
+                        Event.id.in_(found["event"]), Event.discovered_at <= cutoff
+                    )
+                ).scalars()
+            )
+            late_events, found["event"] = len(found["event"]) - len(ok), ok
+        if found["prediction"]:
+            ok = _ids(
+                session.execute(
+                    select(Prediction.id).where(
+                        Prediction.id.in_(found["prediction"]), Prediction.registered_at <= cutoff
+                    )
+                ).scalars()
+            )
+            late_calls, found["prediction"] = len(found["prediction"]) - len(ok), ok
+        if late_events or late_calls:
+            out.withheld.append("events and predictions newer than this plan's delay allows")
     skills: set[uuid.UUID] = set()
     keys = rows.strategy_keys(session)
 
     if found["event"]:
         if see_news:
-            _events(session, out, found["event"])
+            _events(session, out, found["event"], cutoff)
         else:
             out.withheld.append("events, claims and documents (section 'news')")
     if found["prediction"]:
@@ -258,7 +312,7 @@ def chain(session: Session, p: Principal, kind: str, raw_id: str) -> AuditChain:
                     .order_by(Prediction.registered_at)
                 ).scalars()
             )
-            out.predictions = prediction_rows(session, predictions)
+            out.predictions = prediction_rows(session, predictions, cutoff)
             skills |= {r.skill_version_id for r in predictions if r.skill_version_id}
         else:
             out.withheld.append("predictions (section 'calls')")
@@ -287,6 +341,11 @@ def chain(session: Session, p: Principal, kind: str, raw_id: str) -> AuditChain:
                     skill_version_id=str(sig.skill_version_id) if sig.skill_version_id else None,
                 )
             )
+    themes = _themes(session, found["event"], found["prediction"], cutoff)
+    if themes and p.can_see("themes"):
+        out.themes = themes
+    elif themes:
+        out.withheld.append("themes (section 'themes')")
     out.decisions = rows.decisions_by_ids(session, p, found["decision"])
     out.orders = rows.orders_by_ids(session, p, found["order"])
     out.fills = rows.fills_by_ids(session, p, found["fill"])
@@ -313,17 +372,70 @@ def chain(session: Session, p: Principal, kind: str, raw_id: str) -> AuditChain:
     return out
 
 
-def _events(session: Session, out: AuditChain, ids: set[uuid.UUID]) -> None:
+def _themes(
+    session: Session, event_ids: set[uuid.UUID], prediction_ids: set[uuid.UUID], cutoff
+) -> list[ChainTheme]:
+    """Themes the chain touches: an event is one of a theme's events (or one of its
+    antecedents), a prediction was made by the theme analyst for it (`attrs.theme_id`)."""
+    via: dict[uuid.UUID, list[str]] = {}
+    if event_ids:
+        stmt = select(ThemeEvent.theme_id).where(ThemeEvent.event_id.in_(event_ids)).distinct()
+        if cutoff is not None:
+            stmt = stmt.where(ThemeEvent.created_at <= cutoff)
+        for theme_id in session.execute(stmt.limit(CAP)).scalars():
+            via.setdefault(theme_id, []).append("event")
+    if prediction_ids:
+        for raw in session.execute(
+            select(Prediction.attrs["theme_id"].astext)
+            .where(Prediction.id.in_(prediction_ids), Prediction.attrs.has_key("theme_id"))
+            .distinct()
+        ).scalars():
+            for theme_id in _ids([raw]):
+                via.setdefault(theme_id, []).append("prediction")
+    if not via:
+        return []
+    stmt = (
+        select(Theme.id, Theme.title, Theme.status, Theme.stage, Theme.last_analysed_at)
+        .where(Theme.id.in_(via))
+        .order_by(Theme.status, Theme.last_event_at.desc())
+    )
+    if cutoff is not None:
+        stmt = stmt.where(Theme.created_at <= cutoff)
+    found = session.execute(stmt).all()
+    titles = theme_titles(session, [(t.id, t.title, t.last_analysed_at) for t in found], cutoff)
+    return [
+        ChainTheme(
+            id=str(t.id),
+            title=titles[t.id],
+            status=t.status,
+            stage=t.stage
+            if cutoff is None or not t.last_analysed_at or t.last_analysed_at <= cutoff
+            else None,
+            via=via[t.id],
+        )
+        for t in found
+    ]
+
+
+def _events(
+    session: Session, out: AuditChain, ids: set[uuid.UUID], cutoff: datetime | None = None
+) -> None:
     for e in session.execute(
-        select(Event).where(Event.id.in_(ids)).order_by(Event.occurred_at.nulls_last())
+        select(Event)
+        .where(Event.id.in_(ids))
+        .options(defer(Event.embedding))
+        .order_by(Event.occurred_at.nulls_last())
     ).scalars():
         out.events.append(
             ChainEvent(
                 id=str(e.id),
                 title=e.title,
-                event_type=e.event_type,
+                # What triage wrote follows the caller's plan delay ...
+                event_type=seen_type(e, cutoff),
                 occurred_at=e.occurred_at,
-                importance=float(e.importance) if e.importance is not None else None,
+                importance=seen_importance(e, cutoff),
+                # ... the injection flag does not: the headline is shown either way.
+                needs_human_review=flagged(e.attrs),
             )
         )
     claims = list(

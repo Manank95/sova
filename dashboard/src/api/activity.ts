@@ -18,8 +18,11 @@ const TOPIC_KEYS: Record<string, QueryKey[]> = {
   // A call changes a strategy's Calls tab and its evidence line. An item that names its
   // strategy also carries `strategy:<key>`; `calls` alone refetches every strategy group by
   // prefix, so neither view is left stale.
-  calls: [["calls"], keys.deskSummary, keys.strategies, ["strategy"]],
-  themes: [["themes"]],
+  calls: [keys.calls, keys.deskSummary, keys.strategies, ["strategy"]],
+  themes: [keys.themes],
+  // A triaged event: the ticker, the stream's "new events" count, the sources' counts. The
+  // loaded stream itself is not under this key, so it never moves under the reader.
+  news: [keys.news],
   jobs: [["ops"]],
   review: [keys.review, keys.deskAttention, keys.riskLimits],
   desk: [keys.desk],
@@ -78,6 +81,7 @@ export class SeenIds {
   }
 }
 
+/** Puts a new item at the top of the cached timeline and refetches the groups it touched. */
 export function applyActivity(client: QueryClient, item: ActivityItem): void {
   if (TIMELINE_KINDS.has(item.kind)) {
     client.setQueryData<ActivityItem[]>(keys.deskTimeline, (current) => {
@@ -92,6 +96,7 @@ const INVALIDATE_AFTER_MS = 300;
 const pending = new WeakMap<QueryClient, { keys: Map<string, readonly unknown[]>; timer: ReturnType<typeof setTimeout> }>();
 
 /**
+ * Refetches each touched group once per burst. A job can write dozens of rows under one
  * timestamp; invalidating per item would restart the same expensive query dozens of times.
  */
 function scheduleInvalidation(client: QueryClient, queryKeys: Iterable<readonly unknown[]>): void {

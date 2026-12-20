@@ -13,6 +13,7 @@ import { CallsTab } from "./strategy/CallsTab";
 import { ConfigTab } from "./strategy/ConfigTab";
 import { DecisionsTab } from "./strategy/DecisionsTab";
 import { Header } from "./strategy/Header";
+import { ReportsTab } from "./strategy/ReportsTab";
 import { SpecTab } from "./strategy/SpecTab";
 
 const route = getRouteApi("/strategies/$key");
@@ -25,6 +26,7 @@ const TABS: readonly { value: StrategyTab; label: string; section?: string }[] =
   { value: "config", label: "Config" },
   { value: "backtests", label: "Backtests" },
   { value: "spec", label: "Spec" },
+  { value: "reports", label: "Reports", section: "reports" },
 ];
 
 function Performance({ strategy }: { strategy: string }) {
@@ -115,6 +117,7 @@ export default function Strategy() {
         <TabPanel value="spec">
           <SpecTab strategy={key} available={data.spec_available ?? false} />
         </TabPanel>
+        <TabPanel value="reports">{tab === "reports" && <ReportsTab strategy={key} />}</TabPanel>
       </Tabs>
     </div>
   );

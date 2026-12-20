@@ -24,6 +24,9 @@ export interface Destination {
 const has = (me: Me, ...sections: string[]) => sections.some((section) => me.sections.includes(section));
 const under = (prefix: string) => (path: string) => path === prefix || path.startsWith(`${prefix}/`);
 
+/** Intelligence is one destination with its sub-page in the path (plan §6). */
+const INTEL_PREFIXES = ["/intelligence", "/calls", "/themes", "/news", "/graph", "/map"];
+
 /**
  * The left rail, in order. A destination is listed only when the viewer's sections (or admin
  * role) unlock it; the server enforces the same rule on the data (plan §4, §6).
@@ -32,7 +35,7 @@ export const DESTINATIONS: readonly Destination[] = [
   { id: "desk", label: "Desk", to: "/", icon: "desk", owns: (path) => path === "/", allowed: (me) => has(me, "performance") },
   { id: "strategies", label: "Strategies", to: "/strategies", icon: "strategies", owns: under("/strategies"), allowed: (me) => has(me, "performance") },
   { id: "portfolio", label: "Portfolio", to: "/portfolio", icon: "portfolio", owns: under("/portfolio"), allowed: (me) => has(me, "portfolio") },
-  { id: "intelligence", label: "Intelligence", to: "/intelligence", icon: "intelligence", owns: under("/intelligence"), allowed: (me) => has(me, "themes", "calls", "news") },
+  { id: "intelligence", label: "Intelligence", to: "/intelligence", icon: "intelligence", owns: (path) => INTEL_PREFIXES.some((prefix) => under(prefix)(path)), allowed: (me) => has(me, "themes", "calls", "news") },
   { id: "reports", label: "Reports", to: "/reports", icon: "reports", owns: under("/reports"), allowed: (me) => has(me, "reports") },
   { id: "review", label: "Review", to: "/review", icon: "review", owns: under("/review"), allowed: (me) => me.is_admin },
   { id: "operations", label: "Operations", to: "/ops", icon: "operations", owns: under("/ops"), allowed: (me) => me.is_admin },
@@ -45,6 +48,25 @@ export function destinationsFor(me: Me): Destination[] {
 
 /** The phone tab bar shows these three; the rest sit behind "More" (plan §6.7). */
 export const PHONE_TABS: readonly string[] = ["desk", "portfolio", "intelligence"];
+
+/** The sections that are the shared engine's output: a plan can switch them off as one. */
+const INTELLIGENCE_SECTIONS: readonly string[] = ["calls", "themes", "news"];
+
+/** The plan includes intelligence (an admin always has it), as the server decides it. */
+export function hasIntelligence(me: Me): boolean {
+  return me.is_admin || me.capabilities.intelligence?.enabled === true;
+}
+
+/**
+ * `me` with the sections the plan actually lets the viewer use. With intelligence switched
+ * off the API refuses calls, themes and news whatever the grants say, so the shell drops
+ * them once here and every screen that asks `me.sections` follows: the Intelligence
+ * destination, the Desk panels, the ticker, the palette.
+ */
+export function withPlan(me: Me): Me {
+  if (hasIntelligence(me)) return me;
+  return { ...me, sections: me.sections.filter((section) => !INTELLIGENCE_SECTIONS.includes(section)) };
+}
 
 export function chatEnabled(me: Me): boolean {
   return me.capabilities.chat?.enabled === true;

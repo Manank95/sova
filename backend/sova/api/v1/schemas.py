@@ -227,6 +227,10 @@ ActivityKind = Literal[
     "order.placed",
     "fill",
     "audit",
+    # P5 M2: a triaged event at or above the ticker floor (section `news`), and a theme
+    # that was analysed, re-activated or merged (section `themes`).
+    "event.triaged",
+    "theme.updated",
 ]
 
 
@@ -328,6 +332,17 @@ class PerformanceStats(BaseModel):
     sharpe_n: int  # daily returns the Sharpe was (or would be) computed from
 
 
+class BaselinePoint(BaseModel):
+    t: datetime
+    rebased_pct: float | None  # since the first point of the range, like the curve's own
+
+
+class BaselineSeries(BaseModel):
+    key: str  # e.g. "null_buy_hold"
+    label: str
+    points: list[BaselinePoint]
+
+
 class Performance(BaseModel):
     """An equity or P&L curve built from stored history only. `basis` says exactly what
     the series is; `notes` say what is missing."""
@@ -342,6 +357,9 @@ class Performance(BaseModel):
     denominator: Money  # what return_pct is measured against
     points: list[CurvePoint]
     stats: PerformanceStats
+    # Null / baseline twins with a STORED series (P5 M2). Empty when none is stored; a
+    # line in `notes` then says what exists instead (backtest summary figures).
+    baselines: list[BaselineSeries] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
 
@@ -857,6 +875,7 @@ class ChainEvent(BaseModel):
     event_type: str
     occurred_at: datetime | None
     importance: float | None
+    needs_human_review: bool = False  # triage flagged a possible prompt injection (M2)
 
 
 class ChainSignal(BaseModel):
@@ -889,6 +908,14 @@ class ChainPosition(BaseModel):
     avg_cost: Money
 
 
+class ChainTheme(BaseModel):
+    id: str
+    title: str  # model-written: render as text
+    status: str
+    stage: str | None
+    via: list[str]  # "event" and / or "prediction": how the chain reaches the theme
+
+
 class AuditChain(BaseModel):
     """document -> claim -> event -> prediction -> signal -> decision -> order -> fill ->
     lot (-> position), through the row asked for. A hop that does not exist is an empty
@@ -906,20 +933,38 @@ class AuditChain(BaseModel):
     lots: list[LotRow] = Field(default_factory=list)
     positions: list[ChainPosition] = Field(default_factory=list)
     skill_versions: list[ChainSkill] = Field(default_factory=list)
+    # Themes the chain's events belong to or its predictions were made for (P5 M2).
+    themes: list[ChainTheme] = Field(default_factory=list)
     withheld: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
 
 # ----------------------------------------------------------------------------- search
 SearchKind = Literal[
-    "instrument", "strategy", "agent", "job", "theme", "entity", "prediction", "event", "report"
+    "instrument",
+    "strategy",
+    "agent",
+    "job",
+    "theme",
+    "entity",
+    "prediction",
+    "event",
+    "source",
+    "report",
 ]
 
 
 class SearchHit(BaseModel):
     label: str
     sublabel: str = ""
-    ref: ChainRef  # {"kind": "instrument", "id": "<uuid>"}; what the palette opens
+    # What the palette opens: {"kind": "instrument", "id": "<uuid>"}; a theme, prediction
+    # or event by its id; a source by its name; a report as "<kind>/<date>" (with
+    # "?market=US" and / or "&variant=full" appended when the report has one): the path
+    # after `/reports/`.
+    ref: ChainRef
+    # An event whose text triage flagged as a possible prompt injection (the hit's label
+    # is that event's headline): mark it. False for every other kind.
+    needs_human_review: bool = False
 
 
 class SearchGroup(BaseModel):
@@ -1034,3 +1079,571 @@ class RiskLimitsOut(BaseModel):
     history: list[RiskLimitChange]
     # Checks the engine runs that are NOT limits and cannot be edited anywhere.
     not_editable: list[str]
+
+
+# --------------------------------------------------------------- intelligence views
+# P5 M2 (plan §6.4, §6.5). Calls, themes and events belong to the shared engine: they are
+# not portfolio-scoped, the section decides. Fields derived from positions (`follower_
+# position`, `followed`, a theme's `positions`) are None without the `positions` section.
+# Titles, summaries, claims, headlines and report bodies are fetched or model-written
+# text: plain strings for a text renderer, never markup, never instructions
+# (lessons/0002). `needs_human_review` marks an event the triage model flagged as a
+# possible prompt injection; show it as such.
+#
+# Delay: a caller whose plan has `intelligence.delay_hours` > 0 reads these views as
+# they stood that long ago (`access.visible_before`); `delayed_until` then says so.
+class ThemeRef(BaseModel):
+    id: str
+    ref: str  # "T-xxxxxxxx", what the CLI and the prompts show
+    title: str
+
+
+class EventRef(BaseModel):
+    id: str
+    title: str  # untrusted
+    occurred_at: datetime | None = None
+    discovered_at: datetime | None = None
+    importance: float | None = None
+    needs_human_review: bool = False  # triage flagged a possible prompt injection
+
+
+# ---- calls
+class PairedDiff(BaseModel):
+    """Brier of the row minus Brier of its baseline over the calls BOTH scored (same
+    instrument, same horizon end). Negative = the row did better than the baseline."""
+
+    n: int
+    mean_diff: float | None
+    share_negative: float | None  # share of pairs where the row beat the baseline
+    ci90: list[float] | None  # percentile bootstrap of the mean difference
+    paired_on: str = "instrument and horizon end"
+
+
+class BaselineStat(BaseModel):
+    key: str
+    label: str
+    scored: int
+    hit_rate: float | None
+    brier: float | None
+    mean_confidence: float | None
+    # "paired": `paired` holds the difference on the calls both scored, with its
+    # interval. "too_few": fewer than 10 such calls; `paired` holds n and the mean
+    # difference but no interval (`ci90` is null). "unpaired": no call was scored by
+    # both; the two rows are only side by side and `paired` is null.
+    comparison: Literal["paired", "too_few", "unpaired"]
+    paired: PairedDiff | None = None
+
+
+class CallEvidence(BaseModel):
+    """How much evidence there is against how much the ledger says is needed."""
+
+    ledger: str | None  # "B50"; None when no threshold is documented for this row
+    scored: int  # in the unit below
+    needed: int | None
+    unit: Literal["scored calls", "scored sessions"]
+    since: datetime | None = None  # the threshold counts calls registered from here
+    ready: bool | None  # None when no threshold is documented
+    text: str
+
+
+class FollowedPnl(BaseModel):
+    """Paper P&L of the calls `call_follower` traded for this agent (`sova calls report`)."""
+
+    calls: int  # calls the follower evaluated
+    followed: int
+    open: int
+    closed: int
+    wins: int
+    invested: Money
+    net: Money  # at the simulator's fills, net of fees
+    net_ref: Money  # the same trades with each entry at the first open after the call
+    return_pct: float | None
+    return_pct_ref: float | None
+
+
+class ScoreboardRow(BaseModel):
+    key: str  # agent key, or strategy key with by=strategy
+    is_baseline: bool = False
+    baseline_of: str | None = None
+    scored: int
+    hit_rate: float | None
+    brier: float | None
+    mean_confidence: float | None
+    open: int
+    unscorable: int  # horizon passed and no bars to score with (status `matured`)
+    other: int  # invalidated or withdrawn
+    baselines: list[BaselineStat] = Field(default_factory=list)
+    # None: not followed by `call_follower`, by=strategy, or no `positions` section.
+    followed: FollowedPnl | None = None
+    evidence: CallEvidence
+
+
+class ScoreboardOut(BaseModel):
+    by: Literal["agent", "strategy"]
+    as_of: datetime
+    since: datetime | None  # calls registered from here; None = all
+    market: str | None
+    reference_brier: float  # 0.25: what always answering 0.5 scores
+    reference_note: str
+    rows: list[ScoreboardRow]  # best Brier first; rows with nothing scored last
+    delayed_until: datetime | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class CalibrationOut(BaseModel):
+    by: Literal["agent", "strategy"]
+    key: str
+    since: datetime | None
+    market: str | None
+    scored: int
+    hit_rate: float | None
+    brier: float | None
+    mean_confidence: float | None
+    bins: list[CalibrationBin]  # reliability: mean predicted vs observed hit rate per bucket
+    reference_brier: float
+    delayed_until: datetime | None = None
+
+
+class LedgerRow(PredictionRow):
+    """One prediction of the ledger. `status` and the outcome fields are what this caller
+    may see: under a plan delay a call scored inside the delay still reads `open`."""
+
+    magnitude_min_pct: float | None = None
+    magnitude_max_pct: float | None = None
+    seconds_to_horizon: float | None = None  # open calls only; negative = past horizon
+    scored_at: datetime | None = None
+    realized_move_pct: float | None = None  # close to close over the horizon
+    realized_direction: str | None = None
+    # A lot opened for this call still holds units in the caller's portfolios.
+    follower_position: bool | None = None
+    theme: ThemeRef | None = None  # set when the theme analyst made the call
+
+
+class LedgerPage(BaseModel):
+    items: list[LedgerRow]
+    next_cursor: str | None = None  # None on the last page
+    delayed_until: datetime | None = None
+
+
+class Facet(BaseModel):
+    """One value a filter can take: what to send, what to show, how many rows carry it."""
+
+    key: str
+    label: str
+    n: int
+
+
+class CallFacets(BaseModel):
+    """`GET /calls/facets`: the values present in the ledger this caller may read."""
+
+    markets: list[Facet]  # `?market=`
+    agents: list[Facet]  # `?agent=`; label is the agent's name
+    strategies: list[Facet]  # `?strategy=`
+    statuses: list[Facet]  # `?status=`, as this caller reads them
+    directions: list[Facet]  # `?direction=`
+    delayed_until: datetime | None = None
+
+
+class PredictionDetail(LedgerRow):
+    horizon_start: datetime | None = None
+    rationale: str = ""  # model-written
+    falsifier: str = ""  # model-written: what would prove the call wrong
+    base_rate_note: str = ""
+    evidence: list[EventRef] = Field(default_factory=list)  # empty without `news`
+    # p_start, p_end, return_pct, range_pct, realized_direction, hit, magnitude_in_band,
+    # scored_with; or `error` for a call that could not be scored.
+    outcome: dict[str, Any] = Field(default_factory=dict)
+    withheld: list[str] = Field(default_factory=list)
+
+
+# ---- themes
+class WatchRate(BaseModel):
+    """`themes.watch_hit_rates`, exactly as `sova themes show` prints it."""
+
+    issued: int
+    hit: int
+    missed: int
+    open: int
+    rate: float | None  # hit / issued: understates while items are open
+    rate_resolved: float | None  # hit / (hit + missed)
+
+
+class AttentionOut(BaseModel):
+    """One GDELT coverage reading. `status` is the stored one (lessons/0026): `ok`;
+    `empty` (GDELT answered with no points); `throttled`; `error`; or `none` when the
+    theme has never been read. Numbers are None unless `status` is `ok`."""
+
+    status: str
+    fetched_at: datetime | None = None
+    fresh: bool = False  # read within the last 36 hours
+    timespan: str | None = None
+    coverage_pct: float | None = None  # % of the news GDELT monitored that matched
+    coverage_ratio: float | None = None  # now against its trailing average
+    tone: float | None = None  # about -10 .. +10
+    tone_delta: float | None = None
+    text: str = ""  # `format_attention`: "coverage 2.3x its 7-day average, tone 1.4 lower"
+    query: str | None = None  # our own keywords
+
+
+class ThemeRow(BaseModel):
+    id: str
+    ref: str
+    title: str  # model-written
+    summary: str | None  # the main cause; model-written
+    stage: str | None
+    status: str  # active | dormant
+    first_seen_at: datetime
+    last_event_at: datetime
+    last_analysed_at: datetime | None
+    events: int  # its own events (role `current`)
+    events_72h: int
+    watch: WatchRate | None  # None: no watch item yet, or withheld under a plan delay
+    attention: AttentionOut
+    # The `news_theme_exposure` risk check's figure for this theme (the same bar as
+    # `/portfolio/exposure?by=theme`). None without the `portfolio` section, for a
+    # dormant theme, or when nothing is tied to it.
+    exposure: ExposureBar | None = None
+    open_calls: int | None = None  # None without the `calls` section
+    merged_into: ThemeRef | None = None
+    # True when a plan delay hides the latest analysis: summary, stage and the detail
+    # lists are then empty.
+    analysis_withheld: bool = False
+
+
+class ThemesOut(BaseModel):
+    status: Literal["active", "dormant", "all"]
+    as_of: datetime
+    items: list[ThemeRow]
+    delayed_until: datetime | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class AffectedOut(BaseModel):
+    symbol: str
+    direction: str  # up | down | mixed
+    why: str = ""  # model-written
+
+
+class WatchNextOut(BaseModel):
+    what: str  # model-written
+    by_when: str | None = None
+
+
+class HistoryLink(BaseModel):
+    """An older event the analysis named as a cause or precedent, with its lesson."""
+
+    event: EventRef
+    lesson: str = ""  # model-written
+
+
+class ThemeReading(BaseModel):
+    """An earlier analysis of the theme, from the analyst's run record."""
+
+    at: datetime
+    title: str
+    stage: str | None
+    summary: str | None
+
+
+class ThemePosition(BaseModel):
+    symbol: str
+    strategy: str | None  # None: the owner's manual bucket, or a buy not yet filled
+    exposure: Money  # base currency
+    link: str  # "affected" | "call" | "affected+call"
+    pending: bool  # a buy order not yet filled
+
+
+class ThemeDetail(ThemeRow):
+    causal_chain: list[str] = Field(default_factory=list)
+    affected: list[AffectedOut] = Field(default_factory=list)
+    outliers: list[AffectedOut] = Field(default_factory=list)
+    watch_next: list[WatchNextOut] = Field(default_factory=list)  # the latest analysis' list
+    search_terms: list[str] = Field(default_factory=list)
+    history: list[HistoryLink] = Field(default_factory=list)  # empty without `news`
+    previous_reading: ThemeReading | None = None
+    calls: list[LedgerRow] | None = None  # None without the `calls` section
+    positions: list[ThemePosition] | None = None  # None without the `positions` section
+    attention_series: list[AttentionOut] = Field(default_factory=list)  # oldest first
+    merged_from: list[ThemeRef] = Field(default_factory=list)
+    merged_at: datetime | None = None
+    reactivated_at: datetime | None = None
+    withheld: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class ThemeEventRow(BaseModel):
+    event: EventRef
+    role: str  # current | antecedent
+    note: str = ""  # why an antecedent matters; model-written
+    event_type: str
+    source_count: int  # documents behind the event
+    outlets: int  # distinct outlets (`triage.outlet_counts`)
+    needs_human_review: bool = False
+
+
+class ThemeEventPage(BaseModel):
+    items: list[ThemeEventRow]
+    next_cursor: str | None = None
+    delayed_until: datetime | None = None
+
+
+class WatchHitOut(BaseModel):
+    event: EventRef  # the matched headline: untrusted
+    similarity: float  # 1 - cosine distance of the item and the event
+    matched_at: datetime
+
+
+class WatchItemOut(BaseModel):
+    id: str
+    what: str  # model-written
+    by_when: str | None
+    issued_at: datetime
+    expires_at: datetime
+    retired_at: datetime | None
+    # `counts_as` is the scoring status (`themes.watch_item_status`: hit | open | miss),
+    # what the hit rate counts. `status` is the same except that an open item a later
+    # analysis no longer lists reads `retired` (it still scores until it expires).
+    status: Literal["hit", "open", "miss", "retired"]
+    counts_as: Literal["hit", "open", "miss"]
+    hits: list[WatchHitOut] = Field(default_factory=list)  # best similarity first
+
+
+class ThemeWatchOut(BaseModel):
+    theme: ThemeRef
+    as_of: datetime
+    rate: WatchRate | None
+    items: list[WatchItemOut]  # newest first
+    delayed_until: datetime | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class DuplicateSide(BaseModel):
+    theme: ThemeRef
+    stage: str | None
+    events: int
+    first_seen_at: datetime
+    last_event_at: datetime
+    open_calls: int
+
+
+class MergeCheck(BaseModel):
+    """Whether one direction of a merge would be accepted by `POST /themes/merge`."""
+
+    allowed: bool
+    blocked_by: str | None = None  # why not, in the words the 409 uses
+    drop_open_calls: int  # stay under the dropped theme's id and keep scoring
+    drop_linked_positions: int  # open lots bought for the dropped theme's calls
+    drop_pending_buys: int  # buy orders not yet filled for them
+
+
+class ThemeDuplicate(BaseModel):
+    similarity: float  # cosine of the two centroids
+    a: DuplicateSide
+    b: DuplicateSide
+    merge_keep_a: MergeCheck  # keep `a`, retire `b` into it
+    merge_keep_b: MergeCheck  # keep `b`, retire `a` into it
+
+
+class ThemeDuplicatesOut(BaseModel):
+    min_similarity: float
+    pairs: list[ThemeDuplicate]  # closest first
+
+
+class ThemeMergeBody(BaseModel):
+    keep: str  # theme id that stays
+    drop: str  # theme id retired into it
+    reason: Reason
+
+
+# ---- news
+class SwarmNote(BaseModel):
+    """What the research queue did with a triaged event.
+
+    - `opened`: a swarm claimed it.
+    - `queued`: waiting for a swarm slot.
+    - `skipped`: queued, then dropped (`reason`: it expired, or it repeats a storyline
+      researched in the last day).
+    - `not_queued`: triage did not queue it (`reason`: importance or market relevance
+      below the bar).
+    - `none`: not triaged, so the question has not come up.
+    """
+
+    state: Literal["opened", "queued", "skipped", "not_queued", "none"]
+    reason: str = ""
+    priority: float | None = None  # importance x market relevance, with the boosts
+    at: datetime | None = None  # when it was claimed, skipped or queued
+    watch_boosted: bool = False  # its queue priority was raised by a theme watch hit
+    same_story_as: str | None = None  # event id
+
+
+class WatchHitRef(BaseModel):
+    theme: ThemeRef | None
+    watch_item_id: str
+    similarity: float
+
+
+class EventRow(BaseModel):
+    id: str
+    title: str  # untrusted
+    summary: str | None  # untrusted
+    occurred_at: datetime | None
+    discovered_at: datetime
+    triaged: bool
+    triaged_at: datetime | None
+    importance: float | None
+    market_relevance: float | None
+    prescore: float | None  # the cheap pre-score that ranked it for triage
+    event_type: str
+    horizon: str | None
+    tags: list[str]
+    country: str | None  # ISO code from `geo.country`
+    symbols: list[str]  # triage's affected symbols
+    affected_entities: list[str]  # triage's affected entities, as the model wrote them
+    why: str = ""  # triage's one-line reason; model-written
+    source: str | None  # the feed that first carried it
+    source_count: int  # documents behind it, collapsed duplicates included
+    outlets: int  # distinct outlets (`triage.outlet_counts`)
+    sources: list[str]  # names of the feeds behind its documents
+    theme: ThemeRef | None
+    swarm: SwarmNote
+    watch_hit: WatchHitRef | None = None  # it matched a theme's watch item
+    needs_human_review: bool = False  # triage flagged a possible prompt injection
+    duplicates: int = 0  # near-identical events folded into this one
+
+
+class EventPage(BaseModel):
+    items: list[EventRow]
+    next_cursor: str | None = None
+    delayed_until: datetime | None = None
+
+
+class EventFacets(BaseModel):
+    """`GET /events/facets`: what the stream's filters can take, counted over the last
+    `window_days` of the stream (ingested events, folded copies left out)."""
+
+    window_days: int
+    sources: list[Facet]  # `?source=`: the feed that first carried the event
+    types: list[Facet]  # `?type=`: top-level families ("macro" matches macro.*)
+    countries: list[Facet]  # `?country=`
+    delayed_until: datetime | None = None
+
+
+class EventDocument(BaseModel):
+    id: str
+    source: str | None
+    url: str | None  # plain text: never fetched, never rendered as a live link by us
+    title: str | None  # untrusted
+    published_at: datetime | None
+    fetched_at: datetime
+
+
+class EventEntityOut(BaseModel):
+    id: str
+    name: str
+    kind: str
+    role: str
+
+
+class EventDetail(EventRow):
+    duplicate_of: str | None = None  # this event was folded into that one
+    documents: list[EventDocument] = Field(default_factory=list)
+    claims: list[ChainClaim] = Field(default_factory=list)
+    entities: list[EventEntityOut] = Field(default_factory=list)  # linked in the graph
+    predictions: list[PredictionRow] | None = None  # None without the `calls` section
+    themes: list[ThemeRef] | None = None  # None without the `themes` section
+    edges: int = 0  # graph edges that start or end on this event
+    notes: list[str] = Field(default_factory=list)
+
+
+class TickerItem(BaseModel):
+    id: str
+    title: str  # untrusted
+    importance: float
+    triaged_at: datetime
+    theme: ThemeRef | None
+    symbols: list[str]
+    needs_human_review: bool = False
+
+
+class TickerOut(BaseModel):
+    floor: float  # SOVA_NEWS_TICKER_MIN_IMPORTANCE
+    items: list[TickerItem]  # newest first
+    delayed_until: datetime | None = None
+
+
+class SourceStats(BaseModel):
+    fetched: int | None = None
+    new_events: int | None = None
+    new_documents: int | None = None
+    duplicates: int | None = None
+    linked_instruments: int | None = None
+    errors: int | None = None
+
+
+class SourceRow(BaseModel):
+    name: str
+    kind: str
+    active: bool
+    reliability: float
+    tags: list[str] = Field(default_factory=list)
+    last_fetch_at: datetime | None
+    last_stats: SourceStats | None
+    last_skip: str | None  # why the last poll was skipped (not entitled, quota)
+    last_skip_at: datetime | None
+    last_error: str | None  # first line, addresses and keys removed
+    last_error_at: datetime | None
+    events_24h: int
+    events_7d: int
+    events_30d: int
+    triaged_30d: int
+    high_30d: int  # triaged at or above `high_importance`
+    high_share_30d: float | None  # high_30d / triaged_30d
+    # Request budgets live in the worker's memory and are not stored: always None today.
+    rate_budget: dict[str, Any] | None = None
+
+
+class SourcesOut(BaseModel):
+    as_of: datetime
+    high_importance: float  # 0.6: the importance at which triage queues a swarm
+    items: list[SourceRow]
+    delayed_until: datetime | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+# ---- reports
+class ReportEntry(BaseModel):
+    # "<kind>/<date>" plus "?market=" / "&variant=" when set: the path after `/reports/`.
+    id: str
+    kind: str
+    date: str  # YYYY-MM-DD
+    market: str | None = None
+    # A second file for the same kind and date (a re-run with other settings, a longer
+    # version); None for the report the schedule writes.
+    variant: str | None = None
+    title: str  # the report's first heading
+    strategy: str | None
+    size_bytes: int
+    modified_at: datetime
+    # Over the size the API will send: listed so it is not a mystery, but not openable
+    # (`GET /reports/...` answers 413) and skipped by previous / next.
+    too_large: bool = False
+
+
+class ReportKind(BaseModel):
+    kind: str
+    count: int
+    latest_date: str
+    strategy: str | None
+
+
+class ReportIndex(BaseModel):
+    kinds: list[ReportKind]  # every kind this caller may read, before the `kind` filter
+    items: list[ReportEntry]  # newest first
+
+
+class ReportOut(ReportEntry):
+    markdown: str  # quotes untrusted headlines: render through the sanitising viewer
+    previous_date: str | None  # the same kind (and market) before this one
+    next_date: str | None
+    changes: list[str] = Field(default_factory=list)
+    changes_from: str | None = None  # the heading the lines were taken from

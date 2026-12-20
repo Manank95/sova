@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from sova.knowledge import calendar as mcal
 from sova.models import Agent, Bar, Instrument, Prediction, Strategy
@@ -224,6 +224,7 @@ def calibration_table(
     mode: str | None = "live",
     as_of: datetime | None = None,
     market: str | Iterable[str] | None = None,
+    since: datetime | None = None,
 ) -> list[dict]:
     """Per-agent (or per-strategy) calibration: n, hit rate, mean Brier, mean confidence,
     plus a 5-bucket reliability curve. Allocation uses THIS, never self-reported confidence.
@@ -236,13 +237,24 @@ def calibration_table(
     `market` (a label or a list of labels, case-insensitive) restricts the table to
     predictions whose `market` label OR whose instrument's calendar market
     (`calendar.market_for`: US, CME_ENERGY, FX, CRYPTO, NSE, ...) is in the set, so a
-    synthesizer well calibrated on FX is not credited on crude. None means all markets."""
+    synthesizer well calibrated on FX is not credited on crude. None means all markets.
+
+    `since` keeps only predictions REGISTERED at or after it (the dashboard scoreboard's
+    window, and the ledger's "re-measure on calls registered from ..." judgments)."""
     key_col = Prediction.agent_id if group_by == "agent" else Prediction.strategy_id
-    stmt = select(Prediction).where(Prediction.status == "scored")
+    # The table reads the outcome, the confidence and the Brier; the registration extras
+    # (forecast quantile paths, rationales) are large and not needed, so they stay unread.
+    stmt = (
+        select(Prediction)
+        .where(Prediction.status == "scored")
+        .options(defer(Prediction.attrs), defer(Prediction.rationale), defer(Prediction.claim))
+    )
     if mode:
         stmt = stmt.where(Prediction.mode == mode)
     if as_of is not None:
         stmt = stmt.where(Prediction.scored_at <= as_of, Prediction.horizon_end <= as_of)
+    if since is not None:
+        stmt = stmt.where(Prediction.registered_at >= since)
     rows = list(session.execute(stmt).scalars().all())
     labels = _market_labels(market)
     if labels:

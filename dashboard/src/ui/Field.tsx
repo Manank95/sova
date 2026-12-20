@@ -106,3 +106,27 @@ export function Segmented<T extends string>({ label, value, onChange, options }:
     </div>
   );
 }
+
+interface RangeFieldProps {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  min: number;
+  max: number;
+  step: number;
+  /** The value as the label shows it: "0.60 and up". */
+  format: (value: number) => string;
+}
+
+/** A labelled slider: the native range input, with its value written out beside the label. */
+export function RangeField({ label, value, onChange, min, max, step, format }: RangeFieldProps) {
+  const id = useId();
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <label htmlFor={id} className="text-data text-muted">
+        {label}: <span className="font-data text-text">{format(value)}</span>
+      </label>
+      <input id={id} type="range" min={min} max={max} step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} aria-valuetext={format(value)} className="h-control w-full min-w-32 accent-(--sv-accent)" />
+    </div>
+  );
+}

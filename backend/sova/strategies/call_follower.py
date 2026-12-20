@@ -64,7 +64,7 @@ import fnmatch
 import hashlib
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -1037,32 +1037,41 @@ def attribute_fills(fills: Iterable[dict[str, Any]]) -> dict[uuid.UUID | None, C
 
 
 def reference_entry(
-    session, instrument: Instrument | None, registered_at: datetime, now: datetime | None = None
+    session,
+    instrument: Instrument | None,
+    registered_at: datetime,
+    now: datetime | None = None,
+    bars: Sequence[Any] | None = None,
 ) -> tuple[Decimal, datetime, str] | None:
     """The entry a call could actually have got: the first stored daily bar of the traded
     instrument whose session OPENED after the prediction was registered — its open, or
     its close when the bar has no open. Returns (price, bar ts, "open" | "close") in the
     instrument's currency, or None while no such bar is stored. The simulator instead
     filled a deferred order at the last stored close until 2026-11-22 (now the next open), so
-    the move the news had already caused is credited to the call; the report shows both."""
+    the move the news had already caused is credited to the call; the report shows both.
+
+    `bars` is the instrument's stored daily bars in `ts` order, when the caller has
+    already read them (`follow_report` reads every instrument's in one query instead of
+    one query per call); the same twelve bars are then looked at as the query would."""
     from sova.models import Bar
 
     if instrument is None:
         return None
     market = mcal.market_for(instrument.symbol, instrument.asset_class, instrument.exchange)
-    stmt = (
-        select(Bar)
-        .where(
-            Bar.instrument_id == instrument.id,
-            Bar.timeframe == "1d",
-            Bar.ts > registered_at - timedelta(days=2),
+    floor = registered_at - timedelta(days=2)
+    if bars is not None:
+        candidates = [b for b in bars if b.ts > floor and (now is None or b.ts <= now)][:12]
+    else:
+        stmt = (
+            select(Bar)
+            .where(Bar.instrument_id == instrument.id, Bar.timeframe == "1d", Bar.ts > floor)
+            .order_by(Bar.ts)
+            .limit(12)
         )
-        .order_by(Bar.ts)
-        .limit(12)
-    )
-    if now is not None:
-        stmt = stmt.where(Bar.ts <= now)
-    for bar in session.execute(stmt).scalars():
+        if now is not None:
+            stmt = stmt.where(Bar.ts <= now)
+        candidates = list(session.execute(stmt).scalars())
+    for bar in candidates:
         opened = bar.ts
         if market != "CRYPTO":
             try:
@@ -1079,6 +1088,57 @@ def reference_entry(
             return Decimal(bar.open), bar.ts, "open"
         return Decimal(bar.close), bar.ts, "close"
     return None
+
+
+def _latest_daily_closes(session, instrument_ids: list, now: datetime) -> dict[Any, Decimal]:
+    """instrument id -> close of its latest daily bar stamped at or before `now`
+    (`portfolio.latest_close`, for many instruments at once)."""
+    from sova.models import Bar
+
+    if not instrument_ids:
+        return {}
+    rows = session.execute(
+        select(Bar.instrument_id, Bar.close)
+        .where(Bar.instrument_id.in_(instrument_ids), Bar.timeframe == "1d", Bar.ts <= now)
+        .distinct(Bar.instrument_id)
+        .order_by(Bar.instrument_id, Bar.ts.desc())
+    )
+    return {iid: Decimal(close) for iid, close in rows}
+
+
+def _earliest_calls(pnl: dict, preds: dict) -> dict[Any, datetime]:
+    """instrument id -> the earliest registration among the calls that bought it."""
+    out: dict[Any, datetime] = {}
+    for pred_id, call in pnl.items():
+        inst = getattr(call, "instrument", None)
+        if pred_id not in preds or inst is None or call.bought <= 0:
+            continue
+        at = preds[pred_id][0].registered_at
+        out[inst.id] = min(out.get(inst.id, at), at)
+    return out
+
+
+def _daily_bars_since(session, earliest: dict[Any, datetime], now: datetime) -> dict[Any, list]:
+    """instrument id -> its daily bars from two days before its earliest call up to
+    `now`, in `ts` order: everything `reference_entry` can look at for those calls."""
+    from sova.models import Bar
+
+    if not earliest:
+        return {}
+    floor = min(earliest.values()) - timedelta(days=2)
+    out: dict[Any, list] = {iid: [] for iid in earliest}
+    for bar in session.execute(
+        select(Bar)
+        .where(
+            Bar.instrument_id.in_(list(earliest)),
+            Bar.timeframe == "1d",
+            Bar.ts > floor,
+            Bar.ts <= now,
+        )
+        .order_by(Bar.instrument_id, Bar.ts)
+    ).scalars():
+        out[bar.instrument_id].append(bar)
+    return out
 
 
 def overdue_positions(session, portfolio: Portfolio | None = None, now: datetime | None = None):
@@ -1245,10 +1305,13 @@ def follow_report(
         )
     fx = FxCache(session, base, now)
     pnl: dict[uuid.UUID, CallPnl] = {}
+    # The latest daily close of every traded instrument in one query (`pf.latest_close`
+    # per instrument was one query each).
+    marks = _latest_daily_closes(session, list(fills_by_inst), now)
     for inst_id, fills in fills_by_inst.items():
         inst = instruments[inst_id]
         rate, rate_note = fx.rate(inst.currency)
-        mark = pf.latest_close(session, inst, now)
+        mark = marks.get(inst_id)
         for pred_id, call in attribute_fills(fills).items():
             call.symbol, call.currency = inst.symbol, inst.currency
             if call.open_qty > 0:
@@ -1286,6 +1349,9 @@ def follow_report(
     agents: dict[str, dict[str, Any]] = {}
     past_horizon: dict[uuid.UUID, dict[str, Any]] = {}
     first_seen: datetime | None = None
+    # Daily bars for the reference entries, read once (one query per followed call
+    # before: 74 of the report's 114 queries on 2026-12-20).
+    ref_bars = _daily_bars_since(session, _earliest_calls(pnl, preds), now)
     for pred_id, cur in outcomes.items():
         if pred_id not in preds:
             continue
@@ -1321,7 +1387,13 @@ def follow_report(
                 a["net"] += net
                 # Before 2026-11-22 the simulator filled at the last stored close (pre-call):
                 # re-price the entry at what the call could have got (see reference_entry).
-                ref = reference_entry(session, call.instrument, pred.registered_at, now)
+                ref = reference_entry(
+                    session,
+                    call.instrument,
+                    pred.registered_at,
+                    now,
+                    bars=ref_bars.get(call.instrument.id) if call.instrument else None,
+                )
                 net_ref = credit = gap_pct = None
                 if ref is not None and call.fill_px:
                     credit = call.bought * (ref[0] - call.fill_px) * call.rate

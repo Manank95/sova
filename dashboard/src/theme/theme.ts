@@ -38,7 +38,7 @@ export function saveTheme(theme: Theme): void {
   }
 }
 
-/** Writes the five data-* attributes that select the token sets. */
+/** Writes one data-* attribute per axis; the look axes select the token sets. */
 export function applyTheme(theme: Theme, root: HTMLElement = document.documentElement): void {
   for (const axis of AXES) root.setAttribute(`data-${axis}`, theme[axis]);
 }

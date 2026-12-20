@@ -20,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -160,6 +161,23 @@ class Event(Base):
             "title",
             postgresql_using="gin",
             postgresql_ops={"title": "gin_trgm_ops"},
+        ),
+        # The dashboard's news stream (migration 0012): newest discovered first with
+        # keyset paging; the same by feed, by importance and by country; the folded
+        # copies of an event; and the events triage tied to a symbol.
+        Index("ix_events_discovered_at_id", "discovered_at", "id"),
+        Index("ix_events_created_by_id_discovered_at", "created_by_id", "discovered_at"),
+        Index("ix_events_importance_discovered_at", "importance", "discovered_at"),
+        Index("ix_events_country_discovered_at", text("(geo ->> 'country')"), "discovered_at"),
+        Index(
+            "ix_events_duplicate_of",
+            text("(attrs ->> 'duplicate_of')"),
+            postgresql_where=text("attrs ? 'duplicate_of'"),
+        ),
+        Index(
+            "ix_events_triage_symbols",
+            text("((attrs -> 'triage') -> 'affected_symbols')"),
+            postgresql_using="gin",
         ),
     )
 
