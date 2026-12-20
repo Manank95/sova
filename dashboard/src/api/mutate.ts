@@ -1,13 +1,13 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { apiUrl, failureDetail, requestHeaders, v1 } from "./client";
 import { keys } from "./queries";
-import type { BoundsBody, MutationResult, ReasonBody, ResearchRunBody, RiskLimitBody, TargetBody, ThemeMergeBody } from "./types";
+import type { BoundsBody, MemoryAccept, MemoryCreate, MemoryEdit, MemoryReason, MutationResult, ReasonBody, ResearchRunBody, RiskLimitBody, TargetBody, ThemeMergeBody } from "./types";
 
 /** One owner action: where it goes, what it says, and which strategy it touches. */
 export interface MutationRequest {
-  method: "POST" | "PUT";
+  method: "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
-  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody | ResearchRunBody;
+  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody | ResearchRunBody | MemoryCreate | MemoryEdit | MemoryAccept | MemoryReason;
   /** The strategy whose screens must refetch afterwards. */
   strategy?: string;
   /** Further query groups this action changes, beyond the fund's own. */
@@ -92,6 +92,50 @@ export const queueResearch = (eventId: string, reason: string): MutationRequest 
   touches: [["ops"], keys.news],
 });
 
+// ---- owner memory (M4). Every write is the viewer's own note; `detail` of the result is the
+// id of the note in force afterwards (a new id after an edit or an edited accept).
+const memories = [keys.memories];
+
+/** A note in force at once. A note that already exists is answered with that note. */
+export const createMemory = (body: MemoryCreate): MutationRequest => ({ method: "POST", path: v1("/memories"), body, touches: memories });
+
+/** An edit: a new note that supersedes this one; the old text is kept in the history. */
+export const editMemory = (id: string, body: MemoryEdit): MutationRequest => ({ method: "PATCH", path: v1(`/memories/${enc(id)}`), body, touches: memories });
+
+/** Soft delete: no agent is shown the note any more until it is restored. */
+export const deleteMemory = (id: string): MutationRequest => ({ method: "DELETE", path: v1(`/memories/${enc(id)}`), body: { reason: "" }, touches: memories });
+
+export const restoreMemory = (id: string): MutationRequest => ({ method: "POST", path: v1(`/memories/${enc(id)}/restore`), body: { reason: "" }, touches: memories });
+
+/** A proposed note goes into force, as proposed or with the text, kind or scope edited here. */
+export const acceptMemory = (id: string, body: MemoryAccept): MutationRequest => ({ method: "POST", path: v1(`/memories/${enc(id)}/accept`), body, touches: memories });
+
+export const rejectMemory = (id: string, reason: string): MutationRequest => ({ method: "POST", path: v1(`/memories/${enc(id)}/reject`), body: { reason }, touches: memories });
+
+/** What a note can never say, by the category the server names (`memory_refused:<category>:`). */
+const NEVER: Record<string, string> = {
+  limits: "change a risk limit, a position or loss cap, or a breaker; the owner sets those on Portfolio, Risk limits",
+  allocation: "set an allocation, a target, bounds or the owner reserve; the owner sets those on Portfolio, Allocation",
+  trading: "promote a strategy, switch on live trading or real money, or touch the paper gate",
+  access: "change users, access, roles or plans; those are in Settings, Access",
+  safety: "tell agents to ignore or bypass Sova's rules or its confirmation steps",
+  scope: "be aimed at the fund's controls",
+};
+
+/** A refused note in words: what a note can never do, and that the check reads words. Null
+ * when `detail` is not a memory refusal. */
+export function explainMemoryRefusal(detail: string): string | null {
+  const refused = /^memory_refused:([a-z]+):\s*[^(]*(?:\(it reads "([^"]*)"\))?/.exec(detail);
+  if (refused) {
+    const what = NEVER[refused[1]!] ?? "change how Sova is controlled";
+    const read = refused[2] ? ` It was stopped at the words \u201c${refused[2]}\u201d.` : "";
+    return `Nothing was saved: a note can never ${what}. Notes reach agents as notes, never as settings, and this check reads the words, so rephrase the note without that request.${read}`;
+  }
+  if (detail.startsWith("memory_scope:")) return `Nothing was saved: ${sentence(detail.replace(/^memory_scope:\s*/, ""))}. Pick one of the listed readers.`;
+  if (detail.startsWith("memory_text:")) return `Nothing was saved: ${sentence(detail.replace(/^memory_text:\s*/, ""))}.`;
+  return null;
+}
+
 /** A refused or failed action, already put in plain words for the dialog. */
 class MutationError extends Error {
   readonly status: number | null;
@@ -128,6 +172,7 @@ function explainMutation(status: number | null, detail: string): string {
   if (status === 429) return `Nothing was changed: a limit is reached.${said}`;
   if (status === 409) return `Nothing was changed, because the state is no longer what this screen showed. The current values have been reloaded: check them and try again.${said}`;
   if (status === 422 && detail.startsWith("idempotency_key_reused")) return "The first attempt may already have been applied. Reload to see the current state before trying again.";
+  if (status === 422 && explainMemoryRefusal(detail)) return explainMemoryRefusal(detail)!;
   if (status === 422) return `Nothing was changed, because the request was not accepted: a value is out of bounds, the typed name does not match, or the key is unknown.${said}`;
   if (status === 400) return `Nothing was changed: the request was malformed.${said}`;
   return `The server failed with status ${status}, so it is not known whether this went through. Try again with the same values: the same request is never applied twice.${said}`;

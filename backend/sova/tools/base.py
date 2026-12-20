@@ -5,7 +5,8 @@
   grants, hide-amounts and the plan delay apply exactly as they do on the REST route.
   The REST routes enforce a section with a FastAPI dependency; here `Need` states the
   same requirement and `authorize` checks it before the service is called.
-- Tiers: `read` has no effect; `propose` writes a `proposals` row and nothing else;
+- Tiers: `read` has no effect; `propose` writes a `proposals` or a proposed `memories`
+  row and nothing else;
   `launch` queues work for the worker. What may NEVER be a tool is listed in
   `sova/tools/registry.py` and enforced by a test.
 - Output is size-budgeted (`shrink`): empty values dropped, long strings and lists cut
@@ -92,6 +93,7 @@ class Need:
     sections: tuple[str, ...] = ()
     admin: bool = False
     capability: str | None = None
+    memory: bool = False  # the plan's `agents.memory` (`Principal.has_memory`)
 
 
 @dataclass(frozen=True)
@@ -192,6 +194,8 @@ def authorize(tool: Tool, p: Principal) -> str | None:
             return access.NO_INTELLIGENCE
     if tool.need.capability and not p.capability(tool.need.capability).enabled:
         return f"plan '{p.plan}' does not include {tool.need.capability}"
+    if tool.need.memory and not p.has_memory:
+        return f"plan '{p.plan}' {access.NO_MEMORY}"
     if tool.tier in ACTION_TIERS and p.viewing_as:
         return "exit 'view as' before proposing or launching anything"
     return None

@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from sova.intelligence import memories
 from sova.intelligence.agents import ORCHESTRATOR_KEY, ensure_agent, finish_run, publish, start_run
 from sova.intelligence.embeddings import similar_events
 from sova.intelligence.llm_json import call_structured
@@ -342,6 +343,7 @@ class _Swarm:
         self.session, self.llm, self.parent, self.result = session, llm, parent, result
         self.seen_edges: set[tuple] = set()
         self.base_skills = None
+        self.memory_ids: list[str] = []  # owner notes the synthesizer was shown (P5 M4)
         self.ctx, self.pack, self.mode, self.max_predictions = (
             None,
             "",
@@ -350,7 +352,16 @@ class _Swarm:
         )  # set by run_swarm
 
     # ---------------------------------------------------------------- LLM
-    def call(self, role: Role, schema: type[BaseModel], task: str, extra: dict | None = None):
+    def call(
+        self,
+        role: Role,
+        schema: type[BaseModel],
+        task: str,
+        extra: dict | None = None,
+        notes: memories.Injected = memories.NOTHING,
+    ):
+        """One role's model call. `notes` (the synthesizer's owner notes) is a system block
+        after the cache breakpoint: the baseline pack stays the cached prefix."""
         key, name, skill_key = role
         agent = ensure_agent(self.session, key, name, "research")
         # Two system blocks: the baseline skill pack is byte-identical for every role
@@ -369,6 +380,7 @@ class _Swarm:
             "skill_versions": version_ids,
             "missing_skills": self.base_skills.missing + role_skills.missing,
             **(extra or {}),
+            **notes.run_input(),
         }
         run = start_run(self.session, agent, "event", run_input, parent_run_id=self.parent.id)
         try:
@@ -376,7 +388,14 @@ class _Swarm:
 
             # each role may run on its own model (`sova agents set-model research.<role>`)
             model = resolve_model(self.session, key)
-            res = call_structured(self.llm, schema, system, f"{self.pack}\n\n{task}", model=model)
+            res = call_structured(
+                self.llm,
+                schema,
+                system,
+                f"{self.pack}\n\n{task}",
+                model=model,
+                after_cache=notes.text,
+            )
         except Exception as exc:
             finish_run(run, error=f"{type(exc).__name__}: {exc}"[:2000])
             raise
@@ -504,6 +523,8 @@ class _Swarm:
             "priced_in_check": fp.priced_in_check,
             "horizon_hours": fp.horizon_hours,
         }
+        if self.memory_ids:  # the owner notes the synthesizer saw (P5 M4)
+            attrs["memory_ids"] = list(self.memory_ids)
         return PredictionSpec(
             claim=claim, direction=fp.direction, confidence=fp.final_confidence,
             horizon_end=end_ok, horizon_start=base,
@@ -550,8 +571,17 @@ class _Swarm:
         task = TASK_SYNTH.format(
             debate=_dump(debate), cap=self.max_predictions, base=base.isoformat()
         )
+        # The owner's notes reach the synthesizer only, and never under retrodiction:
+        # they are written now and the past must not see them.
+        notes = memories.inject(
+            self.session,
+            memories.owner_user_id(self.session),
+            ROLE_SYNTH[0],
+            as_of=self.ctx.as_of,
+        )
+        self.memory_ids = list(notes.ids)
         synth, versions = self.call(
-            ROLE_SYNTH, SynthOutput, task, {"max_predictions": self.max_predictions}
+            ROLE_SYNTH, SynthOutput, task, {"max_predictions": self.max_predictions}, notes
         )
         if synth.abstain_reason:
             r.notes.append(f"synthesizer abstained: {synth.abstain_reason}"[:500])

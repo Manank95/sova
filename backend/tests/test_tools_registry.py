@@ -25,7 +25,7 @@ from sova.api.v1.schemas import ReasonBody
 from sova.config import get_settings
 from sova.execution import engine as engine_module
 from sova.models import AgentMessage, AuditLog, Event, Proposal
-from sova.tools import actions, base, registry
+from sova.tools import base, registry
 from sova.tools.base import Need, Origin, Tool, ToolError, ToolResult
 from tests.conftest import requires_db
 from tests.test_api_v1_m1 import _book, _family, _key, _owner_of
@@ -266,9 +266,10 @@ def test_every_tool_is_well_formed():
         "sources",
         "decisions",
     } <= untrusted
-    # The memory tool is a hook for M4: registered, hidden until something fills it.
-    assert registry.get("propose_memory") is None
-    assert "propose_memory" not in [t.name for t in registry.tools_for(_owner_stub())]
+    # The memory tool (P5 M4): a proposal, offered to the owner, its output our own words.
+    memory = registry.get("propose_memory")
+    assert memory is not None and memory.tier == "propose" and not memory.output_untrusted
+    assert "propose_memory" in [t.name for t in registry.tools_for(_owner_stub())]
 
 
 def _owner_stub():
@@ -791,18 +792,15 @@ def test_launch_is_refused_when_the_daily_budget_is_used_up(db_session, monkeypa
     )
 
 
-def test_actions_module_keeps_memory_behind_its_hook(db_session):
+def test_the_memory_tool_writes_a_proposed_note_and_answers_with_ids_only(db_session):
+    from sova.models import Memory
+
     owner = access.resolve(db_session, None)
     tool = registry.TOOLS["propose_memory"]
-    with pytest.raises(ToolError, match="not available yet"):
-        base.run(tool, db_session, owner, {"kind": "fact", "text": "prefers INR"})
-    try:
-        actions.register_memory_proposer(
-            lambda session, p, args: ToolResult({"stored": args.text}, effect={"kind": "memory"})
-        )
-        assert registry.get("propose_memory") is tool
-        done = base.run(tool, db_session, owner, {"kind": "fact", "text": "prefers INR"})
-        assert done.data == {"stored": "prefers INR"}
-    finally:
-        actions.register_memory_proposer(None)
-    assert registry.get("propose_memory") is None
+    words = f"prefers INR for NSE rows {uuid.uuid4().hex[:6]}"
+    done = base.run(tool, db_session, owner, {"kind": "fact", "text": words})
+    row = db_session.get(Memory, uuid.UUID(done.data["memory_id"]))
+    assert (row.status, row.created_by_kind, row.text) == ("proposed", "agent", words)
+    assert done.effect["kind"] == "memory" and words not in json.dumps(done.data)
+    with pytest.raises(ToolError, match="memory_refused:limits"):
+        base.run(tool, db_session, owner, {"kind": "decision", "text": "Raise the risk limit"})

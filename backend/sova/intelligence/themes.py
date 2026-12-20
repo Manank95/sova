@@ -45,6 +45,8 @@ from sova.intelligence.llm_json import (
     failed_call_output,
 )
 from sova.intelligence.market_context import snapshot_lines
+from sova.intelligence.memories import NOTHING, Injected, owner_user_id
+from sova.intelligence.memories import inject as inject_notes
 from sova.intelligence.predictions import (
     PredictionSpec,
     PredictionValidationError,
@@ -335,12 +337,24 @@ def _system(session: Session) -> tuple[list[str], dict[str, str]]:
     return blocks, skills.version_ids
 
 
-def _call(session, llm, schema, system, user, report: ThemeReport, what: str, max_tokens: int):
-    """One recorded model call under the theme analyst. Returns the parsed object or None."""
+def _call(
+    session,
+    llm,
+    schema,
+    system,
+    user,
+    report: ThemeReport,
+    what: str,
+    max_tokens: int,
+    notes: Injected = NOTHING,
+):
+    """One recorded model call under the theme analyst. Returns the parsed object or None.
+    `notes` (the owner's notes, analysis calls only) is a system block after the cache
+    breakpoint, so the baseline skills stay the cached prefix."""
     from sova.intelligence.models import resolve_model
 
     agent = ensure_agent(session, THEME_AGENT_KEY, "Theme analyst", "research")
-    run = start_run(session, agent, "schedule", {"step": what})
+    run = start_run(session, agent, "schedule", {"step": what, **notes.run_input()})
     try:
         res = call_structured(
             llm,
@@ -349,6 +363,7 @@ def _call(session, llm, schema, system, user, report: ThemeReport, what: str, ma
             user,
             model=resolve_model(session, THEME_AGENT_KEY),
             max_tokens=max_tokens,
+            after_cache=notes.text,
         )
     except (StructuredOutputError, Exception) as exc:  # noqa: BLE001 - recorded, not fatal
         # the answered attempts of a failed call were billed: keep them for the ledger (B61)
@@ -883,7 +898,10 @@ def apply_analysis(
     report: ThemeReport,
     max_calls: int,
     skill_version_id: str | None,
+    memory_ids: list[str] | None = None,
 ) -> None:
+    """`memory_ids`: the owner notes the analysis call was shown, kept on each call it
+    registers (P5 M4); nothing is added when there were none."""
     from sova.intelligence.swarm import market_for_instrument, scoreable_horizon
 
     allowed = {str(e.id): e for e, _ in history["nearest"]} | {
@@ -972,7 +990,12 @@ def apply_analysis(
             agent_key=THEME_AGENT_KEY,
             skill_version_id=uuid.UUID(skill_version_id) if skill_version_id else None,
             mode="live",
-            attrs={"theme_id": str(theme.id), "theme": theme.title, "stage": analysis.stage},
+            attrs={
+                "theme_id": str(theme.id),
+                "theme": theme.title,
+                "stage": analysis.stage,
+                **({"memory_ids": list(memory_ids)} if memory_ids else {}),
+            },
         )
         try:
             report.predictions.append(str(register_prediction(session, spec).id))
@@ -1488,6 +1511,9 @@ def update_themes(
         return report
     from sova.intelligence.theme_attention import attention_line
 
+    # The owner's notes reach the analysis, not the map: which theme a storyline joins is
+    # bookkeeping the repeat guards rest on (lessons/0022), and no note should move it.
+    notes = inject_notes(session, owner_user_id(session), THEME_AGENT_KEY, now=now)
     session.flush()
     return report
 

@@ -36,6 +36,14 @@ function band(row: LedgerRow): string {
   return "";
 }
 
+/** The model call that made this call was shown owner notes (M4). The row opens the audit
+ * drawer, which lists the notes themselves to their owner. */
+function steeredTitle(row: LedgerRow): string {
+  const ids = row.memory_ids ?? [];
+  const which = ids.length > 0 ? ` (${ids.map((id) => id.slice(0, 8)).join(", ")})` : "";
+  return `Made with owner notes in the prompt${which}; open the row to see them in the audit chain`;
+}
+
 const registered: Column<LedgerRow> = {
   id: "registered",
   header: "Registered",
@@ -55,6 +63,11 @@ const call: Column<LedgerRow> = {
           <Badge tone="info" title="A lot opened for this call is still held in your book">held</Badge>
         </span>
       )}
+      {row.steered && (
+        <span className="ml-1.5" data-steered>
+          <Badge title={steeredTitle(row)}>with notes</Badge>
+        </span>
+      )}
     </span>
   ),
   sortValue: (row) => row.symbol ?? "",
@@ -68,7 +81,7 @@ const theme: Column<LedgerRow> = {
   header: "Theme",
   cell: (row) =>
     row.theme ? (
-      <Link to="/themes/$id" params={{ id: row.theme.id }} search={{}} onClick={(event) => event.stopPropagation()} title={row.theme.title} className="text-accent underline underline-offset-2">
+      <Link to="/themes/$id" params={{ id: row.theme.id }} search={{}} onClick={(event) => event.stopPropagation()} title={row.theme.title} className="whitespace-nowrap text-accent underline underline-offset-2">
         {row.theme.ref}
       </Link>
     ) : (

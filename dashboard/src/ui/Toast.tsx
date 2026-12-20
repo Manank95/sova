@@ -1,13 +1,24 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { IconButton } from "./Button";
+import { Button, IconButton } from "./Button";
+
+/** One thing the toast offers to do: "Undo". It runs once and the toast goes. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
 
 interface ToastMessage {
   id: number;
   text: string;
+  action?: ToastAction;
 }
 
-const ToastContext = createContext<((text: string) => void) | null>(null);
+type Push = (text: string, action?: ToastAction) => void;
+
+const ToastContext = createContext<Push | null>(null);
 const LIFETIME_MS = 5000;
+/** A toast with an action stays longer: it has to be read and reached. */
+const ACTION_LIFETIME_MS = 10000;
 
 /**
  * Confirms that an action happened, in the action's own word ("Display reset"). A polite live
@@ -23,13 +34,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setMessages((current) => current.filter((message) => message.id !== id));
   }, []);
   const push = useCallback(
-    (text: string) => {
+    (text: string, action?: ToastAction) => {
       const id = nextId.current++;
-      setMessages((current) => [...current, { id, text }]);
+      setMessages((current) => [...current, { id, text, action }]);
       const timer = setTimeout(() => {
         timers.current.delete(timer);
         remove(id);
-      }, LIFETIME_MS);
+      }, action ? ACTION_LIFETIME_MS : LIFETIME_MS);
       timers.current.add(timer);
     },
     [remove],
@@ -53,6 +64,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             className="pointer-events-auto flex animate-slide-in items-center gap-2 rounded-control border border-line bg-raised py-1 pr-1 pl-3 text-ui shadow-overlay"
           >
             <span className="flex-1">{message.text}</span>
+            {message.action && (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  remove(message.id);
+                  message.action!.run();
+                }}
+              >
+                {message.action.label}
+              </Button>
+            )}
             <IconButton icon="close" label="Dismiss" onClick={() => remove(message.id)} />
           </div>
         ))}
@@ -61,7 +83,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function useToast(): (text: string) => void {
+export function useToast(): Push {
   const push = useContext(ToastContext);
   if (!push) throw new Error("useToast needs a ToastProvider above it");
   return push;

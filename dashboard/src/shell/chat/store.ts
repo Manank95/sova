@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { cancelChat, chatSessionQuery, chatSessionsQuery, chatUsageQuery, createChatSession, deleteChatSession, streamChatMessage, type ChatStreamEvent } from "../../api/chat";
 import { ApiError } from "../../api/client";
-import { proposalsQuery } from "../../api/queries";
+import { memoriesQuery, proposalsQuery } from "../../api/queries";
 import type { ChatContext, ChatErrorEvent, ChatLaunchEvent, ChatProposalEvent, ChatRef, ChatSessionDetail, ChatTier, ChatUsageEvent } from "../../api/types";
 
 /** One tool call of a turn, as the activity line shows it. Never the tool's output. */
@@ -270,6 +270,7 @@ export class ChatStore {
     void this.client.invalidateQueries({ queryKey: chatSessionsQuery.queryKey });
     void this.client.invalidateQueries({ queryKey: chatUsageQuery.queryKey });
     void this.client.invalidateQueries({ queryKey: proposalsQuery.queryKey });
+    void this.client.invalidateQueries({ queryKey: memoriesQuery.queryKey });
   }
 
   /**

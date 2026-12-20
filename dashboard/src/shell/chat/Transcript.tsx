@@ -8,6 +8,7 @@ import { Button, Icon, Untrusted } from "../../ui";
 import { canControl } from "../controls";
 import { useMe } from "../MeContext";
 import { ProposalItem } from "../proposals/ProposalItem";
+import { ChatNote, SawNotes } from "../memory/ChatNote";
 import { ResearchRun } from "../research/ResearchRun";
 import { AnswerText } from "./AnswerText";
 import { cost, endLabel, explainStreamError, tokens } from "./explain";
@@ -151,6 +152,9 @@ const StoredMessage = memo(function StoredMessage({ message, refs, onOpen, onChe
       {idsOf(tools, "propose", "proposal").map((proposal) => (
         <ChatProposal key={proposal.id} id={proposal.id} summary={proposal.label} onOpen={onOpen} />
       ))}
+      {idsOf(tools, "propose", "memory").map((note) => (
+        <ChatNote key={note.id} id={note.id} onOpen={onOpen} />
+      ))}
       {idsOf(tools, "launch", "research_run").map((run) => (
         <ResearchRun key={run.id} id={run.id} />
       ))}
@@ -158,6 +162,7 @@ const StoredMessage = memo(function StoredMessage({ message, refs, onOpen, onChe
       {typeof message.cost_usd === "number" && (
         <p className="m-0 font-data text-data text-muted">
           {tokens(message.tokens_in ?? 0)} tokens in, {tokens(message.tokens_out ?? 0)} out, {cost(message.cost_usd)}
+          <SawNotes ids={message.memory_ids ?? []} />
         </p>
       )}
     </Reply>
@@ -235,9 +240,13 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
                   <span className="min-w-0 [overflow-wrap:anywhere]">{explainStreamError(error)}</span>
                 </p>
               ))}
-              {turn.proposals.map((proposal) => (
-                <ChatProposal key={proposal.proposal_id} id={proposal.proposal_id} summary={proposal.summary} onOpen={onOpen} />
-              ))}
+              {turn.proposals.map((proposal) =>
+                proposal.kind === "memory" ? (
+                  <ChatNote key={proposal.proposal_id} id={proposal.proposal_id} onOpen={onOpen} />
+                ) : (
+                  <ChatProposal key={proposal.proposal_id} id={proposal.proposal_id} summary={proposal.summary} onOpen={onOpen} />
+                ),
+              )}
               {turn.launches.map((launch, index) => {
                 if (launch.status === "queued" && launch.run_id) return <ResearchRun key={index} id={launch.run_id} />;
                 if (launch.status === "needs_confirmation" && launch.token) {
@@ -258,6 +267,7 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
                   {tokens(usage.tokens_in)} tokens in, {tokens(usage.tokens_out)} out, {cost(usage.cost_usd)}
                   {usage.estimated && " (estimated: the reply was stopped part-way)"}
                   {typeof usage.month_remaining_usd === "number" && `; ${cost(usage.month_remaining_usd)} of this month's chat allowance left`}
+                  <SawNotes ids={usage.memory_ids ?? []} />
                 </p>
               )}
             </Reply>

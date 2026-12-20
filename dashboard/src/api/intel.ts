@@ -30,24 +30,28 @@ const FACETS_STALE = 10 * MINUTE;
 const enc = encodeURIComponent;
 
 // ---- calls
+/** Calls made with owner notes in the prompt (M4): only those, or only the others. */
+export type Steered = "only" | "none";
+
 export interface ScoreboardFilters {
   by: ScoreboardBy;
   /** ISO instant: calls registered from here. */
   since?: string;
   market?: string;
+  steered?: Steered;
 }
 
-export const scoreboardQuery = ({ by, since, market }: ScoreboardFilters) =>
+export const scoreboardQuery = ({ by, since, market, steered }: ScoreboardFilters) =>
   queryOptions({
-    queryKey: [...keys.calls, "scoreboard", by, since ?? "", market ?? ""],
-    queryFn: ({ signal }) => getJson<ScoreboardOut>(v1(`/scoreboard${query({ by, since, market })}`), signal),
+    queryKey: [...keys.calls, "scoreboard", by, since ?? "", market ?? "", steered ?? ""],
+    queryFn: ({ signal }) => getJson<ScoreboardOut>(v1(`/scoreboard${query({ by, since, market, steered })}`), signal),
     refetchInterval: 5 * MINUTE,
   });
 
-export const calibrationQuery = ({ by, since, market }: ScoreboardFilters, key: string) =>
+export const calibrationQuery = ({ by, since, market, steered }: ScoreboardFilters, key: string) =>
   queryOptions({
-    queryKey: [...keys.calls, "calibration", by, key, since ?? "", market ?? ""],
-    queryFn: ({ signal }) => getJson<CalibrationOut>(v1(`/calibration${query({ [by]: key, since, market })}`), signal),
+    queryKey: [...keys.calls, "calibration", by, key, since ?? "", market ?? "", steered ?? ""],
+    queryFn: ({ signal }) => getJson<CalibrationOut>(v1(`/calibration${query({ [by]: key, since, market, steered })}`), signal),
   });
 
 export interface LedgerFilters {
@@ -58,11 +62,12 @@ export interface LedgerFilters {
   market?: string;
   direction?: string;
   theme?: string;
+  steered?: Steered;
 }
 
 /** The predictions ledger, newest first. `limit` is the page size. */
-export const ledgerQuery = ({ status, agent, strategy, symbol, market, direction, theme }: LedgerFilters, limit?: number) =>
-  pages<LedgerPage>([...keys.calls, "ledger"], "/predictions", { status, agent, strategy, symbol, market, direction, theme, limit });
+export const ledgerQuery = ({ status, agent, strategy, symbol, market, direction, theme, steered }: LedgerFilters, limit?: number) =>
+  pages<LedgerPage>([...keys.calls, "ledger"], "/predictions", { status, agent, strategy, symbol, market, direction, theme, steered, limit });
 
 /** Open calls, soonest horizon first: the Desk's "Calls maturing" panel. */
 export const maturingCallsQuery = (limit: number) =>

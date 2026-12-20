@@ -113,6 +113,7 @@ class Turn:
     session_factory: SessionFactory
     month_spent: float  # at the start of the turn, without this turn
     month_allowance: float | None
+    memory_ids: list[str] = field(default_factory=list)  # owner notes the turn is shown
     started: float = field(default_factory=time.monotonic)
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     confirmed_launch: dict[str, Any] | None = None
@@ -196,11 +197,12 @@ def begin_turn(
             actions_enabled = bool(row.actions_enabled)
             pending = row.pending_launch if isinstance(row.pending_launch, dict) else None
             earlier = sessions.messages_of(session, row.id, 60)
+            session_tainted = _read_untrusted(session, row.id)
             chat_skill, chat_version = prompt.skill_text(session, prompt.CHAT_SKILL)
             reader_skill, reader_version = prompt.skill_text(session, prompt.READER_SKILL)
             model = resolve_model(session, metering.CHAT_AGENT, settings)
             reader_model = resolve_model(session, metering.READER_AGENT, settings)
-            memories = prompt.memory_block(session, p)
+            notes = prompt.memory_block(session, p)
 
             confirmed = None
             dropped = False
@@ -239,6 +241,7 @@ def begin_turn(
                     },
                     "model": model,
                     "key_source": provider.source,
+                    **notes.run_input(),
                 },
             )
             run.user_id = uuid.UUID(p.user.id)
@@ -262,7 +265,9 @@ def begin_turn(
                 budget_guard(session, "chat", settings=settings, now=now)
         raise _refuse(429, refusal)
 
-    policy = TurnPolicy(actions_enabled=actions_enabled, tiers=allowed_tiers(p))
+    policy = TurnPolicy(
+        actions_enabled=actions_enabled, tiers=allowed_tiers(p), session_tainted=session_tainted
+    )
     tools = [t for t in tool_registry.tools_for(p) if policy.offered(t)]
     has_actions = any(t.tier != "read" for t in tools)
     if has_actions:
@@ -280,7 +285,7 @@ def begin_turn(
         run_id=ids[2],
         system=[
             {"role": "system", "content": chat_skill, "cache": True},
-            {"role": "system", "content": prompt.viewer_block(p, actions, now) + "\n" + memories},
+            {"role": "system", "content": prompt.viewer_block(p, actions, now) + "\n" + notes.text},
         ],
         history=prompt.history(
             earlier, int(settings.chat_history_messages), int(settings.chat_history_chars)
@@ -297,10 +302,27 @@ def begin_turn(
         session_factory=session_factory,
         month_spent=usage.month_spent_usd,
         month_allowance=usage.month_allowance_usd,
+        memory_ids=list(notes.ids),
         started_at=now,
         confirmed_launch=confirmed,
         dropped_launch=dropped,
     )
+
+
+def _read_untrusted(session: Session, session_id: uuid.UUID) -> bool:
+    """Has any earlier turn of this conversation run a tool whose output is untrusted
+    (policy rule 5)? Read from every stored tool call of the session, not only the
+    replayed history: a long chat does not forget what it read."""
+    untrusted = {t.name for t in tool_registry.TOOLS.values() if t.output_untrusted}
+    for (calls,) in session.execute(
+        select(ChatMessage.tool_calls).where(
+            ChatMessage.session_id == session_id, ChatMessage.role == "assistant"
+        )
+    ):
+        for call in calls or []:
+            if isinstance(call, dict) and call.get("ok") and call.get("name") in untrusted:
+                return True
+    return False
 
 
 def _abandon(session: Session, message: ChatMessage, now: datetime) -> None:
@@ -631,6 +653,7 @@ def _execute(turn: Turn, state: _State, call: ToolCall) -> tuple[dict[str, Any],
         refused = turn.policy.refusal(tool)
         if refused:
             raise ToolError(refused, code="403")
+        turn.policy.attempt(tool)
         if tool.tier == "launch":
             denied = tool_base.authorize(tool, turn.principal)
             if denied:
@@ -671,6 +694,20 @@ def _execute(turn: Turn, state: _State, call: ToolCall) -> tuple[dict[str, Any],
                 "truncated": result.truncated,
             }
             effect = result.effect or {}
+            if effect.get("kind") == "memory":
+                summary["summary"] = "proposed for the owner's review"
+                events.append(
+                    (
+                        "proposal",
+                        ChatProposalEvent(
+                            kind="memory",
+                            proposal_id=effect["memory_id"],
+                            action=effect["memory_kind"],
+                            summary=effect["summary"],
+                            status=effect["status"],
+                        ),
+                    )
+                )
             if effect.get("kind") == "proposal":
                 summary["summary"] = "drafted for the owner's review"
                 events.append(
@@ -1003,6 +1040,7 @@ def stream_turn(turn: Turn) -> Iterator[StreamItem]:
                 month_remaining_usd=None
                 if turn.month_allowance is None
                 else round(max(0.0, turn.month_allowance - spent), 6),
+                memory_ids=turn.memory_ids,
             ),
         )
         yield (

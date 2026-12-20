@@ -867,3 +867,16 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
   in P5 needs it (the API runs from the host venv and the swarm message shape is unchanged), but
   the batched `call_follower.follow_report` and the other shared changes reach the worker only
   after `make worker-up` rebuilds it — the owner's call.
+
+## P5 dashboard, milestone M4: owner notes (2026-12-20)
+
+- **Using it.** Review › Owner notes: write a note (kind, who reads it, up to 500 characters),
+  edit (a new version), delete (Undo, or restore later from Deleted). Notes an agent proposes wait
+  under Review › Waiting. The audit drawer shows which notes a call saw; Calls has a "With owner
+  notes" filter.
+- **What they cannot do.** Change limits, allocations, trading, output formats or injection
+  flags; a note asking for that is refused at write (`memory_refused:<category>`) and ignored if it
+  slips through. See docs/design/p5-dashboard-plan.md "M4 as built".
+- **Skills.** `sova doctor` warns when a seed skill file differs from the active version; fix with
+  `sova seed`.
+- **Migrations** `0014_memories`, `0015_memory_scope_words`.

@@ -23,6 +23,7 @@ from sova.models.knowledge import (
     Source,
 )
 from sova.models.markets import Bar, CorporateAction, Instrument
+from sova.models.memory import Memory
 from sova.models.tenancy import Plan, Portfolio, PortfolioGrant, User, UserAccess
 from sova.models.themes import Theme, ThemeEvent
 from sova.models.trading import (
@@ -65,6 +66,7 @@ __all__ = [
     "FundamentalsSnapshot",
     "Instrument",
     "Lot",
+    "Memory",
     "Order",
     "Plan",
     "Portfolio",
@@ -84,6 +86,9 @@ __all__ = [
     "UserAccess",
 ]
 
+# Time indexes for the activity feed (/api/v1/activity reads each table "newer than a
+# cursor"). Declared here, beside the models they index, so the tables' own modules stay
+# untouched; migration 0010 creates them.
 from sqlalchemy import Index as _Index  # noqa: E402
 
 for _name, _column in (

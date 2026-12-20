@@ -105,7 +105,7 @@ def test_sova_mcp_speaks_the_protocol_over_pipes_and_lists_read_and_propose_only
         listed = mcp.request("tools/list")["result"]["tools"]
         names = [t["name"] for t in listed]
         assert {"book_summary", "events", "read_report", "propose_action"} <= set(names)
-        assert "launch_research" not in names and "propose_memory" not in names
+        assert "launch_research" not in names and "propose_memory" in names
         assert not [n for n in names if any(word in n for word in NEVER)]
         assert names == [
             t.name for t in registry.TOOLS.values() if t.tier != "launch" and t.enabled()
@@ -187,7 +187,7 @@ def test_a_call_runs_as_the_owner_is_labelled_and_audited_without_its_arguments(
         ("events", {"limit": "many"}, "invalid arguments"),
         ("strategy_detail", {"strategy": "no_such_strategy"}, "no such strategy"),
         ("set_risk_limit", {"key": "max_position_pct"}, "no tool named 'set_risk_limit'"),
-        ("propose_memory", {"kind": "fact", "text": "x y z"}, "no tool named"),
+        ("propose_memory", {"kind": "fact", "text": "x"}, "invalid arguments"),
     ):
         seen = len(_audits(db_session, name))
         text, failed = mcp_server.call_tool(name, arguments, False, factory)

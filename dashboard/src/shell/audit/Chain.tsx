@@ -3,7 +3,9 @@ import type { ReactNode } from "react";
 import { ApiError } from "../../api/client";
 import { explainError } from "../../api/errors";
 import { auditChainQuery } from "../../api/queries";
-import { EmptyState, ErrorState, SkeletonRows } from "../../ui";
+import type { ChainOwnerNote } from "../../api/types";
+import { formatDate } from "../../lib/format";
+import { EmptyState, ErrorState, SkeletonRows, Untrusted } from "../../ui";
 import { useMe } from "../MeContext";
 import { NOUN, type ChainRef } from "./chainRef";
 import { ChainSteps } from "./ChainSteps";
@@ -16,6 +18,32 @@ function useDetail(target: ChainRef): ReactNode {
   if (target.kind === "prediction" && me.sections.includes("calls")) return <PredictionMore id={target.id} />;
   if (target.kind === "event" && me.sections.includes("news")) return <EventMore id={target.id} />;
   return null;
+}
+
+/** The viewer's own notes the model calls behind this chain were shown (M4). The server
+ * sends them only to the notes' owner. A note's text may be model-written: text only. */
+function OwnerNotes({ notes }: { notes: readonly ChainOwnerNote[] }) {
+  if (notes.length === 0) return null;
+  const unique = [...new Map(notes.map((note) => [note.id, note])).values()];
+  return (
+    <section aria-label="Owner notes this call saw" className="mt-4 border-t border-line pt-2">
+      <h3 className="m-0 text-ui font-semibold">This call saw owner notes</h3>
+      <p className="m-0 text-data text-muted">The model call that made it was shown these notes of yours, as notes. They never change limits, allocations or trading.</p>
+      <ul className="m-0 mt-1 flex list-none flex-col gap-1 p-0 text-ui">
+        {unique.map((note) => (
+          <li key={note.id} className="[overflow-wrap:anywhere]">
+            <Untrusted>{note.text}</Untrusted>
+            <span className="text-data text-muted">
+              {" "}
+              ({note.kind}, for {note.scope === "all" ? "every agent" : <Untrusted>{note.scope_label || note.scope}</Untrusted>}
+              {note.status === "deleted" && `; deleted${note.status_since ? ` ${formatDate(note.status_since)}` : ""}`}
+              {note.status === "superseded" && `; replaced${note.status_since ? ` ${formatDate(note.status_since)}` : ""}`})
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 /** The drawer's body: loads one chain and draws it. Its own chunk, fetched on first open. */
@@ -58,6 +86,7 @@ export default function Chain({ target }: { target: ChainRef }) {
   return (
     <>
       <ChainSteps chain={data} detail={detail} />
+      <OwnerNotes notes={data.owner_notes ?? []} />
       {notes.length > 0 && (
         <ul className="mt-4 mb-0 flex list-none flex-col gap-1 border-t border-line p-0 pt-2 text-data text-muted">
           {notes.map((note) => (

@@ -66,7 +66,6 @@ AUDIT_PREFIXES = (
     "order.cancelled",
     "corporate_action.",
     "theme.",
-    "memory.",
     "skill.",
 )
 TRADING_KINDS = (
@@ -414,6 +413,51 @@ def _review(
     return out
 
 
+# P5 M4: the caller's own owner notes. From the audit rows memories.py writes, of THIS
+# user only (`context.for_user`); the item names the note by kind and scope, never by its
+# text, which the Review screen renders as untrusted.
+MEMORY_ACTIONS = {
+    "memory.proposed": ("memory.proposed", "Note proposed"),
+    "memory.accepted": ("memory.accepted", "Note accepted"),
+    "memory.rejected": ("memory.rejected", "Note rejected"),
+    "memory.created": ("memory.changed", "Note added"),
+    "memory.edited": ("memory.changed", "Note edited"),
+    "memory.restored": ("memory.changed", "Note restored"),
+    "memory.deleted": ("memory.deleted", "Note deleted"),
+}
+
+
+def _memories(
+    session: Session, p: Principal, since: datetime, until: datetime | None, newest: bool
+) -> list[ActivityItem]:
+    stmt = select(AuditLog).where(
+        AuditLog.ts > since,
+        AuditLog.action.in_(list(MEMORY_ACTIONS)),
+        AuditLog.object_type == "memory",
+        AuditLog.context["for_user"].astext == p.user.id,
+    )
+    if until is not None:
+        stmt = stmt.where(AuditLog.ts <= until)
+    out: list[ActivityItem] = []
+    for row in session.execute(_ordered(stmt, AuditLog.ts, newest)).scalars():
+        kind, label = MEMORY_ACTIONS[row.action]
+        after = row.after or {}
+        what = " · ".join(str(after.get(k)) for k in ("kind", "scope") if after.get(k))
+        out.append(
+            _item(
+                row.ts,
+                id=f"{kind}:{row.id}",
+                kind=kind,
+                title=label,
+                detail=_clip(what, 120),
+                status=str(after.get("status") or "") or None,
+                refs={"memory": str(row.object_id), "audit": str(row.id)},
+                topics=["review"],
+            )
+        )
+    return out
+
+
 def _events(
     session: Session,
     since: datetime,
@@ -528,6 +572,8 @@ def _themes(
 
 
 def _allowed(p: Principal, kind: str) -> bool:
+    if kind.startswith("memory."):
+        return p.has_memory
     if kind.startswith(("run.", "proposal.", "research.")) or kind == "audit":
         return p.is_admin
     if kind.startswith("prediction."):
@@ -588,6 +634,8 @@ def collect(
         items += _audit(session, since, until, newest)
     if p.is_admin and wants("proposal.", "research."):
         items += _review(session, since, until, newest)
+    if p.has_memory and wants("memory."):
+        items += _memories(session, p, since, until, newest)
     if intelligence and p.can_see("calls") and wants("prediction."):
         items += _predictions(session, *engine_window, shift=shift, cutoff=cutoff)
     if intelligence and p.can_see("news") and wants("event."):

@@ -43,6 +43,7 @@ const NEWS_TRIAGE = ["waiting", "all"] as const;
 export const NEWS_RANGES = ["24h", "3d", "7d", "30d"] as const;
 export type ThemeTab = (typeof THEME_TABS)[number];
 export type NewsTab = (typeof NEWS_TABS)[number];
+export const STEERED = ["only", "none"] as const;
 export interface CallsSearch {
   by?: (typeof SCORE_BY)[number];
   since?: (typeof SINCE)[number];
@@ -55,6 +56,8 @@ export interface CallsSearch {
   symbol?: string;
   direction?: string;
   theme?: string;
+  /** Calls made with owner notes in the prompt (M4): only those, or none of them. */
+  steered?: (typeof STEERED)[number];
 }
 export interface NewsSearch {
   tab?: NewsTab;
@@ -170,6 +173,7 @@ const calls = createRoute({
     symbol: text(search.symbol),
     direction: text(search.direction),
     theme: text(search.theme),
+    steered: oneOf(search.steered, STEERED),
   }),
   component: lazyRouteComponent(() => import("./pages/Calls")),
 });
@@ -227,7 +231,7 @@ const report = createRoute({
   component: lazyRouteComponent(() => import("./pages/Report")),
 });
 
-const REVIEW_TABS = ["waiting", "history"] as const;
+const REVIEW_TABS = ["waiting", "notes", "history"] as const;
 const review = createRoute({
   getParentRoute: () => root,
   path: "/review",

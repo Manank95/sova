@@ -12,8 +12,13 @@ Sova chat at no model cost to Sova: the client's model calls these tools.
   tool output (news, reports, analysis), a launch is refused for the rest of its life.
   This server cannot see where the user's own request ends and fetched text begins, so
   the only point at which a launch is known to be the user's is before any fetched text
-  was returned. Launch first, or start a fresh `sova mcp`. The actions that are never
+  was returned. Launch first, or start a fresh `sova mcp`. A memory proposal
+  (`propose_memory`, P5 M4) follows the same rule: its text becomes prompt content for
+  every agent once the owner accepts it, so it is only accepted before any fetched text
+  was returned. The actions that are never
   tools (sova/tools/registry.py) are not here either, and no flag adds them.
+- Proposals (actions and notes together): at most MAX_PROPOSALS per process, attempts
+  counted, since there is no "turn" to hold the chat's one-per-turn rule.
 - Untrusted output carries the same labelled block as in chat. A report body is returned
   as labelled text (one part per call): this process has no model, so the no-tools
   reader of the chat loop is the client's concern.
@@ -74,7 +79,9 @@ def list_tools(
             types.Tool(
                 name=tool.name,
                 description=f"[{tool.tier}] {tool.description}"
-                + (LAUNCH_NOTE if tool.tier == "launch" else ""),
+                + (LAUNCH_NOTE if tool.tier == "launch" else "")
+                + (MEMORY_NOTE if tool.name in TAINT_SENSITIVE else "")
+                + (PROPOSE_NOTE if tool.tier == "propose" else ""),
                 input_schema=tool.input_schema(),
                 annotations=types.ToolAnnotations(
                     read_only_hint=tool.tier == "read",
@@ -91,18 +98,42 @@ TAINTED = (
     "reports or analysis), and a launch is only accepted before any of it. Start a new "
     "`sova mcp --allow-launch` session and launch first."
 )
+MEMORY_TAINTED = (
+    "memory proposal refused: this MCP session has already returned untrusted content "
+    "(news, reports or analysis), and a note is only proposed before any of it. Start a new "
+    "`sova mcp` session and propose the note first."
+)
+MEMORY_NOTE = (
+    " In this MCP server: refused once this session has returned any untrusted tool output."
+)
+# Refused once this process has returned untrusted output (module docstring).
+TAINT_SENSITIVE = ("propose_memory",)
 LAUNCH_NOTE = (
     " In this MCP server: queues at once (your client's approval is the confirmation); "
     "refused once this session has returned any untrusted tool output; capped per UTC day."
 )
 
 
+# At most this many proposals (actions and notes together) per server process: chat's
+# "one per turn" has no turn here, and a client loop must not fill Review.
+MAX_PROPOSALS = 3
+PROPOSALS_USED = (
+    f"proposal refused: this MCP session has used its {MAX_PROPOSALS} proposals. Start a new "
+    "`sova mcp` session, or decide the ones waiting in Review first."
+)
+PROPOSE_NOTE = (
+    f" In this MCP server: at most {MAX_PROPOSALS} proposals (actions and notes) per session."
+)
+
+
 class McpSession:
     """What one server process remembers between calls: whether untrusted output has
-    been returned (the taint rule of the module docstring)."""
+    been returned (the taint rule of the module docstring), and how many proposals it
+    has attempted (MAX_PROPOSALS; a refused attempt counts too)."""
 
     def __init__(self) -> None:
         self.tainted = False
+        self.proposals = 0
 
 
 def call_tool(
@@ -134,6 +165,12 @@ def call_tool(
                 )
             if tool.tier == "launch" and state.tainted:
                 raise ToolError(TAINTED, code="403")
+            if tool.name in TAINT_SENSITIVE and state.tainted:
+                raise ToolError(MEMORY_TAINTED, code="403")
+            if tool.tier == "propose":
+                if state.proposals >= MAX_PROPOSALS:
+                    raise ToolError(PROPOSALS_USED, code="429")
+                state.proposals += 1
             result = base.run(tool, session, p, arguments, Origin(kind="mcp", via="mcp"))
         if tool.output_untrusted:
             state.tainted = True

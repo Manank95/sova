@@ -716,6 +716,50 @@ def check_strategies(ctx: DoctorContext) -> list[Check]:
     return [Check("strategies", OK, f"{sum(counts.values())} total: {detail}")]
 
 
+def check_skills(ctx: DoctorContext) -> list[Check]:
+    """Seed drift: a seed skill file whose text differs from the active version in the
+    database (sha256 of the file against `skill_versions.params.sha256`). Agents read the
+    database copy, so an edited file changes nothing until `sova seed` runs."""
+    import hashlib
+
+    from sqlalchemy import select
+
+    from sova.knowledge.seed_loader import seed_skill_files
+    from sova.models import Skill, SkillVersion
+
+    files = seed_skill_files()
+    if not files:
+        return [Check("skills", SKIP, "no seed skills directory")]
+    try:
+        with ctx.sessions() as session:
+            active = {
+                key: (params or {}).get("sha256")
+                for key, params in session.execute(
+                    select(Skill.key, SkillVersion.params)
+                    .join(SkillVersion, SkillVersion.skill_id == Skill.id)
+                    .where(SkillVersion.status == "active")
+                )
+            }
+    except Exception as exc:
+        return [Check("skills", SKIP, f"database unavailable ({type(exc).__name__})")]
+    drift = [
+        key
+        for key, path in files
+        if active.get(key) != hashlib.sha256(path.read_text().encode()).hexdigest()
+    ]
+    if drift:
+        shown = ", ".join(drift[:5]) + (f" and {len(drift) - 5} more" if len(drift) > 5 else "")
+        return [
+            Check(
+                "skills",
+                WARN,
+                f"{len(drift)} seed skill file(s) differ from the active version: {shown}",
+                "sova seed (agents read the database copy until then)",
+            )
+        ]
+    return [Check("skills", OK, f"{len(files)} seed skills match their active versions")]
+
+
 def check_dashboard(ctx: DoctorContext) -> list[Check]:
     from sova.gateway import dist_dir
 
@@ -912,6 +956,7 @@ PROBES: list[Callable[[DoctorContext], list[Check]]] = [
     check_decisions,
     check_follower,
     check_calendars,
+    check_skills,
     check_dashboard,
     check_cli,
 ]

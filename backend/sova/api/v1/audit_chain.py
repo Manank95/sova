@@ -44,6 +44,7 @@ from sova.api.v1.schemas import (
     ChainClaim,
     ChainDocument,
     ChainEvent,
+    ChainOwnerNote,
     ChainPosition,
     ChainRef,
     ChainSignal,
@@ -52,6 +53,7 @@ from sova.api.v1.schemas import (
 )
 from sova.api.v1.strategies import prediction_rows
 from sova.models import (
+    AgentRun,
     Claim,
     Decision,
     Document,
@@ -59,6 +61,7 @@ from sova.models import (
     Fill,
     Instrument,
     Lot,
+    Memory,
     Order,
     Position,
     Prediction,
@@ -314,6 +317,7 @@ def chain(session: Session, p: Principal, kind: str, raw_id: str) -> AuditChain:
             )
             out.predictions = prediction_rows(session, predictions, cutoff)
             skills |= {r.skill_version_id for r in predictions if r.skill_version_id}
+            out.owner_notes = owner_notes(session, p, predictions)
         else:
             out.withheld.append("predictions (section 'calls')")
     if found["signal"]:
@@ -368,6 +372,78 @@ def chain(session: Session, p: Principal, kind: str, raw_id: str) -> AuditChain:
     if walk.capped:
         out.notes.append(
             f"more than {CAP} rows on: " + ", ".join(walk.capped) + f"; the first {CAP} are shown"
+        )
+    return out
+
+
+def owner_notes(
+    session: Session, p: Principal, predictions: list[Prediction]
+) -> list[ChainOwnerNote]:
+    """...
+..."""
+    from sova.intelligence.memories import READERS, RUN_KEY
+
+    if not p.has_memory or not predictions:
+        return []
+    seen: list[tuple[str, str, str]] = []  # (memory id, run id, prediction id)
+    by_run: dict[uuid.UUID, str] = {}
+    for pred in predictions:
+        attrs = pred.attrs or {}
+        run = str(attrs.get("agent_run_id") or attrs.get("swarm_run_id") or "")
+        for mid in attrs.get(RUN_KEY) or []:
+            seen.append((str(mid), run, str(pred.id)))
+        if not attrs.get(RUN_KEY) and attrs.get("agent_run_id"):
+            try:
+                by_run[uuid.UUID(str(attrs["agent_run_id"]))] = str(pred.id)
+            except ValueError:
+                continue
+    if by_run:
+        for run_id, ids in session.execute(
+            select(AgentRun.id, AgentRun.input[RUN_KEY]).where(
+                AgentRun.id.in_(list(by_run)), AgentRun.input.has_key(RUN_KEY)
+            )
+        ):
+            seen += [(str(mid), str(run_id), by_run[run_id]) for mid in ids or []]
+    wanted = set()
+    for mid, _, _ in seen:
+        try:
+            wanted.add(uuid.UUID(mid))
+        except ValueError:
+            continue
+    if not wanted:
+        return []
+    notes = {
+        str(m.id): m
+        for m in session.execute(
+            select(Memory).where(Memory.id.in_(wanted), Memory.user_id == uuid.UUID(p.user.id))
+        ).scalars()
+    }
+    replaced = {
+        str(old): at
+        for old, at in session.execute(
+            select(Memory.supersedes_id, Memory.created_at).where(
+                Memory.supersedes_id.in_(wanted), Memory.user_id == uuid.UUID(p.user.id)
+            )
+        )
+    }
+    out, done = [], set()
+    for mid, run, pid in seen:
+        note = notes.get(mid)
+        if note is None or (mid, pid) in done:
+            continue
+        done.add((mid, pid))
+        out.append(
+            ChainOwnerNote(
+                id=mid,
+                kind=note.kind,
+                scope=note.scope,
+                scope_label=READERS.get(note.scope, (note.scope,))[0],
+                text=note.text,
+                status=note.status,
+                status_since=note.deleted_at if note.status == "deleted" else replaced.get(mid),
+                run_id=run,
+                prediction_id=pid,
+            )
         )
     return out
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import and_, not_, select
 from sqlalchemy.orm import Session, defer
 
 from sova.knowledge import calendar as mcal
@@ -218,6 +218,25 @@ def _instrument_markets(session: Session, rows: list[Prediction]) -> dict:
     return {i.id: mcal.market_for(i.symbol, i.asset_class, i.exchange or "") for i in insts}
 
 
+STEERED_KEY = "memory_ids"  # in Prediction.attrs: the owner notes the call's model was shown
+
+
+def steered_clause(steered: str | None):
+    """The SQL filter for `steered` (P5 M4): `only` the calls whose model call was shown
+    owner notes (`attrs.memory_ids` a non-empty list), `none` the others; None or `all`
+    filters nothing (returns None). Raises ValueError for anything else."""
+    if not steered or steered == "all":
+        return None
+    if steered not in ("only", "none"):
+        raise ValueError("steered must be all, only or none")
+    has = and_(Prediction.attrs.has_key(STEERED_KEY), Prediction.attrs[STEERED_KEY].astext != "[]")
+    return has if steered == "only" else not_(has)
+
+
+def is_steered(attrs: dict | None) -> bool:
+    return bool((attrs or {}).get(STEERED_KEY))
+
+
 def calibration_table(
     session: Session,
     group_by: str = "agent",
@@ -225,6 +244,7 @@ def calibration_table(
     as_of: datetime | None = None,
     market: str | Iterable[str] | None = None,
     since: datetime | None = None,
+    steered: str | None = None,
 ) -> list[dict]:
     """Per-agent (or per-strategy) calibration: n, hit rate, mean Brier, mean confidence,
     plus a 5-bucket reliability curve. Allocation uses THIS, never self-reported confidence.
@@ -240,7 +260,11 @@ def calibration_table(
     synthesizer well calibrated on FX is not credited on crude. None means all markets.
 
     `since` keeps only predictions REGISTERED at or after it (the dashboard scoreboard's
-    window, and the ledger's "re-measure on calls registered from ..." judgments)."""
+    window, and the ledger's "re-measure on calls registered from ..." judgments).
+
+    `steered` (`all` | `only` | `none`, P5 M4): only the calls made with owner notes in
+    the prompt, or only those without (`steered_clause`). None counts every call; the
+    allocator passes nothing and keeps doing so."""
     key_col = Prediction.agent_id if group_by == "agent" else Prediction.strategy_id
     # The table reads the outcome, the confidence and the Brier; the registration extras
     # (forecast quantile paths, rationales) are large and not needed, so they stay unread.
@@ -255,6 +279,8 @@ def calibration_table(
         stmt = stmt.where(Prediction.scored_at <= as_of, Prediction.horizon_end <= as_of)
     if since is not None:
         stmt = stmt.where(Prediction.registered_at >= since)
+    if (clause := steered_clause(steered)) is not None:
+        stmt = stmt.where(clause)
     rows = list(session.execute(stmt).scalars().all())
     labels = _market_labels(market)
     if labels:

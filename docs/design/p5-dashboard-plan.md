@@ -681,6 +681,23 @@ macro-event launches (the worker has no consumer); bring-your-own key storage; m
 Tables beside the docked chat at 1440 px still scroll sideways (positions, scoreboard, ledger,
 themes).
 
+## M4 as built (2026-12-20)
+
+Decisions made while building (say if any should differ):
+- **Notes never configure anything.** No code reads note text to decide; notes only enter
+  prompts, whose header says they cannot change limits, allocations, trading, the output format,
+  the untrusted-data rule, injection flags or how confidence is set. A word guard refuses notes
+  that ask for such things (0 of 80 ordinary notes refused, 47 of 51 adversarial ones caught; it
+  misses other languages and split requests) — defence in depth, not the boundary.
+- **Agents only propose.** Chat may propose a note only in a conversation that has read no fetched
+  text, one proposal per turn; `sova mcp` at most 3 proposals per process. New notes default to
+  the chat scope; "every agent" is an explicit choice and the dialog names the scored agents.
+- View-as shows a previewed user's notes read-only (so the owner can see what shapes that
+  user's answers); their chat transcripts stay private.
+
+Left for later: notes in other languages are not checked by the guard; no steered call exists in
+the live book yet; the weekly reviewer that will propose notes and skill versions is M5.
+
 ## 14. Still open for the owner
 
 1. Which flow sources (§9) are worth an adapter — asked again at M6 with samples of each feed.

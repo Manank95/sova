@@ -17,6 +17,9 @@ import type {
   InstrumentDetail,
   LotPage,
   MarketSession,
+  MemoriesOut,
+  MemoryCounts,
+  MemoryScope,
   Me,
   OpsHealth,
   OrderPage,
@@ -65,6 +68,8 @@ export const keys = {
   // M3. Proposals sit under "review", so the `review` activity topic refetches them; a
   // research run sits under "ops", which the `jobs` topic refetches.
   proposals: ["review", "proposals"] as const,
+  // M4. Owner notes sit under "review" too: the `review` topic and every owner action refetch them.
+  memories: ["review", "memories"] as const,
   chat: ["chat"] as const,
   researchRun: (id: string) => ["ops", "research", id] as const,
 };
@@ -294,4 +299,28 @@ export const proposalsQuery = queryOptions({
   queryKey: keys.proposals,
   queryFn: ({ signal }) => getJson<ProposalsOut>(v1("/proposals?limit=200"), signal),
   staleTime: 30_000,
+});
+
+/** The viewer's own owner notes, every state, newest first, with the counts. Read-only while
+ * an admin previews someone (the previewed person's notes). */
+export const memoriesQuery = queryOptions({
+  queryKey: keys.memories,
+  queryFn: ({ signal }) => getJson<MemoriesOut>(v1("/memories?limit=500"), signal),
+  staleTime: MINUTE,
+});
+
+/** The viewer's notes by status, without the notes: the shell's "waiting" badge asks it on
+ * every page, so it is a GROUP BY, not the list. Under "review" like the list, so every
+ * owner action and the `review` topic refetch it. */
+export const memoryCountQuery = queryOptions({
+  queryKey: [...keys.memories, "count"],
+  queryFn: ({ signal }) => getJson<MemoryCounts>(v1("/memories/count"), signal),
+  staleTime: MINUTE,
+});
+
+/** Who a note can be for: every agent that reads notes, chat, and all. Fixed in code. */
+export const memoryScopesQuery = queryOptions({
+  queryKey: ["memory-scopes"],
+  queryFn: ({ signal }) => getJson<MemoryScope[]>(v1("/memories/scopes"), signal),
+  staleTime: 60 * MINUTE,
 });

@@ -65,6 +65,9 @@ class Me(BaseModel):
     viewing_as: UserOut | None = None  # set while an admin previews another user
     base_currency: str
     execution_mode: Literal["paper"] = "paper"
+    # Owner memory (P5 M4): the plan's `agents.memory`, or an admin. While previewing, the
+    # previewed person's: their notes are shown read-only.
+    memory: bool = False
 
 
 class PlanOut(BaseModel):
@@ -237,6 +240,13 @@ ActivityKind = Literal[
     "proposal.accepted",
     "proposal.rejected",
     "research.queued",
+    # P5 M4 (the user's own notes only, topic `review`): an agent proposed a note, the
+    # user accepted or rejected it, added, edited or restored one (`changed`), deleted one.
+    "memory.proposed",
+    "memory.accepted",
+    "memory.rejected",
+    "memory.changed",
+    "memory.deleted",
 ]
 
 
@@ -672,6 +682,8 @@ class PredictionRow(BaseModel):
     hit: bool | None = None
     brier: float | None = None
     skill_version_id: str | None = None
+    # The model call that made it was shown owner notes (P5 M4, `attrs.memory_ids`).
+    steered: bool = False
 
 
 class CalibrationBin(BaseModel):
@@ -922,6 +934,23 @@ class ChainTheme(BaseModel):
     via: list[str]  # "event" and / or "prediction": how the chain reaches the theme
 
 
+class ChainOwnerNote(BaseModel):
+    """An owner note a model call in the chain was shown. `text` is the note's text
+    (the owner's, or a model's the owner accepted): render it as text only."""
+
+    id: str
+    kind: str
+    scope: str
+    scope_label: str = ""
+    text: str
+    status: str  # as it is now: a note can have been edited or deleted since
+    # When it left force, if it has: deleted_at for a deleted note, the successor's
+    # creation for a replaced one.
+    status_since: datetime | None = None
+    run_id: str  # the agent run that saw it
+    prediction_id: str | None = None
+
+
 class AuditChain(BaseModel):
     """document -> claim -> event -> prediction -> signal -> decision -> order -> fill ->
     lot (-> position), through the row asked for. A hop that does not exist is an empty
@@ -941,6 +970,9 @@ class AuditChain(BaseModel):
     skill_versions: list[ChainSkill] = Field(default_factory=list)
     # Themes the chain's events belong to or its predictions were made for (P5 M2).
     themes: list[ChainTheme] = Field(default_factory=list)
+    # The caller's own owner notes that the model calls behind this chain's predictions
+    # were shown (P5 M4). Only the notes' owner sees them; nobody else sees that any exist.
+    owner_notes: list[ChainOwnerNote] = Field(default_factory=list)
     withheld: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
@@ -1182,6 +1214,12 @@ class ScoreboardRow(BaseModel):
     # None: not followed by `call_follower`, by=strategy, or no `positions` section.
     followed: FollowedPnl | None = None
     evidence: CallEvidence
+    # Scored calls made with owner notes in the prompt (P5 M4, `attrs.memory_ids`), whatever
+    # the `steered` filter; they are part of `scored` unless the filter leaves them out.
+    steered_n: int = 0
+
+
+SteeredFilter = Literal["all", "only", "none"]
 
 
 class ScoreboardOut(BaseModel):
@@ -1194,6 +1232,8 @@ class ScoreboardOut(BaseModel):
     rows: list[ScoreboardRow]  # best Brier first; rows with nothing scored last
     delayed_until: datetime | None = None
     notes: list[str] = Field(default_factory=list)
+    # all: every call; only: calls made with owner notes in the prompt; none: without.
+    steered: SteeredFilter = "all"
 
 
 class CalibrationOut(BaseModel):
@@ -1208,6 +1248,7 @@ class CalibrationOut(BaseModel):
     bins: list[CalibrationBin]  # reliability: mean predicted vs observed hit rate per bucket
     reference_brier: float
     delayed_until: datetime | None = None
+    steered: SteeredFilter = "all"
 
 
 class LedgerRow(PredictionRow):
@@ -1223,6 +1264,9 @@ class LedgerRow(PredictionRow):
     # A lot opened for this call still holds units in the caller's portfolios.
     follower_position: bool | None = None
     theme: ThemeRef | None = None  # set when the theme analyst made the call
+    # The owner notes the call's model was shown (`steered`), named for an admin only;
+    # anyone else sees just that it was steered.
+    memory_ids: list[str] = Field(default_factory=list)
 
 
 class LedgerPage(BaseModel):
@@ -1695,6 +1739,8 @@ class ChatMessageOut(BaseModel):
     tokens_out: int | None = None
     cost_usd: float | None = None
     agent_run_id: str | None = None
+    # The owner notes (memory ids) the turn's model calls were shown (P5 M4).
+    memory_ids: list[str] = Field(default_factory=list)
 
 
 class ChatPendingLaunch(BaseModel):
@@ -1800,10 +1846,15 @@ class ChatCitationEvent(BaseModel):
 
 
 class ChatProposalEvent(BaseModel):
+    """`kind=action`: a drafted owner action (`proposal_id`, `GET /proposals`).
+    `kind=memory`: a proposed note (`proposal_id` is the memory id, `GET /memories`;
+    `action` is the note's kind). `summary` is our own words, never the note's text."""
+
     proposal_id: str
     action: str
     summary: str
     status: str
+    kind: Literal["action", "memory"] = "action"
 
 
 class ChatLaunchEvent(BaseModel):
@@ -1828,6 +1879,8 @@ class ChatUsageEvent(BaseModel):
     month_spent_usd: float
     month_allowance_usd: float | None = None
     month_remaining_usd: float | None = None
+    # The owner notes (memory ids) this turn's model calls were shown (P5 M4).
+    memory_ids: list[str] = Field(default_factory=list)
 
 
 class ChatErrorEvent(BaseModel):
@@ -1933,3 +1986,94 @@ class ChatToolInfo(BaseModel):
     tier: Literal["read", "propose", "launch"]
     description: str
     untrusted_output: bool = False
+
+
+# ------------------------------------------------------- owner memory (P5 M4, plan §10)
+MemoryKind = Literal["preference", "decision", "correction", "fact"]
+MemoryStatus = Literal["proposed", "active", "superseded", "deleted", "rejected"]
+MemoryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+OptionalReason = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+
+
+class MemoryOut(BaseModel):
+    """One note. `text` may be model-written (`created_by_kind = agent`): render it, the
+    reason and the evidence labels as text only."""
+
+    id: str
+    kind: MemoryKind
+    scope: str
+    scope_label: str
+    text: str
+    status: MemoryStatus
+    created_at: datetime
+    created_by_kind: Literal["user", "agent"]
+    created_by_id: str | None = None
+    created_via: str
+    chat_session_id: str | None = None  # the conversation that proposed it
+    reason: str = ""
+    evidence: list[ChatRef] = Field(default_factory=list)
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    decision_reason: str | None = None
+    deleted_at: datetime | None = None
+    supersedes_id: str | None = None
+    superseded_by_id: str | None = None
+    # Non-empty: the content rule refuses this text as it stands now, and no agent is
+    # shown it (the rule can be stricter than when the note was written).
+    refused: str = ""
+    audit_ids: list[int] = Field(default_factory=list)
+
+
+class MemoriesOut(BaseModel):
+    items: list[MemoryOut]
+    counts: dict[str, int]  # the caller's notes by status, whatever the filter
+    open: int  # proposed notes waiting for a decision
+    block_max_chars: int  # the most of the newest notes an agent is shown at once
+    read_only: bool = False  # an admin previewing someone: nothing here can be changed
+
+
+class MemoryCounts(BaseModel):
+    counts: dict[str, int]  # the caller's notes by status
+    open: int  # proposed notes waiting for a decision
+
+
+class MemoryScope(BaseModel):
+    """Who a note can be for: `all`, `chat`, or one agent that reads notes."""
+
+    key: str
+    label: str
+    kind: Literal["all", "chat", "agent", "strategy"]
+    description: str
+
+
+class MemoryCreate(BaseModel):
+    """`scope` defaults to `chat`: a note for `all` or a named agent reaches calls that
+    are scored, so that is an explicit choice."""
+
+    kind: MemoryKind
+    scope: str = Field(default="chat", max_length=100)
+    text: MemoryText
+    reason: OptionalReason = ""
+
+
+class MemoryEdit(BaseModel):
+    """An edit is a new note that supersedes this one; omitted fields keep their value."""
+
+    text: MemoryText
+    kind: MemoryKind | None = None
+    scope: str | None = Field(default=None, max_length=100)
+    reason: OptionalReason = ""
+
+
+class MemoryAccept(BaseModel):
+    """Accept a proposed note as it is, or with an edited text, kind or scope: an edit
+    makes a new active note written by the user, superseding the proposal."""
+
+    reason: Reason
+    text: MemoryText | None = None
+    kind: MemoryKind | None = None
+    scope: str | None = Field(default=None, max_length=100)
+
+
+class MemoryReason(BaseModel):
+    reason: OptionalReason = ""

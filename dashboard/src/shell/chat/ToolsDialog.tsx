@@ -19,14 +19,18 @@ const RULES: readonly string[] = [
   "A research launch never runs in the turn that asked for it. It runs only if your very next message is the confirmation button, within 30 minutes; any other message drops it.",
 ];
 
+/** The rule of the memory tool, listed only when the plan offers it (M4). */
+const MEMORY_RULE = "Asked to remember something, the assistant proposes a note. No agent reads it until you accept it in Review, it counts as the turn's one proposal, and a note can never change limits, allocations, trading or access.";
+
 /** "What chat can do": the tools this viewer's chat may use, by tier, and the rules around them. */
 export function ToolsDialog({ onClose }: { onClose: () => void }) {
   const { data, error, isPending, refetch } = useQuery(chatToolsQuery);
+  const rules = data?.some((tool) => tool.name === "propose_memory") ? [...RULES, MEMORY_RULE] : RULES;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()} title="What chat can do" description="The tools your plan gives the assistant, and the rules the server holds it to.">
       <div className="flex flex-col gap-4 p-pad">
         <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-ui">
-          {RULES.map((rule) => (
+          {rules.map((rule) => (
             <li key={rule}>{rule}</li>
           ))}
         </ul>

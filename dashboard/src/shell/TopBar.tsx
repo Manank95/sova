@@ -7,7 +7,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import { Badge, cx, Icon, IconButton, StatusDot, Tooltip } from "../ui";
 import { useChatUi } from "./chat/ChatUi";
 import { useMe } from "./MeContext";
-import { useOpenProposals } from "./proposals/useOpenProposals";
+import { useOpenNotes, useOpenProposals } from "./proposals/useOpenProposals";
 import { SessionRibbon } from "./SessionRibbon";
 import { UserMenu } from "./UserMenu";
 
@@ -77,13 +77,15 @@ function AttentionCount() {
   const { data } = useQuery(deskAttentionQuery);
   const items = data?.length ?? 0;
   const proposals = useOpenProposals();
-  const count = items + proposals;
+  const notes = useOpenNotes();
+  const count = items + proposals + notes;
   const parts = [
     ...(items > 0 ? [`${items} ${items === 1 ? "item needs" : "items need"} attention`] : []),
     ...(proposals > 0 ? [`${proposals} ${proposals === 1 ? "proposal waits" : "proposals wait"} in Review`] : []),
+    ...(notes > 0 ? [`${notes} proposed ${notes === 1 ? "note waits" : "notes wait"} in Review`] : []),
   ];
   const label = parts.length === 0 ? "Nothing needs attention" : parts.join(", ");
-  const review = items === 0 && proposals > 0;
+  const review = items === 0 && proposals + notes > 0;
   return (
     <Tooltip content={label}>
       <Link to={review ? "/review" : "/"} hash={review ? undefined : "attention"} aria-label={label} className="inline-flex h-control items-center gap-1 rounded-control px-1.5 text-data hover:bg-raised">

@@ -25,6 +25,7 @@ export const OWNER: Me = {
   viewing_as: null,
   base_currency: "USD",
   execution_mode: "paper",
+  memory: false,
 };
 // The seeded family plan: no chat, intelligence live.
 export const FAMILY: Me = { ...OWNER, user: guest, is_admin: false, plan: "family", hide_amounts: true, capabilities: { intelligence: { enabled: true, limits: {} } } };

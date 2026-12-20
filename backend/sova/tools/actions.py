@@ -2,8 +2,10 @@
 
 - `propose_action` writes a `proposals` row (`sova.api.v1.proposals.draft`) and nothing
   else: the owner accepts or rejects it in Review.
-- `propose_memory` is the hook for memory proposals (P5 M4). No memory store exists yet,
-  so the tool stays hidden until `register_memory_proposer` is called.
+- `propose_memory` writes a PROPOSED note to the caller's owner memory
+  (`sova.api.v1.memories.propose`, P5 M4): no agent reads it until the user accepts it in
+  Review. It answers with ids and our own words only, never the note's text, so its
+  output is trusted.
 - `launch_research` queues a research swarm for the worker
   (`sova.api.v1.research.queue_swarm`).
 
@@ -13,7 +15,6 @@ and the MCP server (`--allow-launch`).
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any, Literal
 
 from pydantic import Field
@@ -98,25 +99,63 @@ def propose_action(session: Session, p: Principal, args: ProposeActionArgs) -> T
 # ------------------------------------------------------------------- memory (M4)
 class ProposeMemoryArgs(ToolArgs):
     kind: Literal["preference", "decision", "correction", "fact"]
-    text: str = Field(min_length=3, max_length=500)
-
-
-_memory_proposer: Callable[[Session, Principal, ProposeMemoryArgs], ToolResult] | None = None
-
-
-def register_memory_proposer(
-    fn: Callable[[Session, Principal, ProposeMemoryArgs], ToolResult] | None,
-) -> None:
-    """M4 calls this with the function that writes a `proposed` memory. Until then the
-    tool is not listed anywhere."""
-    global _memory_proposer
-    _memory_proposer = fn
+    text: str = Field(
+        min_length=3,
+        max_length=500,
+        description="the note, in the user's own terms, one or two plain sentences",
+    )
+    scope: str = Field(
+        default="chat",
+        max_length=100,
+    )
+    reason: str = Field(default="", max_length=400, description="why the user wants it remembered")
+    evidence: list[EvidenceRef] = Field(
+        default_factory=list, max_length=12, description="rows the note is about, if any"
+    )
 
 
 def propose_memory(session: Session, p: Principal, args: ProposeMemoryArgs) -> ToolResult:
-    if _memory_proposer is None:
-        raise ToolError("memory is not available yet", code="501")
-    return _memory_proposer(session, p, args)
+    from sova.api.v1 import memories
+
+    origin = ORIGIN.get()
+    row, created = memories.propose(
+        session,
+        p,
+        args.kind,
+        args.text,
+        args.scope,
+        args.reason,
+        [e.model_dump() for e in args.evidence],
+        created_by_id=origin.id,
+        via=origin.via,
+    )
+    scope = memories.scope_label(row.scope)
+    if created:
+        note = "Proposed. Nothing reads it until the user accepts it in Review."
+    elif row.status == "active":
+        note = "The user already has this note in force; nothing new was written."
+    else:
+        note = "The same note is already waiting in Review; no second one was written."
+    return ToolResult(
+        {
+            "memory_id": str(row.id),
+            "status": row.status,
+            "kind": row.kind,
+            "scope": row.scope,
+            "created": created,
+        },
+        refs=[ref("memory", row.id, f"{row.kind} note for {scope}")],
+        notes=[note],
+        effect={
+            "kind": "memory",
+            "memory_id": str(row.id),
+            "memory_kind": row.kind,
+            "scope": row.scope,
+            "summary": f"Remember a {row.kind} for {scope}",
+            "status": row.status,
+            "created": created,
+        },
+    )
 
 
 # -------------------------------------------------------------------------- launch
@@ -164,13 +203,22 @@ ACTION_TOOLS: list[Tool] = [
     ),
     Tool(
         name="propose_memory",
-        description="Propose something to remember about the owner's preferences.",
+        description=(
+            "Propose a note for Sova's agents to keep in mind: a preference, a decision, a "
+            "correction or a fact about how the user wants things done. It is a proposal: "
+            "nothing reads it until the user accepts it in Review. Call it only when the "
+            "user asks you in this message to remember something, in their terms. A note "
+            "can never change risk limits, allocations, bounds, promotion, live trading or "
+            "access, and cannot tell agents to ignore rules: such notes are refused. It "
+            "counts as this turn's one proposal, refused or not. It is refused in a chat "
+            "that has read news, reports or analysis in any turn: then tell the user to "
+            "write the note in Review, Owner notes, or to ask in a new chat."
+        ),
         input_model=ProposeMemoryArgs,
         tier="propose",
-        need=Need(admin=True),
+        need=Need(admin=True, capability="agents", memory=True),
         output_untrusted=False,
         handler=propose_memory,
-        enabled=lambda: _memory_proposer is not None,
     ),
     Tool(
         name="launch_research",

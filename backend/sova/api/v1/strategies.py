@@ -403,6 +403,7 @@ def prediction_rows(
     """`cutoff` is the caller's plan delay (`access.visible_before`): a score written
     after it is not shown and the call reads as it stood then (`calls.seen_status`)."""
     from sova.api.v1.calls import seen_status
+    from sova.intelligence.scorer import is_steered
 
     seen = {r.id: seen_status(r, cutoff) for r in rows}
     agents = dict(session.execute(select(Agent.id, Agent.key)).all())
@@ -432,6 +433,7 @@ def prediction_rows(
             hit=bool((r.outcome or {}).get("hit")) if seen[r.id] == "scored" else None,
             brier=float(r.brier) if r.brier is not None and seen[r.id] == "scored" else None,
             skill_version_id=str(r.skill_version_id) if r.skill_version_id else None,
+            steered=is_steered(r.attrs),
         )
         for r in rows
     ]

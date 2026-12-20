@@ -37,7 +37,8 @@ export const DESTINATIONS: readonly Destination[] = [
   { id: "portfolio", label: "Portfolio", to: "/portfolio", icon: "portfolio", owns: under("/portfolio"), allowed: (me) => has(me, "portfolio") },
   { id: "intelligence", label: "Intelligence", to: "/intelligence", icon: "intelligence", owns: (path) => INTEL_PREFIXES.some((prefix) => under(prefix)(path)), allowed: (me) => has(me, "themes", "calls", "news") },
   { id: "reports", label: "Reports", to: "/reports", icon: "reports", owns: under("/reports"), allowed: (me) => has(me, "reports") },
-  { id: "review", label: "Review", to: "/review", icon: "review", owns: under("/review"), allowed: (me) => me.is_admin },
+  // Review: the owner's inbox, and the owner notes of anyone whose plan has memory (M4).
+  { id: "review", label: "Review", to: "/review", icon: "review", owns: under("/review"), allowed: (me) => me.is_admin || me.memory === true },
   { id: "operations", label: "Operations", to: "/ops", icon: "operations", owns: under("/ops"), allowed: (me) => me.is_admin },
   { id: "settings", label: "Settings", to: "/settings/display", icon: "settings", owns: under("/settings"), allowed: () => true },
 ];

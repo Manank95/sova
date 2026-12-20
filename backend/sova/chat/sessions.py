@@ -35,7 +35,7 @@ from sova.api.v1.schemas import (
     ChatToolCall,
     MutationResult,
 )
-from sova.models import ChatMessage, ChatSession
+from sova.models import AgentRun, ChatMessage, ChatSession
 from sova.services import audit
 
 MAX_SESSIONS = 100
@@ -98,7 +98,7 @@ def session_out(row: ChatSession, messages: int = 0) -> ChatSessionOut:
     )
 
 
-def message_out(row: ChatMessage) -> ChatMessageOut:
+def message_out(row: ChatMessage, memory_ids: list[str] | None = None) -> ChatMessageOut:
     def refs(items: Any) -> list[ChatRef]:
         fields = ChatRef.model_fields
         return [
@@ -136,7 +136,23 @@ def message_out(row: ChatMessage) -> ChatMessageOut:
         tokens_out=row.tokens_out,
         cost_usd=float(row.cost_usd) if row.cost_usd is not None else None,
         agent_run_id=str(row.agent_run_id) if row.agent_run_id else None,
+        memory_ids=list(memory_ids or []),
     )
+
+
+def _memory_ids(session: Session, rows: list[ChatMessage]) -> dict[uuid.UUID, list[str]]:
+    """The owner notes each turn's run was shown (`agent_runs.input.memory_ids`)."""
+    from sova.intelligence.memories import RUN_KEY
+
+    runs = [m.agent_run_id for m in rows if m.agent_run_id]
+    if not runs:
+        return {}
+    found = session.execute(
+        select(AgentRun.id, AgentRun.input[RUN_KEY]).where(
+            AgentRun.id.in_(runs), AgentRun.input.has_key(RUN_KEY)
+        )
+    )
+    return {rid: [str(i) for i in ids or [] if i] for rid, ids in found}
 
 
 def list_sessions(session: Session, p: Principal, limit: int = 50) -> list[ChatSessionOut]:
@@ -190,9 +206,10 @@ def get_session(session: Session, p: Principal, raw_id: str) -> ChatSessionDetai
         select(func.count()).select_from(ChatMessage).where(ChatMessage.session_id == row.id)
     ).scalar_one()
     items = messages_of(session, row.id, MAX_MESSAGES)
+    seen = _memory_ids(session, items)
     return ChatSessionDetail(
         **session_out(row, int(total)).model_dump(),
-        items=[message_out(m) for m in items],
+        items=[message_out(m, seen.get(m.agent_run_id)) for m in items],
         truncated=int(total) > len(items),
     )
 

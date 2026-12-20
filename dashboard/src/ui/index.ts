@@ -26,6 +26,6 @@ export { Stat } from "./Stat";
 export { EmptyState, ErrorState, Skeleton, SkeletonRows } from "./states";
 export { Switch } from "./Switch";
 export { TabPanel, Tabs } from "./Tabs";
-export { ToastProvider, useToast } from "./Toast";
+export { ToastProvider, useToast, type ToastAction } from "./Toast";
 export { isolate, Untrusted } from "./Untrusted";
 export { Tooltip, TooltipProvider } from "./Tooltip";

@@ -82,6 +82,15 @@ class Principal:
     def capability(self, name: str) -> Capability:
         return self.capabilities.get(name) or Capability(enabled=False)
 
+    @property
+    def has_memory(self) -> bool:
+        """Owner memory (P5 M4): the plan's `agents` capability with `memory: true`, or an
+        admin, whose own notes stay readable and deletable whatever a plan says."""
+        if self.is_admin:
+            return True
+        agents = self.capability("agents")
+        return agents.enabled and agents.limits.get("memory") is True
+
 
 def user_out(user: User) -> UserOut:
     return UserOut(
@@ -250,6 +259,28 @@ Themes = Annotated[Principal, Depends(require_section("themes"))]
 News = Annotated[Principal, Depends(require_section("news"))]
 Reports = Annotated[Principal, Depends(require_section("reports"))]
 
+
+NO_MEMORY = "does not include memory"
+
+
+def require_memory(p: Caller) -> Principal:
+    """Owner memory, read side: the caller's own notes. An admin previewing someone reads
+    that person's notes, as that person would (writes refuse while previewing)."""
+    if not p.has_memory:
+        raise HTTPException(status_code=403, detail=f"plan '{p.plan}' {NO_MEMORY}")
+    return p
+
+
+def require_memory_write(p: Caller) -> Principal:
+    """Owner memory, write side: the caller's own notes, never while previewing."""
+    if p.viewing_as:
+        raise HTTPException(status_code=403, detail="exit 'view as' before changing anything")
+    return require_memory(p)
+
+
+MemoryReader = Annotated[Principal, Depends(require_memory)]
+MemoryWriter = Annotated[Principal, Depends(require_memory_write)]
+
 # An `intelligence.delay_hours` nobody can read as a sane number of hours hides
 # everything (fail closed) instead of meaning "no delay".
 _NOTHING_VISIBLE = datetime(1970, 1, 1, tzinfo=UTC)
@@ -374,4 +405,5 @@ def me(session: Session, p: Principal) -> Me:
         hide_amounts=p.hide_amounts,
         viewing_as=p.user if p.viewing_as else None,
         base_currency=base,
+        memory=p.has_memory,
     )

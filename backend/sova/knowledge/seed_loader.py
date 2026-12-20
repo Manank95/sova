@@ -175,13 +175,12 @@ def seed_universes(session: Session, report: SeedReport) -> None:
         report.notes.append(f"universes validated: {report.universes}")
 
 
-def seed_skills(session: Session, report: SeedReport) -> None:
-    """Seed domain skills (`seed.<stem>`) and agent role skills (`agent.<stem>`
-    from skills/agents/). README.md files are documentation, not skills."""
+def seed_skill_files() -> list[tuple[str, Path]]:
+    """(skill key, file) of every seed skill: domain skills (`seed.<stem>`) and agent role
+    skills (`agent.<stem>` from skills/agents/). README.md files are documentation."""
     skills_dir = SEED_DIR / "skills"
     if not skills_dir.exists():
-        report.notes.append("no skills/ directory in seed pack")
-        return
+        return []
     files = [
         (f"seed.{p.stem}", p) for p in sorted(skills_dir.glob("*.md")) if p.name != "README.md"
     ]
@@ -190,7 +189,17 @@ def seed_skills(session: Session, report: SeedReport) -> None:
         for p in sorted((skills_dir / "agents").glob("*.md"))
         if p.name != "README.md"
     ]
-    for key, path in files:
+    return files
+
+
+def seed_skills(session: Session, report: SeedReport) -> None:
+    """Seed domain skills (`seed.<stem>`) and agent role skills (`agent.<stem>`
+    from skills/agents/). README.md files are documentation, not skills."""
+    skills_dir = SEED_DIR / "skills"
+    if not skills_dir.exists():
+        report.notes.append("no skills/ directory in seed pack")
+        return
+    for key, path in seed_skill_files():
         content = path.read_text()
         digest = hashlib.sha256(content.encode()).hexdigest()
         title = next(

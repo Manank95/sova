@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { proposalsQuery } from "../../api/queries";
+import { memoryCountQuery, proposalsQuery } from "../../api/queries";
 import { canControl } from "../controls";
 import { useMe } from "../MeContext";
 
@@ -7,5 +7,14 @@ import { useMe } from "../MeContext";
 export function useOpenProposals(): number {
   const me = useMe();
   const { data } = useQuery({ ...proposalsQuery, enabled: canControl(me), select: (proposals) => proposals.open });
+  return data ?? 0;
+}
+
+/** How many proposed owner notes wait for the viewer's decision (M4). Zero without memory on
+ * the plan, without asking. While the owner previews someone, that person's count: what
+ * they would see. */
+export function useOpenNotes(): number {
+  const me = useMe();
+  const { data } = useQuery({ ...memoryCountQuery, enabled: me.memory === true, select: (notes) => notes.open });
   return data ?? 0;
 }

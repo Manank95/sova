@@ -16,6 +16,7 @@ function me(patch: Partial<Me>): Me {
     viewing_as: null,
     base_currency: "USD",
     execution_mode: "paper",
+    memory: false,
     ...patch,
   };
 }

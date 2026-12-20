@@ -172,6 +172,7 @@ def call_structured[T: BaseModel](
     max_attempts: int = 2,
     max_tokens: int | None = None,
     cache_tail: bool = False,
+    after_cache: str = "",
 ) -> StructuredResult:
     """Ask for JSON matching `schema`; retry once with the validation error appended.
 
@@ -179,7 +180,12 @@ def call_structured[T: BaseModel](
     provider double keeps working). A reply the provider reports as cut off at that
     limit (`LLMResponse.truncated`) is retried once with an explicit "shorter" ask;
     if that fails too the error names the limit, so the caller's `llm_error` says
-    "truncated at N output tokens" instead of "no JSON found"."""
+    "truncated at N output tokens" instead of "no JSON found".
+
+    `after_cache` is one more system block, placed after every cache breakpoint and never
+    flagged: text that changes more often than the prompt it joins (the owner's notes, P5
+    M4) costs nothing of the cached prefix. Empty (the default) sends exactly the messages
+    this function sent before it existed."""
     schema_hint = json.dumps(schema.model_json_schema(), separators=(",", ":"))
     blocks = [system] if isinstance(system, str) else [b for b in system if b]
     tail = (
@@ -193,6 +199,8 @@ def call_structured[T: BaseModel](
     if cache_tail:
         tail_msg["cache"] = True
     messages.append(tail_msg)
+    if after_cache:
+        messages.append({"role": "system", "content": after_cache})
     messages.append({"role": "user", "content": user})
     chat_kwargs: dict[str, Any] = {"model": model}
     if max_tokens is not None:

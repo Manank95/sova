@@ -559,9 +559,12 @@ def get_scoreboard(
     by: Literal["agent", "strategy"] = "agent",
     since: datetime | None = None,
     market: Annotated[str | None, Query(max_length=40)] = None,
+    steered: Literal["all", "only", "none"] = "all",
 ) -> ScoreboardOut:
+    """`steered`: all calls, `only` those made with owner notes in the prompt (P5 M4), or
+    `none` of them; each row's `steered_n` counts the steered scored calls."""
     with _read() as session:
-        return call_views.scoreboard(session, p, by, since, market)
+        return call_views.scoreboard(session, p, by, since, market, steered=steered)
 
 
 @router.get("/calibration", response_model=CalibrationOut)
@@ -571,9 +574,12 @@ def get_calibration(
     strategy_key: Annotated[str | None, Query(alias="strategy", max_length=100)] = None,
     since: datetime | None = None,
     market: Annotated[str | None, Query(max_length=40)] = None,
+    steered: Literal["all", "only", "none"] = "all",
 ) -> CalibrationOut:
     with _read() as session:
-        return call_views.calibration(session, p, agent, strategy_key, since, market)
+        return call_views.calibration(
+            session, p, agent, strategy_key, since, market, steered=steered
+        )
 
 
 @router.get("/predictions", response_model=LedgerPage)
@@ -589,10 +595,12 @@ def get_predictions(
     order: Literal["registered_desc", "horizon_asc"] = "registered_desc",
     cursor: str | None = None,
     limit: PageLimit = rows.DEFAULT_LIMIT,
+    steered: Literal["all", "only", "none"] = "all",
 ) -> LedgerPage:
     """The ledger. `order=registered_desc` (default) is newest first; `horizon_asc` is
     the calls that mature soonest first, and unless `status` is given it lists open calls
-    only (the Desk's "Calls maturing"). A cursor belongs to the order that issued it."""
+    only (the Desk's "Calls maturing"). A cursor belongs to the order that issued it.
+    `steered`: all calls, `only` those made with owner notes in the prompt, `none` of them."""
     with _read() as session:
         return call_views.predictions_page(
             session,
@@ -607,6 +615,7 @@ def get_predictions(
             order=order,
             cursor=cursor,
             limit=limit,
+            steered=steered,
         )
 
 
@@ -854,3 +863,8 @@ def ops_health(p: Admin) -> OpsHealth:
 from sova.api.v1.chat_routes import router as _chat_router  # noqa: E402
 
 router.include_router(_chat_router)
+
+# ------------------------------------------------------------- owner memory (P5 M4)
+from sova.api.v1.memory_routes import router as _memory_router  # noqa: E402
+
+router.include_router(_memory_router)

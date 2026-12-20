@@ -65,6 +65,19 @@ interface ScoreboardProps {
   onOpen: (key: string | undefined) => void;
 }
 
+/** How many calls were scored, and how many of them were made with owner notes in the
+ * prompt (M4): a score that rests on notes is not the agent's own record. */
+function Scored({ row }: { row: ScoreboardRow }) {
+  const steered = row.steered_n ?? 0;
+  if (steered === 0) return <>{row.scored}</>;
+  return (
+    <span title={`${steered} of the scored calls of ${row.key} were made with owner notes in the prompt`}>
+      {row.scored}
+      <span className="text-muted"> ({steered} with notes)</span>
+    </span>
+  );
+}
+
 /**
  * One row per agent (or strategy), in the server's order: best Brier first, rows with nothing
  * scored last. Opening a row shows its reliability diagram and its calls. Cards on a phone.
@@ -93,7 +106,7 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
           <li key={row.key} className={cx("flex flex-col gap-1.5 border-b border-line p-pad last:border-b-0", row.is_baseline && "bg-bg")}>
             <Name row={row} />
             <dl className="m-0 flex flex-col gap-1">
-              <div className="flex items-baseline justify-between gap-3"><dt className="text-muted">Scored</dt><dd className="m-0">{row.scored}</dd></div>
+              <div className="flex items-baseline justify-between gap-3"><dt className="text-muted">Scored</dt><dd className="m-0"><Scored row={row} /></dd></div>
               <div className="flex items-baseline justify-between gap-3"><dt className="text-muted">Came true</dt><dd className="m-0">{hit(row)}</dd></div>
               <div className="flex items-center justify-between gap-3"><dt className="text-muted">Brier, lower is better</dt><dd className="m-0"><Brier row={row} reference={data.reference_brier} /></dd></div>
               <div className="flex items-baseline justify-between gap-3"><dt className="shrink-0 text-muted">Against baseline</dt><dd className="m-0 min-w-0 text-right"><Against row={row} /></dd></div>
@@ -132,7 +145,7 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
               <tr data-row={row.key} className={cx("border-b border-line", row.is_baseline && "bg-bg")}>
                 <td className="w-7 px-1 py-1 align-top">{opener(row)}</td>
                 <th scope="row" className="min-w-48 px-2 py-1 text-left align-top font-normal"><Name row={row} /></th>
-                <td className="px-2 py-1 text-right align-top">{row.scored}</td>
+                <td className="px-2 py-1 text-right align-top whitespace-nowrap"><Scored row={row} /></td>
                 <td className="px-2 py-1 text-right align-top">{hit(row)}</td>
                 <td className="px-2 py-1 align-top"><Brier row={row} reference={data.reference_brier} /></td>
                 <td className="max-w-[26rem] min-w-52 px-2 py-1 align-top"><Against row={row} /></td>

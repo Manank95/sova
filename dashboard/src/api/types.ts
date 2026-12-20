@@ -178,3 +178,17 @@ export type ProposalOut = Schemas["ProposalOut"];
 export type ProposalsOut = Schemas["ProposalsOut"];
 export type ResearchRunBody = Schemas["ResearchRunBody"];
 export type ResearchRunOut = Schemas["ResearchRunOut"];
+
+// ---- owner memory (M4). A note's `text`, `reason` and evidence labels may be model-written
+// (an agent proposed it): render them as text only, isolated where they sit in our sentences.
+export type MemoryOut = Schemas["MemoryOut"];
+export type MemoriesOut = Schemas["MemoriesOut"];
+export type MemoryScope = Schemas["MemoryScope"];
+export type MemoryCounts = Schemas["MemoryCounts"];
+export type MemoryCreate = Schemas["MemoryCreate"];
+export type MemoryEdit = Schemas["MemoryEdit"];
+export type MemoryAccept = Schemas["MemoryAccept"];
+export type MemoryReason = Schemas["MemoryReason"];
+export type MemoryKind = MemoryOut["kind"];
+export type MemoryStatus = MemoryOut["status"];
+export type ChainOwnerNote = Schemas["ChainOwnerNote"];

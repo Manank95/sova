@@ -6,7 +6,9 @@ Layout, in the order the provider renders it (tools, system, messages):
 2. the `agent.chat` skill, flagged for prompt caching: identical for every turn of
    every user, so after the first call it is read from the cache;
 3. a short `viewer` block (who is asking, hidden amounts, plan delay, today's date) and
-   the `memories` block, which M4 fills. Not cached: they differ per user and per day;
+   the `memories` block (the user's active owner notes for `all` and `chat`, P5 M4).
+   Not cached, after the skill's cache breakpoint: they differ per user and per day, and
+   a note added or deleted must not cost the cached prefix;
 4. earlier turns of the session as plain user / assistant text. Tool output of earlier
    turns is NOT replayed: an assistant answer carries its sources line instead;
 5. the user's message, preceded by a labelled `page_context` block when the dashboard
@@ -24,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from sova.api.v1.access import Principal, intelligence_delay
 from sova.api.v1.schemas import ChatContext, ChatRef
+from sova.intelligence import memories
 from sova.intelligence.skills import load_skills
 from sova.models import ChatMessage
 
@@ -124,10 +127,18 @@ def skill_text(session: Session, key: str) -> tuple[str, str | None]:
     return path.read_text(), None
 
 
-def memory_block(session: Session, p: Principal) -> str:
-    """The owner's active memories as a labelled block. P5 M4 fills this; until then the
-    block is present and empty, so the skill's reference to it is true."""
-    return "<memories>\n(none yet)\n</memories>"
+def memory_block(session: Session, p: Principal) -> memories.Injected:
+    """The user's active owner notes for chat as a labelled block, and their ids for the
+    turn's run. With none (or no memory on the plan) the block is present and says so,
+    exactly as before memory existed, so the skill's reference to it stays true."""
+    if not p.has_memory:
+        return memories.Injected(text=memories.EMPTY_CHAT_BLOCK)
+    found = memories.inject(session, p.user.id, "chat")
+    if found.text:
+        return found
+    return memories.Injected(
+        text=memories.EMPTY_CHAT_BLOCK, left_out=found.left_out, refused=found.refused
+    )
 
 
 def viewer_block(p: Principal, actions: str, now: datetime | None = None) -> str:

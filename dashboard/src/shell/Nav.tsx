@@ -3,7 +3,7 @@ import { cx, Icon, Menu, MenuItem, Tooltip } from "../ui";
 import { useChatUi } from "./chat/ChatUi";
 import { useMe } from "./MeContext";
 import { destinationsFor, PHONE_TABS, type Destination } from "./nav";
-import { useOpenProposals } from "./proposals/useOpenProposals";
+import { useOpenNotes, useOpenProposals } from "./proposals/useOpenProposals";
 
 function usePath(): string {
   return useRouterState({ select: (state) => state.location.pathname });
@@ -13,10 +13,11 @@ const ITEM = "flex items-center gap-2.5 rounded-control text-ui text-muted hover
 // The current page is marked by weight, the text colour and a bar; amber stays reserved.
 const CURRENT = "bg-raised font-semibold text-text";
 
-/** The number waiting at a destination: open proposals on Review, nothing elsewhere. */
+/** The number waiting at a destination: open proposals and proposed notes on Review. */
 function useWaiting(): (destination: Destination) => number {
   const proposals = useOpenProposals();
-  return (destination) => (destination.id === "review" ? proposals : 0);
+  const notes = useOpenNotes();
+  return (destination) => (destination.id === "review" ? proposals + notes : 0);
 }
 
 const waitingLabel = (destination: Destination, waiting: number) => (waiting > 0 ? `${destination.label}, ${waiting} waiting` : destination.label);

@@ -50,7 +50,7 @@ from sova.api.v1.schemas import (
     ScoreboardRow,
     ThemeRef,
 )
-from sova.intelligence.scorer import SCORING_GRACE
+from sova.intelligence.scorer import SCORING_GRACE, STEERED_KEY, is_steered, steered_clause
 from sova.models import (
     Agent,
     AgentRun,
@@ -299,9 +299,22 @@ def ledger_rows(
                 realized_direction=outcome.get("realized_direction"),
                 follower_position=(r.id in held) if held is not None else None,
                 theme=themes.get(str((r.attrs or {}).get("theme_id"))),
+                steered=is_steered(r.attrs),
+                # The notes are the owner's: only an admin is given their ids.
+                memory_ids=[str(i) for i in (r.attrs or {}).get(STEERED_KEY) or []]
+                if p.is_admin
+                else [],
             )
         )
     return out
+
+
+def _steered(value: str | None):
+    """The `steered` filter as SQL (None for `all`), or 422 for a value it is not."""
+    try:
+        return steered_clause(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _agent_id(session: Session, key: str) -> uuid.UUID:
@@ -337,6 +350,7 @@ def predictions_page(
     cursor: str | None = None,
     limit: int | None = None,
     now: datetime | None = None,
+    steered: str | None = None,
 ) -> LedgerPage:
     """The ledger. `registered_desc` (default): newest first, keyset paging on
     (registered_at, id) - one swarm registers several calls in one transaction, so they
@@ -383,6 +397,8 @@ def predictions_page(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="theme must be a theme id") from exc
         stmt = stmt.where(Prediction.attrs["theme_id"].astext == theme_id)
+    if (clause := _steered(steered)) is not None:
+        stmt = stmt.where(clause)
     # A cursor of the other order would silently page the wrong way: each order's
     # cursors carry its mark and the other's are refused.
     if cursor and cursor.startswith(HORIZON_CURSOR) != by_horizon:
@@ -607,10 +623,13 @@ def _unscored_counts(
     since: datetime | None,
     market: str | None,
     cutoff: datetime | None,
+    steered: str | None = None,
 ) -> dict[str, dict[str, int]]:
     """key -> {open, unscorable, other} for the live calls that have no visible score,
     with the scoreboard's own filters."""
     stmt = select(Prediction).where(*visible(cutoff)).options(*_LEAN)
+    if (clause := _steered(steered)) is not None:
+        stmt = stmt.where(clause)
     if cutoff is None:
         stmt = stmt.where(Prediction.status != "scored")
     if since is not None:
@@ -638,10 +657,16 @@ def _paired(
     since: datetime | None,
     market: str | None,
     cutoff: datetime | None,
+    steered: str | None = None,
 ) -> PairedDiff | None:
     """Subject Brier minus baseline Brier on the calls both scored (same instrument,
     same horizon end), summarised by `forecast_eval.paired_summary`. The rows are the
-    ones `calibration_table` counts under the same filters."""
+    ones `calibration_table` counts under the same filters; `steered` narrows the
+    subject's calls only (a code baseline is never shown notes)."""
+    clause = _steered(steered)
+    who = Prediction.agent_id.in_((subject, baseline))
+    if clause is not None:
+        who = or_(Prediction.agent_id == baseline, and_(Prediction.agent_id == subject, clause))
     stmt = (
         select(Prediction)
         .where(
@@ -649,7 +674,7 @@ def _paired(
             Prediction.status == "scored",
             Prediction.brier.is_not(None),
             Prediction.instrument_id.is_not(None),
-            Prediction.agent_id.in_((subject, baseline)),
+            who,
         )
         .options(*_LEAN)
     )
@@ -819,19 +844,33 @@ def scoreboard(
     since: datetime | None = None,
     market: str | None = None,
     now: datetime | None = None,
+    steered: str | None = None,
 ) -> ScoreboardOut:
+    """`steered` (`all` | `only` | `none`, P5 M4): the calls made with owner notes in the
+    prompt, or without them. `steered_n` per row counts the steered scored calls whatever
+    the filter, so a score that rests on notes is never mistaken for the agent's own."""
     from sova.intelligence.scorer import calibration_table
 
     now = now or datetime.now(UTC)
     since = _aware(since)
     market = (market or "").strip().upper()[:40] or None
     cutoff = visible_before(p, now)
+    _steered(steered)
     table = {
         r[by]: r
-        for r in calibration_table(session, group_by=by, as_of=cutoff, market=market, since=since)
+        for r in calibration_table(
+            session, group_by=by, as_of=cutoff, market=market, since=since, steered=steered
+        )
         if r[by]
     }
-    unscored = _unscored_counts(session, by, since, market, cutoff)
+    steered_n = {
+        r[by]: int(r["n"])
+        for r in calibration_table(
+            session, group_by=by, as_of=cutoff, market=market, since=since, steered="only"
+        )
+        if r[by]
+    }
+    unscored = _unscored_counts(session, by, since, market, cutoff, steered)
     notes: list[str] = []
     agent_ids: dict[str, uuid.UUID] = {}
     followed: dict[str, FollowedPnl] = {}
@@ -870,7 +909,9 @@ def scoreboard(
             theirs = table.get(other)
             paired = None
             if key in agent_ids and other in agent_ids:
-                paired = _paired(session, agent_ids[key], agent_ids[other], since, market, cutoff)
+                paired = _paired(
+                    session, agent_ids[key], agent_ids[other], since, market, cutoff, steered
+                )
             beside.append(
             )
         rows.append(
@@ -888,6 +929,7 @@ def scoreboard(
                 baselines=beside,
                 followed=followed.get(key),
                 evidence=_evidence(session, key, by, scored, agent_ids, since_tables, cutoff),
+                steered_n=steered_n.get(key, 0),
             )
         )
     rows.sort(key=lambda r: (r.brier is None, r.brier if r.brier is not None else 0.0, r.key))
@@ -898,6 +940,11 @@ def scoreboard(
         )
     if cutoff is not None:
         notes.append("this plan reads calls with a delay: later calls and scores are not counted")
+    if steered in ("only", "none"):
+        notes.append(
+            "evidence thresholds and the paper P&L of followed calls count every call, "
+            "whatever the owner-notes filter"
+        )
     return ScoreboardOut(
         by=by,  # type: ignore[arg-type]
         as_of=now,
@@ -908,6 +955,7 @@ def scoreboard(
         rows=rows,
         delayed_until=cutoff,
         notes=notes,
+        steered=steered or "all",  # type: ignore[arg-type]
     )
 
 
@@ -919,8 +967,10 @@ def calibration(
     since: datetime | None = None,
     market: str | None = None,
     now: datetime | None = None,
+    steered: str | None = None,
 ) -> CalibrationOut:
-    """One row of `calibration_table`: the reliability bins of an agent or a strategy."""
+    """One row of `calibration_table`: the reliability bins of an agent or a strategy,
+    of every call or (`steered`) of those made with or without owner notes."""
     from sova.intelligence.scorer import calibration_table
 
     if bool(agent) == bool(strategy):
@@ -932,11 +982,12 @@ def calibration(
     since = _aware(since)
     market = (market or "").strip().upper()[:40] or None
     cutoff = visible_before(p, now)
+    _steered(steered)
     stats = next(
         (
             r
             for r in calibration_table(
-                session, group_by=by, as_of=cutoff, market=market, since=since
+                session, group_by=by, as_of=cutoff, market=market, since=since, steered=steered
             )
             if r[by] == key
         ),
@@ -954,4 +1005,5 @@ def calibration(
         bins=[CalibrationBin(**b) for b in stats["reliability"]] if stats else [],
         reference_brier=REFERENCE_BRIER,
         delayed_until=cutoff,
+        steered=steered or "all",  # type: ignore[arg-type]
     )

@@ -1185,7 +1185,7 @@ def test_chat_http_reads_and_refusals_write_nothing():
     tools = client.get("/api/v1/chat/tools").json()
     tiers = {t["name"]: t["tier"] for t in tools}
     assert tiers["book_summary"] == "read" and tiers["propose_action"] == "propose"
-    assert tiers["launch_research"] == "launch" and "propose_memory" not in tiers
+    assert tiers["launch_research"] == "launch" and tiers["propose_memory"] == "propose"
     assert not {"set_bounds", "set_risk_limit", "promote"} & set(tiers)
 
     missing = str(uuid.uuid4())
