@@ -972,6 +972,14 @@ themes, entities stay text; `sova service install` is a cron watchdog for the ho
 design skill is installed (B68), the verifier audits the screenshots; view-as is exercised on
 the test database, the owner adds the first real person from the new screen.
 
+Owner, later on 2026-12-20: the defaults stand. **The Access screen moves to P6** (one user
+and no logins until then): M7 builds `sova users list|add|access` and keeps view-as; item 2 of
+the backend half shrinks to the CLI plus `GET /access/options`, and item 1 of the dashboard half
+to the Settings shell, Display and the banner detail. **Operations gets its screen.** **Semantic
+search is not built in M7** (item 4 of each half and the HNSW index drop out; ledger B75).
+The map flow layer is skipped (R76; the wider relationship idea is B74). The weekly review is
+switched on (R75).
+
 Backend half (`backend/**`, `compose.yaml`, `Makefile`, `scripts/**`), contract first, then
 `make api-types`:
 1. Migration 0018: index on `memories.supersedes_id`; `memories.scope` default `chat`; partial
