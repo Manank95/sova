@@ -951,6 +951,71 @@ scripts; the full-screen chat dock under 1024 px is not modal (M7 phone pass); a
 over 150 s inside one tool can be marked abandoned (its late finish is harmless; a real fix
 needs a heartbeat column). Open items are in the ledger as B71-B73.
 
+## M7 plan (inventory 2026-12-20; nothing built yet)
+
+What exists already: every Display set of §7.4 (mode, three palettes, fonts, radius, density,
+ticker; `SettingsDisplay.tsx`), stored in `localStorage` only; view-as end to end (header,
+banner, user menu, palette); `GET /me`, `/plans`, `/users`, `POST /users`,
+`PATCH /users/{id}/access` with validation and audit; `GET /ops/health`. `/ops` and
+`/settings/access` are placeholders. The live book has one user, no `user_access` row, plans
+`owner` and `family`. `intelligence.semantic_search` is stored in the plans and read by no
+code; there is no vector index (events 128,027 of 128,439 embedded, themes 58 of 58, entities
+0 of 71). systemd user services are not available on this host (lessons/0014). Next migration
+is 0018.
+
+Defaults taken where the owner has not said otherwise (each is the owner's to change):
+edit the `family` plan and per-user overrides, no new plans; semantic search over events and
+themes, entities stay text; `sova service install` is a cron watchdog for the host gateway
+(`@reboot` and `*/5`, a pause file, like `scripts/worker-watchdog.sh`), not a compose service;
+`sova gateway` starts the `db` container itself and says so; `/api/v0` is removed except
+`/health` and `/version` once the forecast routes have a v1 home (closes B71); no third-party
+design skill is installed (B68), the verifier audits the screenshots; view-as is exercised on
+the test database, the owner adds the first real person from the new screen.
+
+Backend half (`backend/**`, `compose.yaml`, `Makefile`, `scripts/**`), contract first, then
+`make api-types`:
+1. Migration 0018: index on `memories.supersedes_id`; `memories.scope` default `chat`; partial
+   index `chat_messages (session_id) WHERE status='running'`; `chat_sessions.read_untrusted_at`;
+   a heartbeat column on the running chat message (B73); `users.display` JSONB; HNSW on
+   `events.embedding` built CONCURRENTLY in its own step (lessons/0013); `audit_log (action, ts)`.
+2. Access: `PATCH /users/{id}` `{display_name?, is_active?, reason}`; `UserWithAccess.grants`
+   `[{portfolio_id, portfolio_name, scope, created_at}]`; `PUT` / `DELETE
+   /users/{id}/grants/{portfolio_id}` (`{scope: "view", reason}`; delete sets `revoked_at`);
+   `PATCH /plans/{key}` `{name?, capabilities?, reason}` (`owner` refused); `GET /access/options`
+   `{grantable: [{key, label, contains}], admin_only: [{key, reason}], report_kinds, limits}`.
+   All admin, refused under view-as, audited. `sova users list|add|access`.
+3. Display: `Me.display {mode, palette, font, radius, density, ticker} | null`; `PUT /me/display`
+   (own row only, 403 under view-as, not audited).
+4. Search: `GET /search?mode=text|semantic`; `SearchOut.mode` widened; `SearchHit.distance`;
+   403 without `intelligence.semantic_search`; events and themes, with the plan delay and the
+   folded-copy filter (`hnsw.iterative_scan`); one usage record per query with the user
+   (about $0.0000004 a query on Titan v2; check the gateway process can reach Bedrock).
+5. Ops (admin): `GET /ops/jobs`, `/ops/jobs/{key}/runs`, `/ops/doctor` (no model probe, cached
+   60 s), `/ops/cost?range=&by=agent|model|day|user`, `/ops/budget`, `/ops/agents`,
+   `/ops/data-quality`, `/ops/audit-log` (filters, keyset paging). Admin search kinds of §6.8.
+6. `limit` on `GET /themes`; `within_quota`; B72 (Desk target and loss-limit denominator read
+   the effective target).
+7. Gateway: database autostart; `sova service install|remove|status`.
+
+Dashboard half (`dashboard/**`):
+1. Settings shell with Display and Access; the Access page (people, add person, section
+   switches, report kinds, hide amounts with the sentence that percentages and one known figure
+   give amounts back, plan and overrides, greyed admin-only rows with the reason, "View as" per
+   row); the banner says what the person has.
+2. Display loaded from `Me.display`, saved with `PUT /me/display`, `localStorage` kept as the
+   before-paint cache; a real chart in the preview; palette entries for palette, font, density.
+3. Operations page: Jobs with run history, Doctor, Cost, Data quality, Audit log, Activity with
+   filters; the job search hit opens there.
+4. Semantic toggle in the palette, shown only with the entitlement.
+5. Phone pass: the chat dock under 1024 px becomes modal; tables beside the docked chat at
+   1440 px; phone and 800 / 1200 shots for display, intelligence, ops and access; every phone
+   shot read; `GroupedTable`, `VirtualTable` and `PositionsGrid` on a phone; chat session
+   rename and "still writing".
+
+Then a fresh-context verifier per half with the standing checklist (portfolio scoping, amounts
+in free text, numbers against the ledger, each control read to the end, nothing written or left
+running) plus lessons/0034's sibling-path rule, gates, screenshots, docs, lesson, commit.
+
 ## 14. Still open for the owner
 
 1. Which flow sources (§9) are worth an adapter. Evaluated at M6
