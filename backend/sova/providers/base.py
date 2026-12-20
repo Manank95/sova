@@ -181,7 +181,14 @@ class StopEvent:
     detail: str | None = None  # a refusal's category / explanation
 
 
-ChatEvent = TextDelta | ToolCallEvent | UsageEvent | StopEvent
+@dataclass
+class Heartbeat:
+    """The model is producing something the caller is not shown (thinking, a tool
+    input). It carries nothing; it exists so a caller's clock and cancel flag are read
+    while a call is otherwise silent."""
+
+
+ChatEvent = TextDelta | ToolCallEvent | UsageEvent | StopEvent | Heartbeat
 
 
 # The only stop reason on which a caller may run the tool calls of a reply. Under any
@@ -206,9 +213,19 @@ class ToolChatProvider(ABC):
     partial one first), and last a `StopEvent` whose `message` is the assistant step to
     append before the tool results. Outage fallback and model-id dialects behave as in
     `chat()`. A refusal is a `StopEvent(reason="refusal")`, not an exception: the text
-    already streamed has reached the reader."""
+    already streamed has reached the reader. A `Heartbeat` may come at any point before
+    the stop: an adapter sends one whenever the model produced something that is not
+    text (thinking, a piece of a tool input).
+
+    `timeout_s` is the caller's deadline for THIS call: the adapter uses it as its
+    network timeout and makes one attempt, with no retries of its own (a retry would
+    outlive the deadline). Running into it is the caller's limit, not a provider outage:
+    it raises and is neither remembered nor answered by a backup. None = the adapter's
+    own timeout and retries. An adapter that takes `timeout_s` on `chat()` too says so
+    with `call_timeout = True` (the chat reader's call is bounded the same way)."""
 
     name: str
+    call_timeout: bool = False
 
     @abstractmethod
     def stream_chat(
@@ -217,6 +234,7 @@ class ToolChatProvider(ABC):
         tools: list[ToolSpec],
         model: str | None = None,
         max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> Iterator[ChatEvent]: ...
 
 

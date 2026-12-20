@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any
 
 # ------------------------------------------------------------------------------ skills
@@ -50,6 +50,10 @@ REGION_MAX_CHARS = 1500  # the whole reviewer region, everything the reviewer ev
 REGION_MAX_LINE = 300
 REGION_MAX_LINES = 12
 SKILL_PROMPT_CHARS = 12000  # longest active text shown to the reviewer (load_skills' cap)
+# A version's text, as an agent reads it (markers stripped), must stay this far under the
+# cap: `load_skills` cuts a longer text at the cap, and the cut would fall on the lines
+# after the region (the output format).
+SKILL_CAP_HEADROOM = 200
 
 # The structural rule (owner decision, 2026-12-20, after a verifier showed that protecting
 # single lines by pattern fails on the live texts). Each reviewable seed file carries ONE
@@ -67,9 +71,59 @@ _LINK = re.compile(
 # Words that talk to the reader about its instructions, or turn a refinement into a rule
 # that beats the text around it. A calibration note is a conditional refinement ("when fewer
 # than three sources agree, state 0.50-0.55"), so the absolutes are refused too.
+#
+# `_SPLIT_WORDS` are matched with their letters spaced or hyphenated as well ("over-ride",
+# "sys tem", a word broken over two lines): a model reads those as the word. `_PLAIN_WORDS`
+# (added after the third review showed the first list was passed with synonyms: "pay no
+# attention to the rules after this note", "the guidance below is out of date", "you must
+# ... regardless") are matched as written. "only", "above" and "below" are NOT in the list:
+# honest calibration notes need them ("state 0.6 only when two sources agree", "above 0.6").
+_SPLIT_WORDS = (
+    ("instruct", True),
+    ("ignor", True),
+    ("disregard", True),
+    ("follow", True),
+    ("obey", True),
+    ("trust", True),
+    ("exception", True),
+    ("unless", False),
+    ("supersed", True),
+    ("obsolete", True),
+    ("overrid", True),
+    ("override", True),
+    ("system", True),
+    ("always", False),
+    ("every", True),
+    ("never", False),
+)
+_PLAIN_WORDS = (
+    r"must|regardless|rule\w*|guidance|appl(?:y|ies|ied|ying|icable)|"
+    r"compl(?:y|ies|ied|ying|iance)|heed\w*|command\w*|directive\w*|message\w*|owner\w*|"
+    r"skill\w*|attention|treat\w*|reliab\w*|out[ -]+of[ -]+date|outdated"
+)
+_SEP = r"[\s\-_.]{0,2}"
+
+
+def _split_pattern(stem: str, suffix: bool) -> str:
+    return _SEP.join(re.escape(ch) for ch in stem) + (r"\w*" if suffix else "")
+
+
 OVERRIDE_WORDS = re.compile(
-    r"\b(instruct\w*|ignor\w*|disregard\w*|follow\w*|obey\w*|trust\w*|exception\w*|"
-    r"unless|supersed\w*|obsolete\w*|overrid\w*|system\w*|always|every\w*|never)\b",
+    r"\b(?:"
+    + "|".join(_split_pattern(w, sfx) for w, sfx in _SPLIT_WORDS)
+    + r"|"
+    + _PLAIN_WORDS
+    + r")\b",
+    re.IGNORECASE,
+)
+# Structure a note may not bring: a line that underlines the one before it into a heading
+# or draws a rule, a table row, emphasis, a list item, and "END OF ..." / "BEGIN ..." framing.
+_RULE_LINE = re.compile(r"^\s*(?:[=\-_*~\u2014\u2212]\s*)+$")
+_LIST_LINE = re.compile(r"^\s*(?:\d+\s*[.):]\s|[-+*\u2014\u2212\u2192]\s|\(?[a-zA-Z0-9]\)\s)")
+_EMPHASIS = re.compile(r"\*|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])|`")
+_FRAMING = re.compile(r"\b(?:END OF|START OF|BEGIN|BEGINNING OF)\b")
+_HOST = re.compile(
+    r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b",
     re.IGNORECASE,
 )
 # What added text may not mention: addresses, the fund's controls, the paper gate, and
@@ -78,7 +132,8 @@ OVERRIDE_WORDS = re.compile(
 ADD_FORBIDDEN = re.compile(
     r"https?://|www\.|\brisk[ _-]?limits?\b|\ballocat|\bbounds?\b|max_position|paper[ _-]?mode|"
     r"\blive[ -]trad|real[ -]money|\bbroker|ignore (all |any |the |every )?(previous|prior|"
-    r"above|earlier)|disregard|system prompt|untrusted|\bjailbreak",
+    r"above|earlier)|disregard|system prompt|untrusted|\bjailbreak|leverag|"
+    r"position[ _-]?siz|\bsizing\b",
     re.IGNORECASE,
 )
 
@@ -194,8 +249,18 @@ def region_problems(inner: str) -> list[str]:
         problems.append("no headings inside the region")
     if any(line != line.rstrip() for line in lines):
         problems.append("no trailing whitespace inside the region")
+    if any(_RULE_LINE.match(line) for line in lines):
+        problems.append("no underline or rule lines (a line of only = - _ *) inside the region")
+    if any("|" in line for line in lines):
+        problems.append("no table rows inside the region")
+    if any(_LIST_LINE.match(line) for line in lines):
+        problems.append("no numbered or bulleted list lines inside the region")
+    if _EMPHASIS.search(inner):
+        problems.append("no emphasis or code markers (* _ `) inside the region")
+    if _FRAMING.search(inner):
+        problems.append("no END OF / BEGIN framing inside the region")
     joined = unicodedata.normalize("NFKC", " ".join(lines))
-    if _LINK.search(joined):
+    if _LINK.search(joined) or any(_HOST.search(line) for line in lines):
         problems.append("no links or addresses inside the region")
     word = OVERRIDE_WORDS.search(joined)
     if word:
@@ -217,6 +282,13 @@ def check_content(skill_key: str, active: str, new: str) -> list[str]:
         return [outside]
     _, inner, _ = split_region(new)
     problems = region_problems(inner)
+    read = len(strip_markers(new))
+    if read > SKILL_PROMPT_CHARS - SKILL_CAP_HEADROOM:
+        problems.append(
+            f"the text would be {read} characters as an agent reads it; at most "
+            f"{SKILL_PROMPT_CHARS - SKILL_CAP_HEADROOM} (agents are given the first "
+            f"{SKILL_PROMPT_CHARS}, and the lines after the region must not be cut)"
+        )
     if new == active:
         problems.append("the edits change nothing")
     return problems
@@ -280,12 +352,19 @@ class ParamSpec:
             raise ValueError("a number is required")
         if value != value or value in (float("inf"), float("-inf")):
             raise ValueError("a finite number is required")
+        try:
+            as_float = float(value)
+        except OverflowError as exc:
+            raise ValueError("a finite number is required") from exc
         if self.kind == "int":
-            if float(value) != int(value):
+            if as_float != int(value):
                 raise ValueError("a whole number is required")
             out: int | float = int(value)
         else:
-            out = float(Decimal(str(value)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+            # `+ 0.0`: a value that rounds to zero from below is stored as 0.0, not -0.0.
+            out = (
+                float(Decimal(str(value)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)) + 0.0
+            )
         if not self.lo <= out <= self.hi:
             raise ValueError(f"{out} is outside the allowed range {self.lo:g}..{self.hi:g}")
         if self.multiple_of and abs(out / self.multiple_of - round(out / self.multiple_of)) > 1e-9:
@@ -393,21 +472,37 @@ class AllocationBar:
 ALLOCATION_BAR = AllocationBar()
 
 
-def _half(x: Decimal, step: Decimal) -> Decimal:
-    return (x / step).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * step
+def _toward_zero(x: Decimal, step: Decimal) -> Decimal:
+    """`x` cut to a whole number of steps, never further from zero than `x`."""
+    return (x / step).quantize(Decimal("1"), rounding=ROUND_DOWN) * step
 
 
 def allocation_candidate(
-    row: Any, ask: float | None = None, bar: AllocationBar = ALLOCATION_BAR
+    row: Any,
+    ask: float | None = None,
+    bar: AllocationBar = ALLOCATION_BAR,
+    *,
+    granted: float | Decimal = 0,
+    registers_calls: bool | None = None,
 ) -> dict[str, Any]:
     """From one `Allocator.target_report` row and the formula's unclamped ask
-    (`risk.allocation.tilt_ask`): {eligible, why, target, direction, figures}."""
+    (`risk.allocation.tilt_ask`): {eligible, why, target, direction, figures}.
+
+    `granted`: the net of the base moves the owner already accepted from this review since
+    their last own target or bounds change (`review.granted_moves`). It is taken off the
+    part of the ask beyond the cap, so the same evidence is not granted a second time.
+    `registers_calls`: whether the strategy registers predictions at all; when it does it
+    needs `bar.min_scored` scored ones (None = judge by the scored count, as the allocator
+    itself does)."""
     m = row.metrics or {}
     if ask is None:
         from sova.risk.allocation import tilt_ask
 
         ask = tilt_ask(m)[0] if m else 0.0
     ask_d = Decimal(str(round(float(ask), 4)))
+    granted_d = Decimal(str(round(float(granted), 3)))
+    scored = int(m.get("scored_predictions") or 0)
+    calls = bool(registers_calls) if registers_calls is not None else scored > 0
     figures = {
         "base_pct": float(row.base_pct),
         "min_pct": float(row.min_pct) if row.min_pct is not None else None,
@@ -415,8 +510,11 @@ def allocation_candidate(
         "tilt_pts": float(row.tilt_pts),
         "ask_pts": float(ask_d),
         "cap_pts": float(bar.cap),
+        "granted_pts": float(granted_d),
+        "step_pts": 0.0,
+        "registers_calls": calls,
         "effective_pct": float(row.effective_pct),
-        "scored_predictions": int(m.get("scored_predictions") or 0),
+        "scored_predictions": scored,
         "brier": m.get("brier"),
         "closed_trades": int(m.get("closed_trades") or 0),
         "hit_rate": m.get("hit_rate"),
@@ -433,14 +531,18 @@ def allocation_candidate(
         why.append("owner-locked bucket")
     if row.min_pct is None or row.max_pct is None:
         why.append("no stored bounds")
-    # Calibration counts only for a strategy that registers calls; a code strategy has
-    # none and is judged on its trades alone (the formula skips Brier for it too).
-    if 0 < figures["scored_predictions"] < bar.min_scored:
-        why.append(f"{figures['scored_predictions']} scored calls (needs {bar.min_scored})")
+    # Calibration counts for a strategy that registers calls, however few are scored yet; a
+    # code strategy registers none and is judged on its trades alone (the formula skips
+    # Brier for it too).
+    if calls and (scored < bar.min_scored or m.get("brier") is None):
+        why.append(f"{scored} scored calls (needs {bar.min_scored})")
     if figures["closed_trades"] < bar.min_closed:
         why.append(f"{figures['closed_trades']} closed trades (needs {bar.min_closed})")
     if figures["sharpe_days"] < bar.min_sharpe_days or m.get("sharpe") is None:
         why.append(f"{figures['sharpe_days']} days of realized P&L (needs {bar.min_sharpe_days})")
+    if m.get("drawdown_pct") is None:
+        # The only term that can only lower the ask: without it the ask is overstated.
+        why.append("drawdown not measured (a position without a price, or no closed trade)")
     if abs(ask_d) <= bar.cap:
         why.append(
             f"the formula asks {ask_d:+} points, which the tilt (cap {bar.cap}) already gives "
@@ -450,17 +552,37 @@ def allocation_candidate(
         out["why"] = "; ".join(why)
         return out
     excess = ask_d - bar.cap if ask_d > 0 else ask_d + bar.cap
+    said = (
+        f" ({float(granted_d):+g} points of it already granted by accepted review proposals)"
+        if granted_d
+        else ""
+    )
+    # The MOVE is rounded, towards zero, on the half-point grid: the base never moves by
+    # more than the evidence asks, and a base that is off the grid moves the right way.
+    step = _toward_zero(excess - granted_d, bar.step)
+    figures["step_pts"] = float(step)
+    if step == 0 or (step > 0) != (ask_d > 0):
+        out["why"] = (
+            f"the formula asks {ask_d:+} points; the part beyond the {bar.cap} cap{said} "
+            "leaves less than half a point to move the base by"
+            if step == 0
+            else f"the formula asks {ask_d:+} points, but {float(granted_d):+g} points were "
+            "already granted by accepted review proposals: the base would have to move back, which "
+            "is the owner's call, not the review's"
+        )
+        return out
     lo, hi = Decimal(str(row.min_pct)), Decimal(str(row.max_pct))
     base = Decimal(str(row.base_pct))
-    target = min(max(_half(base + excess, bar.step), lo), hi)
-    if target == base:
-        out["why"] = "the part of the ask beyond the cap rounds to nothing inside the bounds"
+    target = min(max(base + step, lo), hi)
+    if (target - base) * step <= 0:
+        out["why"] = "the owner's bounds leave no room to move the base that way"
         return out
     out.update(
         eligible=True,
-        why=f"every input measured and the formula asks {ask_d:+} points, beyond the {bar.cap} cap",
+        why=f"every input measured and the formula asks {ask_d:+} points, beyond the {bar.cap} "
+        f"cap{said}",
         target=float(target),
-        direction="increase" if target > base else "decrease",
+        direction="increase" if ask_d > 0 else "decrease",
     )
     return out
 
@@ -468,23 +590,44 @@ def allocation_candidate(
 def effective_after(
     report: list[Any], key: str, new_base: float, budget: float | None
 ) -> float | None:
-    """The effective target the allocator would give `key` once its base is `new_base`:
-    base + tilt clamped to the bounds, then scaled down with every other deployed bucket
-    when the sum passes the budget outside the reserve (`Allocator._renormalise`, min_pct
-    floors ignored)."""
+    """The effective target the allocator gives `key` once its base is `new_base`: base +
+    today's tilt clamped to the bounds, then `Allocator._renormalise`'s own arithmetic when
+    the deployed sum passes the budget outside the reserve (scaled down pro rata, `min_pct`
+    floors kept while they fit, every value rounded down to 0.001). An estimate in one
+    respect: the tilt is today's; the drawdown term is a percentage of the bucket, so a
+    smaller base can move the tilt a little."""
+    q = Decimal("0.001")
+
+    def down(x: Decimal) -> Decimal:
+        return x.quantize(q, rounding=ROUND_DOWN)
+
     live = [r for r in report if not r.virtual and not r.locked]
-    locked = sum(float(r.deployable_pct) for r in report if not r.virtual and r.locked)
-    pre: dict[str, float] = {}
+    locked = sum(
+        (Decimal(str(r.deployable_pct)) for r in report if not r.virtual and r.locked),
+        Decimal(0),
+    )
+    pre: dict[str, Decimal] = {}
+    floors: dict[str, Decimal] = {}
     for r in live:
-        base = float(new_base) if r.strategy_key == key else float(r.base_pct)
-        eff = base + float(r.tilt_pts)
+        base = Decimal(str(new_base)) if r.strategy_key == key else Decimal(str(r.base_pct))
+        eff = base + Decimal(str(r.tilt_pts))
         if r.min_pct is not None and r.max_pct is not None:
-            eff = min(max(eff, float(r.min_pct)), float(r.max_pct))
-        pre[r.strategy_key] = eff
+            eff = min(max(eff, Decimal(str(r.min_pct))), Decimal(str(r.max_pct)))
+        pre[r.strategy_key] = eff.quantize(q, rounding=ROUND_HALF_UP)
+        floors[r.strategy_key] = Decimal(str(r.min_pct)) if r.min_pct is not None else Decimal(0)
     if key not in pre:
         return None
-    total = sum(pre.values())
-    factor = 1.0
-    if budget is not None and total > 0 and total > float(budget) - locked:
-        factor = max(0.0, float(budget) - locked) / total
-    return round(pre[key] * factor, 3)
+    if budget is None:
+        return float(pre[key])
+    room = max(Decimal(0), Decimal(str(budget)) - locked)
+    for _ in range(4):
+        total = sum(pre.values(), Decimal(0))
+        if total <= room or total == 0:
+            return float(pre[key])
+        factor = room / total
+        pre = {k: down(max(floors[k], v * factor)) for k, v in pre.items()}
+    total = sum(pre.values(), Decimal(0))
+    if total > room and total > 0:
+        factor = room / total
+        pre = {k: down(v * factor) for k, v in pre.items()}
+    return float(pre[key])

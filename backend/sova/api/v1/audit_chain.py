@@ -386,7 +386,7 @@ def owner_notes(
     if not p.has_memory or not predictions:
         return []
     seen: list[tuple[str, str, str]] = []  # (memory id, run id, prediction id)
-    by_run: dict[uuid.UUID, str] = {}
+    by_run: dict[uuid.UUID, list[str]] = {}  # one run can register several calls
     for pred in predictions:
         attrs = pred.attrs or {}
         run = str(attrs.get("agent_run_id") or attrs.get("swarm_run_id") or "")
@@ -394,7 +394,7 @@ def owner_notes(
             seen.append((str(mid), run, str(pred.id)))
         if not attrs.get(RUN_KEY) and attrs.get("agent_run_id"):
             try:
-                by_run[uuid.UUID(str(attrs["agent_run_id"]))] = str(pred.id)
+                by_run.setdefault(uuid.UUID(str(attrs["agent_run_id"])), []).append(str(pred.id))
             except ValueError:
                 continue
     if by_run:
@@ -403,7 +403,7 @@ def owner_notes(
                 AgentRun.id.in_(list(by_run)), AgentRun.input.has_key(RUN_KEY)
             )
         ):
-            seen += [(str(mid), str(run_id), by_run[run_id]) for mid in ids or []]
+            seen += [(str(mid), str(run_id), pid) for pid in by_run[run_id] for mid in ids or []]
     wanted = set()
     for mid, _, _ in seen:
         try:

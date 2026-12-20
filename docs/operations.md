@@ -854,11 +854,13 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
 - **What it costs.** Each turn is one `agent_runs` row with the user, tokens and cost; it counts
   toward `SOVA_LLM_DAILY_BUDGET_USD` and is refused when the budget is used up. Caps per turn:
   `SOVA_CHAT_MAX_TOOL_CALLS` (8), `SOVA_CHAT_MAX_STEPS` (6), `SOVA_CHAT_MAX_OUTPUT_TOKENS` (1200),
-  `SOVA_CHAT_TURN_TIMEOUT_S` (90). `SOVA_CHAT_OWNER_MONTHLY_USD` (0 = no monthly limit for the
+  `SOVA_CHAT_TURN_TIMEOUT_S` (90; 1200 is the answer budget, the cap sent to the Anthropic API is
+  2,584 a call with thinking; the timeout is also each model call's own timeout). `SOVA_CHAT_OWNER_MONTHLY_USD` (0 = no monthly limit for the
   owner). `sova cost today --by agent` shows chat beside the other agents.
 - **Research launches** from the dashboard, chat or `sova mcp --allow-launch` are queued on the bus
   for the worker's swarm consumer (owner priority; the worker's expiry and storyline guard still
-  apply); at most `SOVA_RESEARCH_OWNER_DAILY_CAP` (6) per UTC day.
+  apply); at most `SOVA_RESEARCH_OWNER_DAILY_CAP` (6) per UTC day. A launch on an event triage
+  already queued raises that entry (owner priority, fresh age) instead of adding one.
 - **`sova mcp`** gives an MCP client (Claude Code, Kiro, a desktop app) the same tools over stdio as
   the owner; see README "sova mcp: what it exposes, and to whom". Every call writes an
   `mcp.tool_called` audit row.
@@ -897,6 +899,9 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
   input token uncached, the whole 8,000-token reply, one retry) is $0.013; at the Bedrock
   Haiku 4.5 rates about $0.07 a call. Parameter proposals add backtests (seconds each, no
   model call).
+- **Missed run.** `review.weekly.retry` fires hourly on Saturday 07:00-23:00 UTC and runs the
+  review only when no scheduled run started that day or the last one found the lock taken;
+  otherwise it writes nothing. Still one model call per ISO week.
 - **By hand.** `sova review weekly --estimate` (input size and the upper-bound cost, no model
   call), `sova review weekly --dry-run` (the model call; writes nothing but its own run, which
   carries the output), `sova review weekly` (writes the drafts).

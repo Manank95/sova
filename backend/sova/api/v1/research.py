@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from sova.api.v1 import news
@@ -40,6 +40,9 @@ TOPIC = "event.triaged"
 QUEUED_ACTION = "research.queued"
 OWNER_PRIORITY = 2.0  # triage priorities stay below about 1.3
 REQUESTER_KEY = "owner.request"
+# One owner launch at a time, in every process: the cap and the "already waiting" check
+# below read what earlier launches committed, so two launches must not read together.
+LAUNCH_LOCK = "research.owner_launch"
 
 
 def _event(session: Session, raw_id: str) -> Event:
@@ -78,33 +81,59 @@ def queue_swarm(
     now: datetime | None = None,
 ) -> MutationResult:
     """Queue one research swarm on a stored event for the worker. Admin only. Refused
-    (409) when the event is already waiting in the queue, or when today's LLM spend has
-    reached the daily budget and the budget is a hard stop (the worker would skip it);
-    refused (429, `research_daily_cap: ...`) when `SOVA_RESEARCH_OWNER_DAILY_CAP`
-    owner-requested launches were already queued today (UTC). The cap is here, in the
-    one function every door calls (REST, chat, MCP), so no door can go round it."""
+    (409) when an owner request for the event is already waiting in the queue, or when
+    today's LLM spend has reached the daily budget and the budget is a hard stop (the
+    worker would skip it); refused (429, `research_daily_cap: ...`) when
+    `SOVA_RESEARCH_OWNER_DAILY_CAP` owner-requested launches were already queued today
+    (UTC). The cap is here, in the one function every door calls (REST, chat, MCP), so no
+    door can go round it, and the whole function runs under one advisory lock held to the
+    end of the caller's transaction, so two launches at once cannot both pass it.
+
+    An event triage has already queued (a waiting message that is not the owner's) is not
+    refused: that message is raised in place - owner priority, marked owner-requested,
+    its age restarted - so the owner's request is the same queue entry, counts against
+    the cap, has one audit row and is found by `run_status` under the message's id."""
     from sova.intelligence.agents import ensure_agent, publish
     from sova.intelligence.cost import spend_today
     from sova.intelligence.triage import swarm_priority
 
     if not p.is_admin or p.viewing_as:
         raise HTTPException(status_code=403, detail="admin only")
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": LAUNCH_LOCK})
     now = now or datetime.now(UTC)
     event = _event(session, event_id)
-    waiting = session.execute(
-        select(AgentMessage.id)
-        .where(
-            AgentMessage.topic == TOPIC,
-            AgentMessage.processed_at.is_(None),
-            AgentMessage.body["event_id"].astext == str(event.id),
-        )
-        .limit(1)
-    ).scalar_one_or_none()
-    if waiting is not None:
+    queued = list(
+        session.execute(
+            select(AgentMessage)
+            .where(
+                AgentMessage.topic == TOPIC,
+                AgentMessage.processed_at.is_(None),
+                AgentMessage.body["event_id"].astext == str(event.id),
+            )
+            .order_by(AgentMessage.created_at)
+        ).scalars()
+    )
+    mine = next((m for m in queued if (m.body or {}).get("owner_requested")), None)
+    if mine is not None:
         raise HTTPException(
             status_code=409,
-            detail=f"this event is already waiting for a research slot (run {waiting})",
+            detail=f"this event is already waiting for a research slot (run {mine.id})",
         )
+    waiting = None
+    if queued:
+        # Triage queued it. Take the row, unless the worker's consumer holds it: then the
+        # swarm is starting now and there is nothing left to raise.
+        waiting = session.execute(
+            select(AgentMessage)
+            .where(AgentMessage.id == queued[0].id, AgentMessage.processed_at.is_(None))
+            .with_for_update(skip_locked=True)
+        ).scalar_one_or_none()
+        if waiting is None:
+            raise HTTPException(
+                status_code=409,
+                detail="the worker is starting research on this event right now "
+                f"(run {queued[0].id})",
+            )
     cap = int(settings.research_owner_daily_cap)
     used = launches_today(session, now)
     if used >= cap:
@@ -128,25 +157,38 @@ def queue_swarm(
     base = swarm_priority(
         importance, relevance, int((event.attrs or {}).get("source_count", 1) or 1)
     )
-    requester = ensure_agent(session, REQUESTER_KEY, "Owner research requests", "orchestrator")
-    message = publish(
-        session,
-        requester,
-        TOPIC,
-        {
-            "event_id": str(event.id),
-            "importance": round(importance, 2),
-            "market_relevance": round(relevance, 2),
-            "priority": round(OWNER_PRIORITY + base, 4),
-            "horizon": triage.get("horizon"),
-            "event_type": event.event_type,
-            "needs_human_review": news.flagged(event.attrs),
-            "owner_requested": True,
-            "requested_by": p.actor.id,
-            "requested_via": via,
-            "reason": reason.strip()[:500],
-        },
-    )
+    asked = {
+        "priority": round(OWNER_PRIORITY + base, 4),
+        "owner_requested": True,
+        "requested_by": p.actor.id,
+        "requested_via": via,
+        "reason": reason.strip()[:500],
+    }
+    raised_from = None
+    if waiting is not None:
+        # Triage's own message for this event: make it the owner's instead of a second
+        # one. A new dict, so the JSONB column is written; the age restarts so it does not
+        # expire as old news minutes after the owner asked.
+        message = waiting
+        raised_from = (message.body or {}).get("priority")
+        message.body = {**(message.body or {}), **asked}
+        message.created_at = now
+    else:
+        requester = ensure_agent(session, REQUESTER_KEY, "Owner research requests", "orchestrator")
+        message = publish(
+            session,
+            requester,
+            TOPIC,
+            {
+                "event_id": str(event.id),
+                "importance": round(importance, 2),
+                "market_relevance": round(relevance, 2),
+                "horizon": triage.get("horizon"),
+                "event_type": event.event_type,
+                "needs_human_review": news.flagged(event.attrs),
+                **asked,
+            },
+        )
     session.flush()
     entry = audit.record(
         session,
@@ -155,7 +197,13 @@ def queue_swarm(
         actor_id=p.actor.id,
         object_type="research_run",
         object_id=str(message.id),
-        after={"kind": "swarm", "event_id": str(event.id), "priority": message.body["priority"]},
+        before={"priority": raised_from} if waiting is not None else None,
+        after={
+            "kind": "swarm",
+            "event_id": str(event.id),
+            "priority": message.body["priority"],
+            "raised_in_place": waiting is not None,
+        },
         context={"via": via, "reason": reason.strip()[:500]},
     )
     session.flush()
@@ -190,6 +238,8 @@ def _swarm_run(session: Session, message: AgentMessage) -> AgentRun | None:
 
 def run_status(session: Session, p: Principal, settings: Settings, raw_id: str) -> ResearchRunOut:
     """Where an owner-requested research run stands. Admin only."""
+    if not p.is_admin:
+        raise HTTPException(status_code=403, detail="admin only")
     try:
         ident = uuid.UUID(raw_id)
     except ValueError as exc:

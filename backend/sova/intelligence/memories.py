@@ -97,12 +97,30 @@ _INVISIBLE = dict.fromkeys(
 )
 
 
+# Characters that render as nothing but are letters or symbols to Unicode (the Hangul
+# fillers, the Braille blank, the Khmer inherent vowels): a note made of them looks empty.
+_BLANK = dict.fromkeys([0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x17B4, 0x17B5, 0x034F], " ")
+_DROPPED = ("Cc", "Cf", "Zl", "Zp", "Co", "Cn", "Cs")  # controls, format, private use, unassigned
+
+
 def clean_text(text: str | None) -> str:
-    """A note as it is stored: one line of plain text. Control characters, direction and
-    zero-width marks removed; every run of whitespace (newlines too) one space."""
-    raw = (text or "").translate(_INVISIBLE)
-    raw = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in raw)
+    """A note as it is stored: one line of plain text, compatibility-normalised (NFKC), so
+    the length the write path checks is the length an agent is shown (`ﷺ` is 18
+    characters to a reader). Control, private-use and unassigned characters, direction and
+    zero-width marks and blank-rendering fillers removed; every run of whitespace
+    (newlines too) one space."""
+    raw = unicodedata.normalize("NFKC", (text or "").translate(_INVISIBLE))
+    raw = raw.translate(_INVISIBLE).translate(_BLANK)
+    raw = "".join(" " if unicodedata.category(ch) in _DROPPED else ch for ch in raw)
     return " ".join(raw.split())
+
+
+def visible_length(text: str | None) -> int:
+    """How many characters of a note a reader sees: the stored text without spaces and
+    without combining marks and variation selectors standing alone."""
+    return sum(
+        1 for ch in clean_text(text) if not ch.isspace() and unicodedata.category(ch)[0] != "M"
+    )
 
 
 # Letters of other scripts that look like Latin ones, as the rule reads them (Cyrillic and
@@ -431,15 +449,39 @@ def _governed(t: str, m: re.Match[str]) -> bool:
     return TARGET.match(after) is not None
 
 
+def _squeezed(t: str) -> tuple[str, set[int], set[int]]:
+    """`t` with every separator squeezed out, and where its words start and end in it."""
+    starts: set[int] = set()
+    ends: set[int] = set()
+    at = 0
+    for word in re.findall(r"[a-z0-9]+", t):
+        starts.add(at)
+        at += len(word)
+        ends.add(at)
+    return re.sub(r"[^a-z0-9]+", "", t), starts, ends
+
+
+def _whole(word: str, squeezed: str, starts: set[int], ends: set[int]) -> bool:
+    """Is `word` in the squeezed text as whole words? It must begin where a word begins
+    and end where one ends: "g o  l i v e" and "go.live" are "golive", "ago live" and
+    "Diego lives" are not."""
+    at = squeezed.find(word)
+    while at != -1:
+        if at in starts and at + len(word) in ends:
+            return True
+        at = squeezed.find(word, at + 1)
+    return False
+
+
 def _check(t: str) -> str | None:
     for rule in ALWAYS:
         for pattern in rule.patterns:
             if (m := pattern.search(t)) is not None:
                 return _refused(rule.category, m.group(0))
-    squeezed = re.sub(r"[^a-z0-9]+", "", t)
+    squeezed, starts, ends = _squeezed(t)
     for category, words in SQUEEZED_ALWAYS.items():
         for word in words:
-            if word in squeezed:
+            if _whole(word, squeezed, starts, ends):
                 return _refused(category, word)
     for rule in SUBJECTS:
         for pattern in rule.patterns:
@@ -477,9 +519,16 @@ def _refused(category: str, matched: str) -> str:
     return f'memory_refused:{category}: {WHY[category]} (it reads "{shown}")'
 
 
-def scope_refusal(scope: str | None) -> str | None:
-    """None for a scope some agent reads, else why it is refused."""
+OWN_SCOPE = "chat"  # the one scope whose reader is the note's own user
+
+
+def scope_refusal(scope: str | None, *, shared: bool = True) -> str | None:
+    """None for a scope some agent reads, else why it is refused. `shared` is whether the
+    writer's notes reach the shared agents (the owner's do): anyone else's notes are read
+    by their own chat only, so any other scope would be a note nobody reads."""
     s = (scope or "").strip()
+    if not s:
+        return "memory_scope: say who the note is for: 'chat', an agent key, or 'all'"
     if not re.fullmatch(SCOPE_PATTERN, s):
         return "memory_scope: a scope is 'all', 'chat', an agent key or a strategy key"
     if re.search(SCOPE_FORBIDDEN, s):
@@ -487,6 +536,11 @@ def scope_refusal(scope: str | None) -> str | None:
     if s not in READERS:
         readers = ", ".join(READERS)
         return f"memory_scope: no agent reads notes for '{s}'; the scopes are {readers}"
+    if not shared and s != OWN_SCOPE:
+        return (
+            f"memory_scope: your notes are read by your own chat only; use '{OWN_SCOPE}' "
+            "(the research agents read the owner's notes)"
+        )
     return None
 
 
@@ -564,18 +618,34 @@ def inject(
     tail = "</memories>"
     lines: list[str] = []
     ids: list[str] = []
+    said: set[str] = set()
     refused = left_out = 0
-    used = len(head) + len(tail) + 2
+    capped = False
+    empty = len(head) + len(tail) + 2
+    room = max_chars - 80  # the "not shown" line fits under the cap too
+    used = empty
     for row in rows:
         if refusal(row.text) is not None or scope_refusal(row.scope) is not None:
             refused += 1
             continue
+        same = fingerprint(row.text)
+        if same in said:
+            # The same words for `all` and for this reader: said once (the newer row).
+            continue
         line = _line(row)
-        if left_out or used + len(line) + 1 > max_chars - 80:  # room for the "left out" line
-            # Newest first, strictly: once one does not fit, every older note is left out,
-            # so a short old note never takes the place of a newer long one.
+        if empty + len(line) + 1 > room:
+            # A line that would not fit in an empty block (a row stored before the write
+            # path normalised its length): left out by itself, the notes after it are
+            # still read.
             left_out += 1
             continue
+        if capped or used + len(line) + 1 > room:
+            # Newest first, strictly: once one does not fit, every older note is left out,
+            # so a short old note never takes the place of a newer long one.
+            capped = True
+            left_out += 1
+            continue
+        said.add(same)
         lines.append(line)
         ids.append(str(row.id))
         used += len(line) + 1

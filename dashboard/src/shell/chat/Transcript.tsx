@@ -1,13 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { memo, useMemo, type ReactNode } from "react";
-import { proposalsQuery } from "../../api/queries";
 import type { ChatMessageOut, ChatPendingLaunch, ChatRef, ChatToolCall } from "../../api/types";
 import { humanize } from "../../lib/format";
-import { Button, Icon, Untrusted } from "../../ui";
+import { Button, Icon, InjectionFlag, Untrusted } from "../../ui";
 import { canControl } from "../controls";
 import { useMe } from "../MeContext";
 import { ProposalItem } from "../proposals/ProposalItem";
+import { useProposals } from "../proposals/useOpenProposals";
 import { ChatNote, SawNotes } from "../memory/ChatNote";
 import { ResearchRun } from "../research/ResearchRun";
 import { AnswerText } from "./AnswerText";
@@ -82,9 +81,10 @@ function Note({ children, action }: { children: ReactNode; action?: ReactNode })
 function ChatProposal({ id, summary, onOpen }: { id: string; summary: string; onOpen: (ref: ChatRef) => void }) {
   const me = useMe();
   const owner = canControl(me);
-  const { data, isPending } = useQuery({ ...proposalsQuery, enabled: owner });
+  const { items, list } = useProposals();
   if (!owner) return null;
-  const proposal = data?.items.find((item) => item.id === id);
+  const proposal = items?.find((item) => item.id === id);
+  const isPending = list.isPending;
   if (proposal) return <ProposalItem proposal={proposal} onOpenRef={onOpen} rejectLabel="Dismiss" />;
   return (
     <Note
@@ -96,7 +96,10 @@ function ChatProposal({ id, summary, onOpen }: { id: string; summary: string; on
     >
       {isPending ? "Loading the drafted proposal" : "A proposal was drafted"}
       {summary && ": "}
-      {summary && <Untrusted className="[overflow-wrap:anywhere]">{summary}</Untrusted>}. Nothing has changed; it waits for your decision.
+      {summary && <Untrusted className="[overflow-wrap:anywhere]">{summary}</Untrusted>}.{" "}
+      {/* Not in what this screen could read (the list failed, or it is older than the list
+          goes): whether it still waits is not known here, so it is not claimed. */}
+      {!isPending && "It is not in the list this screen could read; see Review for its state."}
     </Note>
   );
 }
@@ -180,6 +183,10 @@ function refsOf(stored: readonly ChatMessageOut[]): Map<number, ChatRef> {
   return refs;
 }
 
+/** The event behind a launch's summary was flagged by triage (`flagged` on the launch event
+ * and on the pending launch). */
+const flaggedOf = (launch: { flagged?: boolean | null } | null | undefined): boolean => launch?.flagged === true;
+
 /** A launch the server dropped, or one the server cannot have queued: no card either way. */
 const capped = (summary: string | null | undefined) => (summary ?? "").includes("research_daily_cap");
 
@@ -210,6 +217,9 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
     return stored.filter((message) => !covered.has(message.id));
   }, [stored, coveredKey]);
   const storedRefs = useMemo(() => refsOf(stored), [stored]);
+  // A closed turn's message is shown as the server stored it, never as it was typed: the
+  // server removes credential-like values before storing and says so in the message.
+  const storedText = useMemo(() => new Map(stored.map((message) => [message.id, message.content])), [stored]);
   const refs = new Map(storedRefs);
   for (const turn of live) {
     for (const ref of [...turn.tools.flatMap((tool) => tool.refs), ...turn.cited]) if (typeof ref.n === "number") refs.set(ref.n, ref);
@@ -232,7 +242,7 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
         const usage = turn.usage;
         return (
           <div key={turn.key} className="contents">
-            <UserTurn text={turn.userText} />
+            <UserTurn text={(turn.ids && storedText.get(turn.ids.user)) ?? turn.userText} />
             <Reply text={turn.text} tools={turn.tools} cited={turn.cited} refs={refs} onOpen={onOpen} writing={turn.end === "streaming"}>
               {turn.errors.map((error, index) => (
                 <p key={index} role="alert" className="m-0 flex items-start gap-1.5 rounded-control border border-line bg-raised px-2 py-1 text-ui">
@@ -251,13 +261,32 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
                 if (launch.status === "queued" && launch.run_id) return <ResearchRun key={index} id={launch.run_id} />;
                 if (launch.status === "needs_confirmation" && launch.token) {
                   const token = launch.token;
-                  return <LaunchCard key={index} summary={launch.summary ?? ""} since={pending?.token === token ? Date.parse(pending.created_at) : launch.at} active={isPending(token, turn)} onConfirm={() => onConfirmLaunch(token)} />;
+                  return <LaunchCard key={index} summary={launch.summary ?? ""} since={pending?.token === token ? Date.parse(pending.created_at) : launch.at} active={isPending(token, turn)} flagged={flaggedOf(launch) || (pending?.token === token && flaggedOf(pending))} onConfirm={() => onConfirmLaunch(token)} />;
+                }
+                if (launch.status === "expired") {
+                  return (
+                    <Note key={index}>
+                      <span data-launch-end="expired">That request ran out after 30 minutes; nothing was queued. Ask again.</span>
+                      {flaggedOf(launch) && (
+                        <>
+                          {" "}
+                          <InjectionFlag />
+                        </>
+                      )}
+                    </Note>
+                  );
                 }
                 return (
                   <Note key={index}>
                     The research was not queued{capped(launch.summary) && ": today's owner-requested research launches are used up; more are possible after 00:00 UTC"}
                     {launch.summary && ". The server said: "}
                     {launch.summary && <Untrusted className="[overflow-wrap:anywhere]">{launch.summary}</Untrusted>}.
+                    {flaggedOf(launch) && (
+                      <>
+                        {" "}
+                        <InjectionFlag />
+                      </>
+                    )}
                   </Note>
                 );
               })}
@@ -275,7 +304,7 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
         );
       })}
       {pending && !shownByTurn && !(lastLive && isOpen(lastLive)) && (
-        <LaunchCard summary={pending.summary} since={Date.parse(pending.created_at)} active onConfirm={() => onConfirmLaunch(pending.token)} />
+        <LaunchCard summary={pending.summary} since={Date.parse(pending.created_at)} active flagged={flaggedOf(pending)} onConfirm={() => onConfirmLaunch(pending.token)} />
       )}
     </div>
   );

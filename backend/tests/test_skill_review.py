@@ -27,6 +27,7 @@ from sova.api.v1.schemas import (
     ProposalAccept,
     ReasonBody,
     SkillActivateBody,
+    TargetBody,
 )
 from sova.intelligence import review
 from sova.intelligence import review_policy as policy
@@ -244,22 +245,24 @@ def test_the_trial_line_compares_the_new_version_with_the_last_calls_of_the_old(
     skill, v1, v2 = _staged(db_session, monkeypatch, agent=agent)
     inst = _inst(db_session)
     for i in range(45):  # the previous version: 45 scored calls, the last 40 count
-        _call(db_session, agent, inst, v1, brier=0.30 if i >= 40 else 0.244, days_ago=30 + i)
+        old = 0.30 if i >= 40 else (0.234 if i % 2 else 0.254)
+        _call(db_session, agent, inst, v1, brier=old, days_ago=30 + i)
     _activate(db_session, p, v2, str(v1.id))
     v2.promoted_at = datetime.now(UTC) - timedelta(days=10)  # it went into force 10 days ago
     db_session.flush()
     _call(db_session, agent, inst, v2, brier=0.9, days_ago=12)  # before that: not the trial's
-    for _ in range(12):
-        _call(db_session, agent, inst, v2, brier=0.231)
+    for i in range(12):
+        _call(db_session, agent, inst, v2, brier=0.221 if i % 2 else 0.241)
     _call(db_session, agent, inst, v2, brier=0, status="open")
     t = skill_review.detail(db_session, p, str(v2.id)).trial
     assert (t.scored, t.open, t.previous_version, t.previous_scored) == (12, 1, 1, 40)
     assert t.brier == pytest.approx(0.231) and t.previous_brier == pytest.approx(0.244)
     assert not t.ready and t.steered == 0
-    assert t.line == (
+    # The interval excludes zero, but 12 calls are not a trial yet: no verdict word.
+    assert t.ci90[1] < 0 and t.line == (
         "12 scored since activation: Brier 0.231 vs 0.244 for v1 over its last 40 "
-        "(different periods); difference -0.013, 90% interval -0.013 to -0.013: lower than "
-        "the previous version's (judge after 20)."
+        f"(different periods); difference -0.013, 90% interval {t.ci90[0]:+.3f} to "
+        f"{t.ci90[1]:+.3f} (judge after 20)."
     )
     assert t.diff == pytest.approx(-0.013) and t.paired is False
     row = {r.key: r for r in skill_review.list_skills(db_session, p).items}[skill.key]
@@ -270,6 +273,41 @@ def test_the_trial_line_compares_the_new_version_with_the_last_calls_of_the_old(
     assert mine[f"{skill.key} v2"].scored == 13 and mine[f"{skill.key} v1"].scored == 45
     assert mine[f"{skill.key} v2"].skill_version.status == "active"
     assert mine[f"{skill.key} v2"].agent == agent and board.by == "skill_version"
+    # Twenty scored calls: the trial can be judged, and now the line names the lower one.
+    for i in range(8):
+        _call(db_session, agent, inst, v2, brier=0.221 if i % 2 else 0.241)
+    t = skill_review.detail(db_session, p, str(v2.id)).trial
+    assert t.ready and t.scored == 20 and t.ci90[1] < 0
+    assert t.line.endswith(": lower than the previous version's.")
+
+
+def test_two_scored_calls_never_carry_a_verdict(db_session, monkeypatch):
+    """Two calls against forty: the line said "lower than the previous version's". The
+    interval now uses Student's t at the Welch degrees of freedom (wide when both sides are
+    small), and the word waits for the trial to be judgeable whatever the interval says: two
+    calls that happen to agree still give a narrow interval against forty."""
+    theirs = {"briers": [0.04, 0.09, 0.36, 0.49, 0.16, 0.25] * 7, "keys": []}
+    z = skill_review.difference({"briers": [0.04, 0.05] * 60, "keys": []}, theirs)
+    small = skill_review.difference({"briers": [0.04, 0.20]}, {"briers": [0.3, 0.5, 0.1]})
+    se = (0.0128 / 2 + 0.04 / 3) ** 0.5  # the two sample variances over their counts
+    assert (small["ci90"][1] - small["ci90"][0]) / (2 * se) > 2.2  # t at ~3 df, not 1.645
+    assert skill_review.t95(1) == 6.314 and skill_review.t95(10) == pytest.approx(1.812, abs=2e-3)
+    assert skill_review.t95(1e6) == pytest.approx(1.645, abs=1e-3) and z["ci90"][1] < 0
+    same = skill_review.difference({"briers": [0.2, 0.2], "keys": []}, {"briers": [0.3] * 5})
+    assert same == {"diff": -0.1, "ci90": None, "paired": False}  # no spread, no interval
+    p = _owner(db_session)
+    agent = f"trial.{uuid.uuid4().hex[:6]}"
+    skill, v1, v2 = _staged(db_session, monkeypatch, agent=agent)
+    inst = _inst(db_session)
+    for i in range(40):
+        _call(db_session, agent, inst, v1, brier=0.36 if i % 2 else 0.16, days_ago=30 + i)
+    _activate(db_session, p, v2, str(v1.id))
+    v2.promoted_at = datetime.now(UTC) - timedelta(days=10)
+    db_session.flush()
+    for brier in (0.04, 0.05):
+        _call(db_session, agent, inst, v2, brier=brier)
+    line = skill_review.detail(db_session, p, str(v2.id)).trial.line
+    assert "2 scored since activation" in line and "the previous version's" not in line
 
 
 def test_a_rollback_starts_the_trial_again_and_rechecks_a_drafted_text(db_session, monkeypatch):
@@ -470,13 +508,29 @@ def test_set_strategy_param_checks_the_allowlist_and_bounds_again(db_session, mo
     assert err.value.status_code == 409 and "live" in err.value.detail
 
 
-def test_accepting_an_allocation_proposal_runs_set_target(db_session, monkeypatch):
+WORST = {
+    "scored_predictions": 0,
+    "brier": None,
+    "closed_trades": 40,
+    "hit_rate": 0.1,
+    "sharpe": -3.0,
+    "sharpe_days": 60,
+    "drawdown_pct": 9.0,
+}  # the formula asks -4
+BEST = {"scored_predictions": 30, "brier": 0.15, "closed_trades": 40, "hit_rate": 0.65,
+        "sharpe": 1.2, "sharpe_days": 60, "drawdown_pct": 0.0}  # ... and here +4  # fmt: skip
+
+
+def _allocated(db, monkeypatch, metrics):
+    """A book whose strategy holds 10 % (bounds 5..15) and whose realized figures are
+    `metrics`: the allocator's report is built from the base stored NOW and those figures,
+    so the candidate, what was granted, the accept and `set_target` all run for real."""
     from sova.models import Allocation
+    from sova.risk.allocation import Allocator
     from tests.test_review_weekly import _target_row
 
-    s = _book(db_session)
-    p = _owner_of(db_session, s.portfolio)
-    db_session.add(
+    s = _book(db)
+    db.add(
         Allocation(
             portfolio_id=s.portfolio.id,
             strategy_id=s.row.id,
@@ -487,25 +541,44 @@ def test_accepting_an_allocation_proposal_runs_set_target(db_session, monkeypatc
             effective_from=datetime.now(UTC) - timedelta(days=1),
         )
     )
-    db_session.flush()
-    inputs = _inputs(db_session)
+    db.flush()
+    s.metrics = dict(metrics)
+
+    def report(self, portfolio, now, equity=None):
+        base = controls._owner_row(db, s.portfolio, s.row, datetime.now(UTC))
+        tilt, _ = self.tilt_from_metrics(s.metrics)
+        return [
+            _target_row(
+                strategy_key=s.row.key,
+                strategy_id=s.row.id,
+                base_pct=Decimal(base.target_pct),
+                tilt_pts=tilt,
+                metrics=s.metrics,
+                deployable_pct=Decimal(base.target_pct) + tilt,
+            )
+        ]
+
+    monkeypatch.setattr(Allocator, "target_report", report)
+    return s
+
+
+def _draft_allocation(db, s):
+    """What a review run does for the strategy: gather its candidate, draft the endorsement."""
+    inputs = _inputs(db)
     inputs.portfolio_id = str(s.portfolio.id)
-    cand = policy.allocation_candidate(
-        _target_row(strategy_key=s.row.key, tilt_pts=Decimal("-3")), ask=-4.0
-    )
-    inputs.allocation[s.row.key] = cand
-    inputs.add(
-        review.Fact(key=f"alloc:{s.row.key}", label="a", about=s.row.key, figures=cand["figures"])
-    )
+    review._allocation_facts(db, s.portfolio, inputs)
+    cand = inputs.allocation[s.row.key]
+    if not cand["eligible"]:
+        return cand, None
     out = review.apply_reply(
-        db_session,
+        db,
         inputs,
         _reply(
             allocations=[
                 {
                     "strategy": s.row.key,
-                    "direction": "decrease",
-                    "rationale": "drawdown",
+                    "direction": cand["direction"],
+                    "rationale": "the formula",
                     "evidence": [f"alloc:{s.row.key}"],
                 }
             ]
@@ -514,14 +587,102 @@ def test_accepting_an_allocation_proposal_runs_set_target(db_session, monkeypatc
         dry_run=False,
         evaluate=_no_eval,
     )
-    pid = out.allocations[0]["id"]
+    return cand, (out.allocations[0]["id"] if out.allocations else out.refused)
+
+
+def test_accepting_an_allocation_proposal_runs_set_target(db_session, monkeypatch):
+    s = _allocated(db_session, monkeypatch, WORST)
+    p = _owner_of(db_session, s.portfolio)
+    cand, pid = _draft_allocation(db_session, s)
+    assert cand["target"] == 9.0 and cand["figures"]["tilt_pts"] == -3
     item = {i.id: i for i in proposals.list_proposals(db_session, p, kind="allocation").items}[pid]
     assert item.kind == "allocation" and item.action == "set_target" and item.stale is False
     assert item.review.direction == "decrease" and item.review.figures["tilt_pts"] == -3
+    # The judge sentence says what the code does: the base at once, the tilt on top of it.
+    assert "sets the base target to 9.0% at once" in item.review.judge
+    assert "about 6.0% from then on" in item.review.judge  # 9 - 3, inside the bounds
     result = proposals.accept(db_session, p, pid, ReasonBody(reason="accept the formula"))
     entry = db_session.get(AuditLog, result.audit_id)
     assert entry.action == "allocation.changed" and "-> 9.000%" in result.detail
     assert db_session.get(Proposal, uuid.UUID(pid)).status == "accepted"
+
+
+def test_an_allocation_proposal_whose_evidence_moved_is_refused_at_accept(db_session, monkeypatch):
+    s = _allocated(db_session, monkeypatch, WORST)
+    p = _owner_of(db_session, s.portfolio)
+    _, pid = _draft_allocation(db_session, s)
+    s.metrics["closed_trades"] = 9  # a correction: the bar is no longer cleared
+    with pytest.raises(HTTPException) as err:
+        proposals.accept(db_session, p, pid, ReasonBody(reason="accept the formula"))
+    assert err.value.status_code == 409 and "no longer clears the bar" in err.value.detail
+    assert "9 closed trades (needs 10)" in err.value.detail
+    s.metrics.update(closed_trades=40, hit_rate=0.5, sharpe=-0.2)  # the ask is -2.2 now
+    with pytest.raises(HTTPException) as err:
+        proposals.accept(db_session, p, pid, ReasonBody(reason="accept the formula"))
+    assert err.value.status_code == 409 and "already gives in full" in err.value.detail
+    # Still eligible but for another target: refused too, with the formula's figure.
+    s.metrics.update(WORST)
+    assert review.allocation_stands(db_session, s.portfolio, s.row.key, 9.0) is None
+    why = review.allocation_stands(db_session, s.portfolio, s.row.key, 9.5)
+    assert why.startswith("the formula now gives 9.0%") and "not the 9.5%" in why
+    s.metrics.update(closed_trades=9)
+    assert db_session.get(Proposal, uuid.UUID(pid)).status == "proposed"
+    listed = proposals.list_proposals(db_session, p, kind="allocation").items
+    item = {i.id: i for i in listed}[pid]  # the list says so before the owner tries
+    assert item.stale and "9 closed trades (needs 10)" in item.stale_detail
+    assert controls._owner_row(db_session, s.portfolio, s.row, datetime.now(UTC)).target_pct == 10
+
+
+def test_the_same_evidence_is_not_granted_twice(db_session, monkeypatch):
+    """10 -> 11 on an ask of +4; the cool-down passes and the figures are the same: nothing
+    is offered again, because the base already holds the point. The owner's own change of
+    the target starts the count again."""
+    from sova.config import get_settings
+
+    s = _allocated(db_session, monkeypatch, BEST)
+    p = _owner_of(db_session, s.portfolio)
+    cand, pid = _draft_allocation(db_session, s)
+    assert (cand["target"], cand["direction"], cand["figures"]["granted_pts"]) == (
+        11.0,
+        "increase",
+        0,
+    )
+    proposals.accept(db_session, p, pid, ReasonBody(reason="accept the formula"))
+    assert review.granted_moves(db_session, s.row.key) == Decimal("1")
+    # 60 days on: the proposal's own cool-down is over ...
+    prop = db_session.get(Proposal, uuid.UUID(pid))
+    prop.decided_at = datetime.now(UTC) - timedelta(days=60)
+    db_session.flush()
+    later = datetime.now(UTC)
+    rows = [r for r in db_session.execute(select(Proposal).where(Proposal.id == prop.id)).scalars()]
+    assert rows[0].decided_at < review._repeat_window(get_settings(), later)
+    # ... and the candidate itself says no: base 11, ask +4, one point already granted.
+    from sova.risk.allocation import Allocator
+
+    row = Allocator(db_session).target_report(s.portfolio, later)[0]
+    again = review.allocation_candidate_for(db_session, row)
+    assert float(row.base_pct) == 11.0 and not again["eligible"]
+    assert "+1 points of it already granted" in again["why"]
+    assert again["figures"]["granted_pts"] == 1.0
+    # The owner sets the target themselves: their base now, nothing granted on top of it.
+    controls.set_target(
+        db_session, p, s.portfolio, s.row.key, TargetBody(target_pct=10.5, reason="my own view")
+    )
+    prop.decided_at = datetime.now(UTC) - timedelta(days=60)  # the grant came before it
+    db_session.flush()
+    assert review.granted_moves(db_session, s.row.key) == 0
+    row = Allocator(db_session).target_report(s.portfolio, datetime.now(UTC))[0]
+    assert review.allocation_candidate_for(db_session, row)["target"] == 11.5
+
+
+def test_the_review_does_not_draft_past_the_budget_or_the_bounds(db_session, monkeypatch):
+    s = _allocated(db_session, monkeypatch, BEST)
+    s.portfolio.reserved_capital = s.portfolio.initial_capital  # nothing is outside the reserve
+    db_session.flush()
+    cand, refused = _draft_allocation(db_session, s)
+    assert cand["eligible"] and isinstance(refused, list)
+    assert "the allocation control would refuse it" in refused[0]["why"]
+    assert "outside the reserve" in refused[0]["why"]
 
 
 # ----------------------------------------------------------- seed against the owner
@@ -578,6 +739,15 @@ def test_sova_seed_keeps_an_owner_activated_version_unless_forced(db_session, se
     assert (v[2].status, v[3].status) == ("active", "staged")
     assert "held_back" in v[3].evaluation and v[3].promoted_at is None
     assert _seed(db_session).skill_versions_created == 0  # staged once, not again
+    # A seed text the owner rejected is never activated, forced or not.
+    v[3].status = "rejected"
+    db_session.flush()
+    turned_down = _seed(db_session, force=True)
+    v = _versions(db_session, key)
+    assert (v[2].status, v[3].status) == ("active", "rejected")
+    assert "which was rejected; not activated" in turned_down.notes[0]
+    v[3].status = "staged"
+    db_session.flush()
     forced = _seed(db_session, force=True)
     v = _versions(db_session, key)
     assert (v[2].status, v[3].status) == ("retired", "active") and forced.notes
@@ -614,7 +784,7 @@ def test_the_doctor_does_not_call_an_owner_choice_drift(db_session, seed_dir, mo
     draft = SkillVersion(
         skill_id=v1.skill_id,
         version=2,
-        content=policy.apply_edits(key, SKILL_TEXT, [{"find": "", "replace": "4. Round."}]),
+        content=policy.apply_edits(key, SKILL_TEXT, [{"find": "", "replace": "Round to 0.05."}]),
         params={},
         status="staged",
         evaluation={"origin": review.ORIGIN},

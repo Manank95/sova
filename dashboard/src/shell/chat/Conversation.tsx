@@ -173,7 +173,7 @@ export function Conversation({ onNavigate, pageContext = true }: ConversationPro
         {/* A new node per turn, so the same words are announced again for the next reply. */}
         {announced && <span key={announced.key}>{announced.text}</span>}
       </p>
-      <Composer busy={busy} stopping={last?.end === "stopping"} empty={empty} context={pageContext ? context : null} focusKey={ui.asked} onSend={(text, sent) => send(text, sent)} onStop={() => id && last && isOpen(last) && store.stop(id)} />
+      <Composer busy={busy} stopping={last?.end === "stopping"} starting={id === null && busy} empty={empty} context={pageContext ? context : null} focusKey={ui.asked} onSend={(text, sent) => send(text, sent)} onStop={() => id && last && isOpen(last) && store.stop(id)} />
       <UsageFooter />
     </div>
   );

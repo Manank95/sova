@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from sova.api.v1.access import Principal
 from sova.api.v1.schemas import ChatUsage
@@ -46,6 +46,9 @@ def month_spend(
     now = now or datetime.now(UTC)
     rows = session.execute(
         select(AgentRun, Agent.default_model)
+        .options(  # what pricing reads; not the run's input, error and timestamps
+            load_only(AgentRun.output, AgentRun.tokens_in, AgentRun.tokens_out)
+        )
         .join(Agent, Agent.id == AgentRun.agent_id)
         .where(
             Agent.key == CHAT_AGENT,

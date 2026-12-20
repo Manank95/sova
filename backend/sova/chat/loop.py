@@ -14,8 +14,16 @@ Caps, all hard (config `SOVA_CHAT_*`): model calls per turn, tool calls per turn
 tokens per model call, wall-clock seconds per turn. When one is reached the model is
 told and gets one more call to answer with what it has.
 
+Clock: the turn's deadline is read on every event of a model call (the adapters send a
+`Heartbeat` while the model thinks or writes a tool input, so a silent call is still
+checked), around every tool and around the reader. Each model call and each reader call
+is given what is left of the turn as its network timeout and makes one attempt, so a
+provider that never answers ends the turn at its deadline. What is NOT bounded: a call
+whose stream goes quiet part-way is noticed after at most the time that was left when
+that call began (a network read timeout, not a total), and a tool's own database work.
+
 Cancel: `POST .../cancel` sets `chat_sessions.cancel_requested_at`. The turn reads it
-before each model call, after each tool, and about once a second while text streams. A
+before each model call, after each tool, and about once a second during a model call. A
 call stopped mid-stream is metered from what was seen (the provider's early input count
 when it gave one, else an estimate, and an estimate of the text produced), marked
 `estimated`.
@@ -37,7 +45,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from sova.api.v1.access import Principal
@@ -83,6 +91,7 @@ SessionFactory = Callable[[], AbstractContextManager[Session]]
 StreamItem = tuple[str, BaseModel]
 CANCEL_POLL_S = 1.0
 STALE_RUNNING = timedelta(seconds=60)  # on top of the turn timeout
+RUNNING_SWEEP = 50
 CHARS_PER_TOKEN = 3.2  # for the estimate of a call stopped mid-stream only
 OUT_OF_BUDGET = (
     "the tool budget of this turn is used up: answer now with what you have, and say "
@@ -117,7 +126,11 @@ class Turn:
     started: float = field(default_factory=time.monotonic)
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     confirmed_launch: dict[str, Any] | None = None
-    dropped_launch: bool = False
+    # A pending launch this message settled without running it: "expired" (confirmed
+    # after its 30 minutes), "refused" (a `confirm_launch` that matches nothing pending)
+    # or "unconfirmed" (an ordinary message while one was pending). "" = none.
+    dropped_launch: str = ""
+    dropped: dict[str, Any] | None = None  # the pending launch that was dropped, if any
     polled: float = 0.0  # when the cancel flag was last read
     deadline: float = 0.0  # monotonic; set when the stream starts
 
@@ -175,6 +188,7 @@ def begin_turn(
             select(ChatMessage, ChatSession.id)
             .join(ChatSession, ChatSession.id == ChatMessage.session_id)
             .where(ChatSession.user_id == uuid.UUID(p.user.id), ChatMessage.status == "running")
+            .limit(RUNNING_SWEEP)  # one turn per user: more than one row is debris
         ).all()
         for old, old_session in running:
             if old.created_at > limit:
@@ -204,17 +218,24 @@ def begin_turn(
             reader_model = resolve_model(session, metering.READER_AGENT, settings)
             notes = prompt.memory_block(session, p)
 
+            # Any next message settles a pending launch. A confirmed one is cleared by
+            # the transaction that queues it (`_run_confirmed_launch`), not here: a
+            # stream that never starts must not lose it. Everything else is dropped now,
+            # and the stream says so (`dropped_launch`).
             confirmed = None
-            dropped = False
+            dropped = ""
             if pending:
-                fresh = _pending_age(pending, now) <= PENDING_LAUNCH_TTL
-                if body.confirm_launch and body.confirm_launch == pending.get("token") and fresh:
+                matches = bool(body.confirm_launch) and body.confirm_launch == pending.get("token")
+                if matches and _pending_age(pending, now) <= PENDING_LAUNCH_TTL:
                     confirmed = pending
                 else:
-                    dropped = True
-                row.pending_launch = None  # any next message settles it, either way
+                    if matches:
+                        dropped = "expired"
+                    else:
+                        dropped = "refused" if body.confirm_launch else "unconfirmed"
+                    row.pending_launch = None
             elif body.confirm_launch:
-                dropped = True
+                dropped = "refused"
             row.cancel_requested_at = None
             row.updated_at = now
             if not row.title:
@@ -234,7 +255,7 @@ def begin_turn(
                     "chat_session_id": str(row.id),
                     "user_message_id": str(user_message.id),
                     "chars": len(words),
-                    "route": (body.context.route[:200] if body.context else None),
+                    "route": (prompt.redact(body.context.route)[0][:200] if body.context else None),
                     "skill_versions": {
                         prompt.CHAT_SKILL: chat_version,
                         prompt.READER_SKILL: reader_version,
@@ -265,6 +286,56 @@ def begin_turn(
                 budget_guard(session, "chat", settings=settings, now=now)
         raise _refuse(429, refusal)
 
+    try:
+        return _build_turn(
+            p,
+            body,
+            words,
+            ids=ids,
+            session_id=session_id,
+            actions_enabled=actions_enabled,
+            session_tainted=session_tainted,
+            chat_skill=chat_skill,
+            notes=notes,
+            earlier=earlier,
+            now=now,
+            common={
+                "model": model,
+                "reader_model": reader_model,
+                "reader_skill": reader_skill,
+                "provider": provider,
+                "settings": settings,
+                "session_factory": session_factory,
+                "month_spent": usage.month_spent_usd,
+                "month_allowance": usage.month_allowance_usd,
+                "confirmed_launch": confirmed,
+                "dropped_launch": dropped,
+                "dropped": pending if dropped and pending else None,
+            },
+        )
+    except Exception as exc:
+        # The rows are written; without this the reply would read `running` (and block
+        # the user's next message) until the stale sweep.
+        _close_rows(session_factory, session_id, ids[1], ids[2], exc)
+        raise
+
+
+def _build_turn(
+    p: Principal,
+    body: ChatMessageBody,
+    words: str,
+    *,
+    ids: tuple[uuid.UUID, uuid.UUID, uuid.UUID],
+    session_id: uuid.UUID,
+    actions_enabled: bool,
+    session_tainted: bool,
+    chat_skill: str,
+    notes: Any,
+    earlier: list[ChatMessage],
+    now: datetime,
+    common: dict[str, Any],
+) -> Turn:
+    settings: Settings = common["settings"]
     policy = TurnPolicy(
         actions_enabled=actions_enabled, tiers=allowed_tiers(p), session_tainted=session_tainted
     )
@@ -294,35 +365,54 @@ def begin_turn(
         refbook=prompt.RefBook(prompt.known_refs(earlier)),
         policy=policy,
         tools=tools,
-        model=model,
-        reader_model=reader_model,
-        reader_skill=reader_skill,
-        provider=provider,
-        settings=settings,
-        session_factory=session_factory,
-        month_spent=usage.month_spent_usd,
-        month_allowance=usage.month_allowance_usd,
         memory_ids=list(notes.ids),
         started_at=now,
-        confirmed_launch=confirmed,
-        dropped_launch=dropped,
+        **common,
     )
+
+
+def _close_rows(
+    session_factory: SessionFactory,
+    session_id: uuid.UUID,
+    message_id: uuid.UUID,
+    run_id: uuid.UUID,
+    exc: BaseException,
+) -> None:
+    """Close the rows of a turn that could not be set up (no `Turn` exists yet)."""
+    try:
+        with session_factory() as session:
+            now = datetime.now(UTC)
+            message = session.get(ChatMessage, message_id)
+            if message is not None and message.status == "running":
+                message.status = "error"
+            run = session.get(AgentRun, run_id)
+            if run is not None and run.status == "running":
+                run.status = "failed"
+                run.finished_at = now
+                run.error = f"{type(exc).__name__}: {_excerpt(str(exc), 200)}"
+                run.output = {**(run.output or {}), "status": "error", "stop": "setup"}
+    except Exception:
+        log.exception("could not close chat turn %s", message_id)
 
 
 def _read_untrusted(session: Session, session_id: uuid.UUID) -> bool:
     """Has any earlier turn of this conversation run a tool whose output is untrusted
-    (policy rule 5)? Read from every stored tool call of the session, not only the
-    replayed history: a long chat does not forget what it read."""
-    untrusted = {t.name for t in tool_registry.TOOLS.values() if t.output_untrusted}
-    for (calls,) in session.execute(
-        select(ChatMessage.tool_calls).where(
-            ChatMessage.session_id == session_id, ChatMessage.role == "assistant"
+    (policy rule 5)? Asked of every stored tool call of the session, not only the
+    replayed history: a long chat does not forget what it read. One row at most is
+    fetched: the database looks for a successful call of any such tool."""
+    untrusted = sorted(t.name for t in tool_registry.TOOLS.values() if t.output_untrusted)
+    if not untrusted:
+        return False
+    found = session.execute(
+        select(ChatMessage.id)
+        .where(
+            ChatMessage.session_id == session_id,
+            ChatMessage.role == "assistant",
+            or_(*(ChatMessage.tool_calls.contains([{"name": n, "ok": True}]) for n in untrusted)),
         )
-    ):
-        for call in calls or []:
-            if isinstance(call, dict) and call.get("ok") and call.get("name") in untrusted:
-                return True
-    return False
+        .limit(1)
+    ).first()
+    return found is not None
 
 
 def _abandon(session: Session, message: ChatMessage, now: datetime) -> None:
@@ -360,6 +450,11 @@ class _State:
     error: str | None = None
     estimated: bool = False
     backup: bool = False
+
+    def drafted(self) -> bool:
+        """A propose or launch call of this turn went through (a draft in Review, a
+        launch request, a queued run): what a later failure does not undo."""
+        return any(c.get("ok") and c.get("tier") in ("propose", "launch") for c in self.calls)
 
     def answer(self) -> str:
         return "\n\n".join(t.strip() for t in self.text if t.strip())
@@ -429,7 +524,7 @@ def _excerpt(raw: str, n: int = 60) -> str:
     return json.dumps(raw[:n], ensure_ascii=True)
 
 
-def _check(turn: Turn, deadline: float, state: _State | None = None, *, poll: bool = True) -> None:
+def _check(turn: Turn, deadline: float, *, poll: bool = True) -> None:
     """Raise when the turn has run out of time or the user asked it to stop. Called on
     every stream event, around every tool and around the reader; the database read for
     the cancel flag happens at most once per CANCEL_POLL_S."""
@@ -524,6 +619,8 @@ def _pending_launch(turn: Turn, tool: Tool, call: ToolCall) -> tuple[dict[str, A
         if event is None:
             raise ToolError("no such event", code="404")
         title = " ".join((event.title or "").split())[:120]
+        from sova.api.v1.news import flagged as injection_flagged
+
         pending = {
             "token": uuid.uuid4().hex,
             "tool": tool.name,
@@ -531,6 +628,8 @@ def _pending_launch(turn: Turn, tool: Tool, call: ToolCall) -> tuple[dict[str, A
             "summary": f"Research swarm on event: {title}",
             "created_at": datetime.now(UTC).isoformat(),
             "message_id": str(turn.message_id),
+            # The title above is fetched text: the confirm card marks a flagged one.
+            "flagged": bool(injection_flagged(event.attrs)),
         }
         row = session.get(ChatSession, turn.session_id)
         row.pending_launch = pending
@@ -543,8 +642,11 @@ def _pending_launch(turn: Turn, tool: Tool, call: ToolCall) -> tuple[dict[str, A
 
 def _run_confirmed_launch(turn: Turn, state: _State) -> Iterator[StreamItem]:
     """The user's request carried the token of the pending launch: run it now, in code,
-    before the model is called. The model is only told what happened."""
+    before the model is called. The model is only told what happened. The pending
+    request is cleared in the transaction that queues the run, under the session's row
+    lock: queued and cleared together, or neither."""
     pending = turn.confirmed_launch or {}
+    flagged = pending.get("flagged") if isinstance(pending.get("flagged"), bool) else None
     tool = tool_registry.get(str(pending.get("tool")))
     call_id = f"confirm-{str(pending.get('token'))[:8]}"
     summary = str(pending.get("summary") or "")
@@ -554,6 +656,12 @@ def _run_confirmed_launch(turn: Turn, state: _State) -> Iterator[StreamItem]:
         if tool is None or tool.tier != "launch" or not turn.policy.offered(tool):
             raise ToolError("launching is not available in this conversation", code="403")
         with turn.session_factory() as session:
+            row = session.execute(
+                select(ChatSession).where(ChatSession.id == turn.session_id).with_for_update()
+            ).scalar_one_or_none()
+            waiting = row.pending_launch if row is not None else None
+            if not isinstance(waiting, dict) or waiting.get("token") != pending.get("token"):
+                raise ToolError("this request is no longer waiting for confirmation", code="409")
             result = tool_base.run(
                 tool,
                 session,
@@ -561,7 +669,9 @@ def _run_confirmed_launch(turn: Turn, state: _State) -> Iterator[StreamItem]:
                 args,
                 Origin(kind="chat_message", id=str(turn.message_id), via="chat"),
             )
+            row.pending_launch = None
     except ToolError as exc:
+        _settle_pending(turn, str(pending.get("token")))  # refused is settled too
         state.calls.append(
             {
                 "id": call_id,
@@ -580,6 +690,7 @@ def _run_confirmed_launch(turn: Turn, state: _State) -> Iterator[StreamItem]:
                 status="refused",
                 summary=f"{summary}: {exc}"[:400],
                 event_id=args.get("event_id"),
+                flagged=flagged,
             ),
         )
         turn.user_text = (
@@ -607,6 +718,7 @@ def _run_confirmed_launch(turn: Turn, state: _State) -> Iterator[StreamItem]:
             summary=summary,
             run_id=effect.get("run_id"),
             event_id=effect.get("event_id"),
+            flagged=flagged,
         ),
     )
     turn.user_text = (
@@ -617,6 +729,57 @@ def _run_confirmed_launch(turn: Turn, state: _State) -> Iterator[StreamItem]:
         )
         + turn.user_text
     )
+
+
+def _settle_pending(turn: Turn, token: str) -> None:
+    """Clear the session's pending launch if it is still the one with `token`."""
+    with turn.session_factory() as session:
+        row = session.execute(
+            select(ChatSession).where(ChatSession.id == turn.session_id).with_for_update()
+        ).scalar_one_or_none()
+        waiting = row.pending_launch if row is not None else None
+        if isinstance(waiting, dict) and waiting.get("token") == token:
+            row.pending_launch = None
+
+
+EXPIRED_LAUNCH = (
+    "That research request expired (a request can be confirmed for 30 minutes) and was "
+    "not queued. Ask for it again to get a new one."
+)
+NO_SUCH_LAUNCH = (
+    "That confirmation did not match a research request waiting in this chat. Nothing was queued."
+)
+DROPPED_NOTES = {
+    "expired": "The user pressed confirm on a research launch, but that request had expired. "
+    "NOTHING was queued. Say so plainly; if they still want it they must ask for it again.",
+    "refused": "The user pressed confirm on a research launch, but no such request was "
+    "waiting (it was already settled or replaced). NOTHING was queued. Say so plainly.",
+    "unconfirmed": "A research launch was waiting for the user's confirmation. This message "
+    "did not carry that confirmation (only the Queue research button does), so the request "
+    "was dropped and NOTHING was queued. Do not say or imply that research was started.",
+}
+
+
+def _dropped_launch(turn: Turn) -> Iterator[StreamItem]:
+    """A pending launch this message settled without running it: the user is shown that
+    nothing was queued (when they pressed confirm), and the model is told in a fixed
+    sentence so it cannot answer "queued"."""
+    kind = turn.dropped_launch
+    if kind in ("expired", "refused"):
+        was = turn.dropped or {}
+        expired = kind == "expired"
+        flagged = was.get("flagged") if isinstance(was.get("flagged"), bool) else None
+        yield (
+            "launch",
+            ChatLaunchEvent(
+                status="expired" if expired else "refused",
+                summary=EXPIRED_LAUNCH if expired else NO_SUCH_LAUNCH,
+                event_id=(was.get("args") or {}).get("event_id") if expired else None,
+                flagged=flagged if expired else None,
+            ),
+        )
+    if kind in DROPPED_NOTES:
+        turn.user_text = _note(DROPPED_NOTES[kind]) + turn.user_text
 
 
 def _execute(turn: Turn, state: _State, call: ToolCall) -> tuple[dict[str, Any], list[StreamItem]]:
@@ -669,6 +832,7 @@ def _execute(turn: Turn, state: _State, call: ToolCall) -> tuple[dict[str, Any],
                         summary=pending["summary"],
                         token=pending["token"],
                         event_id=pending["args"].get("event_id"),
+                        flagged=pending["flagged"],
                     ),
                 )
             )
@@ -761,7 +925,8 @@ def _read(turn: Turn, state: _State, result: ToolResult) -> ToolResult:
     few validated findings; the tool-holding model never sees the text. The call cannot
     be interrupted, so the clock and the cancel flag are read before it and after it.
     Whatever the reader's provider does, the tokens it reported are recorded and the
-    tool-holding model gets one fixed sentence."""
+    tool-holding model gets one fixed sentence. The reader's own calls get what is left
+    of the turn as their timeout (`reader.read_document`)."""
     _check(turn, turn.deadline)
     question = (result.data or {}).get("question") if isinstance(result.data, dict) else ""
     found, usage, error = reader.read_document(
@@ -771,6 +936,7 @@ def _read(turn: Turn, state: _State, result: ToolResult) -> ToolResult:
         result.document or "",
         model=turn.reader_model,
         max_tokens=int(turn.settings.chat_reader_max_tokens),
+        remaining=lambda: turn.deadline - time.monotonic(),
     )
     merge_usage_by_model(state.usage, usage)
     if usage:
@@ -788,7 +954,8 @@ def _read(turn: Turn, state: _State, result: ToolResult) -> ToolResult:
 
 
 def _finish(turn: Turn, state: _State) -> tuple[list[dict[str, Any]], float, dict[str, int]]:
-    """Close the turn in the database: the assistant message, the run, the session."""
+    """Close the turn in the database: the assistant message, the run, the session. A
+    turn that was closed already keeps its stored state and gets its usage only."""
     answer = state.answer()
     cited = turn.refbook.cited(answer)
     totals = usage_totals(state.usage)
@@ -809,6 +976,22 @@ def _finish(turn: Turn, state: _State) -> tuple[list[dict[str, Any]], float, dic
         output["backup_provider"] = True
     with turn.session_factory() as session:
         message = session.get(ChatMessage, turn.message_id)
+        if message is not None and message.status != "running":
+            # Already closed by someone else: the sweep of a later request took this
+            # turn for dead (`_abandon`), or setup failed (`_close_rows`). What is stored
+            # stands - a later turn may already have been built on it. Only what this
+            # turn cost is recorded, on the message and on the run.
+            state.status, state.stop = "error", "abandoned"
+            message.tokens_in = totals["input"] + totals["cache_read"] + totals["cache_write"]
+            message.tokens_out = totals["output"]
+            message.cost_usd = Decimal(str(round(cost, 6)))
+            run = session.get(AgentRun, turn.run_id)
+            if run is not None:
+                run.output = {**(run.output or {}), **_usage_output(state)}
+                run.tokens_in = message.tokens_in
+                run.tokens_out = message.tokens_out
+                run.cost_usd = message.cost_usd
+            return [], cost, totals
         if message is not None:
             message.content = answer
             message.refs = cited
@@ -833,6 +1016,79 @@ def _finish(turn: Turn, state: _State) -> tuple[list[dict[str, Any]], float, dic
     return cited, cost, totals
 
 
+# The sentence a turn that ended with no text gets, by why it ended.
+NO_ANSWER = {
+    "max_steps": "I ran out of steps before I could put an answer together. The tool "
+    "results above are what I looked at; please ask again more narrowly.",
+    "budget": "I stopped before answering because the model budget ran out (see above). "
+    "The tool results above are what I had looked at; nothing else was done.",
+    "max_tokens": "The reply reached its length limit before any answer was written. "
+    "Please ask again more narrowly.",
+}
+FAILED_CLEAN = "Nothing was changed; try again."
+FAILED_AFTER_DRAFT = (
+    "What this reply drafted or requested before the failure stands (see the cards "
+    "above); nothing else was changed. Try again."
+)
+DEADLINE_SLACK_S = 0.05
+
+
+def _timeout_words(settings: Settings) -> str:
+    return f"Stopped: this reply took longer than {float(settings.chat_turn_timeout_s):g} seconds."
+
+
+def close_unrun(turn: Turn) -> None:
+    """Close a turn whose stream was never started (the client went away between the
+    request and the first event, or the response could not be set up): the reply stops
+    reading `running`, the run is closed, and a launch the request confirmed is still
+    pending - nothing ran, so nothing is cleared."""
+    state = _State(status="cancelled", stop="disconnected")
+    try:
+        _finish(turn, state)
+    except Exception:
+        log.exception("could not close chat turn %s", turn.message_id)
+
+
+class TurnStream:
+    """`stream_turn` as an iterator that closes its turn however it is dropped.
+
+    A generator that is never started runs none of its code, `finally` included, so a
+    response whose client vanished before the first chunk would leave the reply
+    `running` until the stale sweep. This object is what the route hands to the
+    response: `close()` (also called when it is garbage-collected) ends a started
+    stream through the generator's own `finally` and an unstarted one with `close_unrun`."""
+
+    def __init__(self, turn: Turn):
+        self._turn = turn
+        self._stream: Iterator[StreamItem] | None = None
+        self._closed = False
+
+    def __iter__(self) -> TurnStream:
+        return self
+
+    def __next__(self) -> StreamItem:
+        if self._closed:
+            raise StopIteration
+        if self._stream is None:
+            self._stream = stream_turn(self._turn)
+        return next(self._stream)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._stream is None:
+            close_unrun(self._turn)
+        else:
+            self._stream.close()  # type: ignore[attr-defined]
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # never raise from a finalizer
+            log.exception("could not close chat turn %s", self._turn.message_id)
+
+
 def stream_turn(turn: Turn) -> Iterator[StreamItem]:
     """Run the turn. Yields `(event name, payload model)` pairs in the order of the SSE
     contract; the last three are always `citation` (when the answer cites anything),
@@ -847,6 +1103,8 @@ def stream_turn(turn: Turn) -> Iterator[StreamItem]:
         try:
             if turn.confirmed_launch:
                 yield from _run_confirmed_launch(turn, state)
+            elif turn.dropped_launch:
+                yield from _dropped_launch(turn)
             messages: list[dict[str, Any]] = [
                 *turn.system,
                 *turn.history,
@@ -872,8 +1130,13 @@ def stream_turn(turn: Turn) -> Iterator[StreamItem]:
                 spoke: list[str] = []
                 partial: UsageEvent | None = None
                 final_usage = False
+                # One attempt, with what is left of the turn as its network timeout.
                 stream = turn.provider.provider.stream_chat(
-                    messages, specs, model=turn.model, max_tokens=settings.chat_max_output_tokens
+                    messages,
+                    specs,
+                    model=turn.model,
+                    max_tokens=settings.chat_max_output_tokens,
+                    timeout_s=max(0.05, deadline - time.monotonic()),
                 )
                 try:
                     for event in stream:
@@ -890,9 +1153,9 @@ def stream_turn(turn: Turn) -> Iterator[StreamItem]:
                                 _add_usage(state, event)
                         elif isinstance(event, StopEvent):
                             stop = event
-                        # Every event, whatever it is: a model that thinks for a minute
-                        # before its first word must not outlive the turn's clock or a
-                        # cancel.
+                        # Every event, whatever it is, a `Heartbeat` included: a model
+                        # that thinks for a minute before its first word must not outlive
+                        # the turn's clock or a cancel.
                         if stop is None:
                             _check(turn, deadline)
                 finally:
@@ -980,23 +1243,13 @@ def stream_turn(turn: Turn) -> Iterator[StreamItem]:
             else:
                 state.stop = "max_steps"
             if not state.answer() and state.status == "complete" and not state.error:
-                state.text.append(
-                    "I ran out of steps before I could put an answer together. The tool "
-                    "results above are what I looked at; please ask again more narrowly."
-                )
+                state.text.append(NO_ANSWER.get(state.stop, NO_ANSWER["max_steps"]))
                 yield ("text", ChatTextEvent(delta=state.text[-1]))
         except _Cancelled:
             state.status, state.stop = "cancelled", "cancelled"
         except _TimedOut:
             state.stop = "timeout"
-            yield (
-                "error",
-                ChatErrorEvent(
-                    code="timeout",
-                    message="Stopped: this reply took longer than "
-                    f"{float(settings.chat_turn_timeout_s):g} seconds.",
-                ),
-            )
+            yield ("error", ChatErrorEvent(code="timeout", message=_timeout_words(settings)))
         except ToolChatUnsupported as exc:
             state.status, state.error = "error", str(exc)
             yield ("error", ChatErrorEvent(code="provider", message=str(exc)))
@@ -1007,19 +1260,26 @@ def stream_turn(turn: Turn) -> Iterator[StreamItem]:
                 ChatErrorEvent(code="provider", message="The model's reply was cut short."),
             )
         except Exception as exc:
-            log.exception("chat turn %s failed", turn.message_id)
-            state.status = "error"
-            # The exception's own words can quote a request or a reply: keep the type and
-            # a short, escaped piece.
-            state.error = f"{type(exc).__name__}: {_excerpt(str(exc), 200)}"
-            yield (
-                "error",
-                ChatErrorEvent(
-                    code="provider",
-                    message="The model call failed"
-                    f" ({type(exc).__name__}). Nothing was changed; try again.",
-                ),
-            )
+            if time.monotonic() >= deadline - DEADLINE_SLACK_S:
+                # The call was given what was left of the turn as its timeout and ran
+                # into it: the turn's own limit, not a provider failure.
+                log.info("chat turn %s: %s at the deadline", turn.message_id, type(exc).__name__)
+                state.stop = "timeout"
+                yield ("error", ChatErrorEvent(code="timeout", message=_timeout_words(settings)))
+            else:
+                log.exception("chat turn %s failed", turn.message_id)
+                state.status = "error"
+                # The exception's own words can quote a request or a reply: keep the type
+                # and a short, escaped piece.
+                state.error = f"{type(exc).__name__}: {_excerpt(str(exc), 200)}"
+                yield (
+                    "error",
+                    ChatErrorEvent(
+                        code="provider",
+                        message=f"The model call failed ({type(exc).__name__}). "
+                        + (FAILED_AFTER_DRAFT if state.drafted() else FAILED_CLEAN),
+                    ),
+                )
         cited, cost, totals = _finish(turn, state)
         finished = True
         if cited:

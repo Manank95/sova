@@ -298,6 +298,19 @@ def _withheld(theme: Theme, cutoff: datetime | None) -> bool:
     return bool(cutoff is not None and theme.last_analysed_at and theme.last_analysed_at > cutoff)
 
 
+STEERED_ITEMS = "steered_items"  # beside a theme's rate: items issued under owner notes
+
+
+def _watch_rates(session: Session, now: datetime, ids: list) -> dict[Any, dict[str, Any]]:
+    """`themes.watch_hit_rates`, each theme's figures as the engine computes them, with
+    the number of its items written under owner notes beside them (STEERED_ITEMS)."""
+    steered = engine.watch_steered_counts(session, ids)
+    return {
+        theme_id: {**rate, STEERED_ITEMS: steered.get(theme_id, 0)}
+        for theme_id, rate in engine.watch_hit_rates(session, now, ids).items()
+    }
+
+
 def _row(
     p: Principal,
     theme: Theme,
@@ -332,6 +345,7 @@ def _row(
         events=n,
         events_72h=recent,
         watch=WatchRate(**rate) if rate else None,
+        watch_steered=int(rate.get(STEERED_ITEMS, 0)) if rate else 0,
         attention=attention_out(attention.get(theme.id), cutoff or now),
         exposure=bar,
         open_calls=open_calls.get(str(theme.id), 0) if open_calls is not None else None,
@@ -347,7 +361,7 @@ def _rows(
     ids = [t.id for t in themes]
     # Under a delay the stored hit counts include later matches, so the rate is withheld
     # rather than shown with numbers the caller's plan does not cover.
-    rates = engine.watch_hit_rates(session, now, ids) if ids and cutoff is None else {}
+    rates = _watch_rates(session, now, ids) if ids and cutoff is None else {}
     if cutoff is not None:
         notes.append("watch hit rates are not shown under this plan's delay")
     counts = _event_counts(session, ids, now, cutoff)
@@ -516,7 +530,7 @@ def detail(session: Session, p: Principal, raw_id: str, now: datetime | None = N
     theme = get_theme(session, raw_id, cutoff)
     notes: list[str] = []
     withheld: list[str] = []
-    cutoff_rates = engine.watch_hit_rates(session, now, [theme.id]) if cutoff is None else {}
+    cutoff_rates = _watch_rates(session, now, [theme.id]) if cutoff is None else {}
     exposures = _exposures(session, p, now, notes)
     row = _row(
         p,
@@ -687,12 +701,17 @@ def watch(
                     )
                     for hit, ev in hits
                 ],
+                steered=bool(engine.watch_item_memory_ids(item)),
+                # The notes are the owner's: only an admin is given their ids (as on a
+                # ledger row).
+                memory_ids=engine.watch_item_memory_ids(item) if p.is_admin else [],
             )
         )
-    rate = None
+    rate, steered = None, 0
     if cutoff is None:
-        found = engine.watch_hit_rates(session, now, [theme.id]).get(theme.id)
+        found = _watch_rates(session, now, [theme.id]).get(theme.id)
         rate = WatchRate(**found) if found else None
+        steered = int(found.get(STEERED_ITEMS, 0)) if found else 0
     else:
         notes.append("the hit rate is not shown under this plan's delay")
     total = session.execute(
@@ -704,6 +723,7 @@ def watch(
         theme=theme_ref(theme, _titles(session, [theme], cutoff).get(theme.id)),
         as_of=now,
         rate=rate,
+        steered=steered,
         items=items,
         delayed_until=cutoff,
         notes=notes,

@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { acceptMemory, editMemory, rejectMemory } from "../../api/mutate";
 import { memoryScopesQuery } from "../../api/queries";
 import type { MemoryKind, MemoryOut, MutationResult } from "../../api/types";
 import { ConfirmDialog, SelectField, Untrusted } from "../../ui";
 import { useControl } from "../controls";
-import { changedSince, KINDS, kindLabel, MAX_TEXT, MIN_TEXT, reach, scopeOptions } from "./words";
+import { allowedScope, changedSince, countAnnouncement, KINDS, kindLabel, MAX_TEXT, MIN_TEXT, reach, scopeOptions } from "./words";
 
 export type MemoryDecision = "accept" | "edit" | "reject";
 
@@ -25,14 +25,23 @@ function NoteFields({ text, kind, scope, onText, onKind, onScope }: { text: stri
   const id = useId();
   const { data: scopes } = useQuery(memoryScopesQuery);
   const left = MAX_TEXT - text.length;
+  // A scope this caller was not given (the list is per caller) is neither offered nor kept.
+  const allowed = allowedScope(scope, scopes);
+  useEffect(() => {
+    if (allowed !== scope) onScope(allowed);
+  }, [allowed, scope, onScope]);
   return (
     <>
       <label htmlFor={id} className="text-ui font-semibold">
         Note
       </label>
       <textarea id={id} rows={3} maxLength={MAX_TEXT} value={text} onChange={(event) => onText(event.target.value)} aria-describedby={`${id}-count`} className={FIELD} />
-      <p id={`${id}-count`} className="m-0 text-data text-muted" aria-live="polite">
+      <p id={`${id}-count`} className="m-0 text-data text-muted">
         {text.trim().length < MIN_TEXT ? `At least ${MIN_TEXT} characters.` : `${left} of ${MAX_TEXT} characters left.`} One line of plain text: line breaks are joined.
+      </p>
+      {/* The count is announced at thresholds only, not on every keystroke. */}
+      <p role="status" aria-live="polite" className="sr-only">
+        {countAnnouncement(text)}
       </p>
       <div className="grid grid-cols-1 gap-gap sm:grid-cols-2">
         <SelectField label="Kind" value={kind} onChange={(value) => onKind(value as MemoryKind)} options={KINDS.map((k) => ({ value: k.value, label: k.label }))} />

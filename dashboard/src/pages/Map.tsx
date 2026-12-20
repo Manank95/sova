@@ -3,15 +3,15 @@ import { getRouteApi } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { explainError } from "../api/errors";
 import { mapEventsQuery, mapLinksQuery, mapMarketsQuery } from "../api/graph";
-import type { CountryRef, MapEventsOut, MapLinksOut, MapMarketsOut } from "../api/types";
+import type { CountryRef, MapEventsOut, MapLink, MapLinksOut, MapMarketsOut } from "../api/types";
 import { PHONE, useMediaQuery } from "../lib/useMediaQuery";
 import { MAP_LAYERS, type MapSearch } from "../router";
 import { useMe } from "../shell/MeContext";
 import { EmptyState, ErrorState, Panel, Segmented, SkeletonRows } from "../ui";
 import { DelayNote, IntelFrame, Notes } from "./intel/IntelFrame";
-import { countryShapes, HEAT_STEPS, heatClass, joinByNumeric, moveBound, moveFill, touchFill } from "./map/geo";
+import { countryShapes, drawableLinks, HEAT_STEPS, heatClass, joinByNumeric, moveBound, moveFill, signedPct, touchFill } from "./map/geo";
 import { EventsPanel, EventsTable, HatchDefs, HeatLegend, MarketPanel, MarketsTable, MoveLegend, ThemePanel, ThemeTables, TouchLegend } from "./map/panels";
-import { WorldMap } from "./map/WorldMap";
+import { arcGroups, WorldMap } from "./map/WorldMap";
 import { ThemePicker } from "./shared/ThemePicker";
 
 // The world map (plan §9, M6): three layers, each only what the stored data supports. Event
@@ -63,11 +63,11 @@ interface LayerView {
   notes?: readonly string[];
   delayedUntil?: string | null;
   label: string;
+  /** The links the map draws as lines (the theme overlay only). */
+  links?: readonly MapLink[];
 }
 
-const shapeName = (numeric: string | undefined) => countryShapes().find((shape) => shape.numeric === numeric)?.name;
-
-function eventsView(data: MapEventsOut, search: MapSearch, selected: CountryRef | undefined, select: (code: string) => void): LayerView {
+function eventsView(data: MapEventsOut, range: NonNullable<MapSearch["range"]>, selected: CountryRef | undefined, select: (code: string) => void): LayerView {
   const { joined, unplaced } = joinByNumeric(data.countries);
   const fills = new Map<string, string>();
   const titles = new Map<string, string>();
@@ -85,7 +85,7 @@ function eventsView(data: MapEventsOut, search: MapSearch, selected: CountryRef 
     titles,
     label: `World map of events by country, ${data.countries.length} countries with events. ${data.coverage.note}`,
     legend: <HeatLegend data={data} />,
-    panel: selected ? <EventsPanel name={selected.name} row={row} code={selected.code} range={search.range} theme={search.theme} /> : null,
+    panel: selected ? <EventsPanel name={selected.name} row={row} code={selected.code} range={range} /> : null,
     table: <EventsTable data={data} onSelect={select} />,
     missing: (
       <>
@@ -105,7 +105,7 @@ function marketsView(data: MapMarketsOut, selected: CountryRef | undefined, sele
   const titles = new Map<string, string>();
   for (const [numeric, row] of joined) {
     if (row.return_pct !== null && row.return_pct !== undefined) fills.set(numeric, moveFill(row.return_pct, bound));
-    titles.set(numeric, `${row.name}: ${row.return_pct === null || row.return_pct === undefined ? `no value (${row.missing})` : `${row.return_pct >= 0 ? "+" : "\u2212"}${Math.abs(row.return_pct).toFixed(2)} % (${row.reference.symbol})`}`);
+    titles.set(numeric, `${row.name}: ${row.return_pct === null || row.return_pct === undefined ? `no value (${row.missing})` : `${signedPct(row.return_pct)} (${row.reference.symbol})`}`);
   }
   const row = selected ? data.countries.find((country) => country.code === selected.code) : undefined;
   const currency = selected ? data.currencies.find((item) => item.countries.includes(selected.code)) : undefined;
@@ -128,8 +128,13 @@ function marketsView(data: MapMarketsOut, selected: CountryRef | undefined, sele
   };
 }
 
-function themeView(data: MapLinksOut, theme: string, selected: CountryRef | undefined, select: (code: string) => void): LayerView {
-  const { joined } = joinByNumeric(data.countries);
+/** `withLinks` is false for a viewer without the news section: the server then sends no link
+ * (a link names its event) and says so in `notes`; the screen says that, never "0 links". */
+function themeView(data: MapLinksOut, theme: string, selected: CountryRef | undefined, select: (code: string) => void, withLinks: boolean): LayerView {
+  const { joined, unplaced } = joinByNumeric(data.countries);
+  // Lines are drawn between countries the map has a shape for; the rest are counted.
+  const { drawn, undrawn } = drawableLinks(data.links, new Set([...joined.values()].map((row) => row.code)));
+  const lines = arcGroups(drawn).length;
   const max = Math.max(0, ...data.countries.map((row) => row.located + row.mentioned));
   const fills = new Map<string, string>();
   const titles = new Map<string, string>();
@@ -143,11 +148,24 @@ function themeView(data: MapLinksOut, theme: string, selected: CountryRef | unde
   return {
     fills,
     titles,
-    label: `World map of the theme's ${data.countries.length} countries and ${data.links.length} links between them`,
+    label: withLinks
+      ? `World map of the theme: ${joined.size} of its ${data.countries.length} countries drawn, and ${lines} ${lines === 1 ? "line" : "lines"} for ${drawn.length} of its ${data.links.length} links between them`
+      : `World map of the theme: ${joined.size} of its ${data.countries.length} countries drawn; the links between them are not part of your access`,
+    links: drawn,
     legend: <TouchLegend />,
     panel: selected ? <ThemePanel name={selected.name} row={row} links={data.links} code={selected.code} theme={theme} codeName={codeName} /> : null,
-    table: <ThemeTables data={data} onSelect={select} codeName={codeName} />,
-    missing: <Missing title="Codes the theme names that are no country on the map" names={(data.unmapped ?? []).map((item) => `${item.code}: ${item.why} (${item.events})`)} />,
+    table: <ThemeTables data={data} onSelect={select} codeName={codeName} linksWithheld={withLinks ? undefined : (data.notes ?? []).join(" ") || "The links between this theme's countries are part of the news section, which is not in your access."} />,
+    missing: (
+      <>
+        <Missing title="Countries of this theme that this map has no shape for" names={unplaced.map((country) => `${country.name} (${country.located + country.mentioned})`)} />
+        {undrawn > 0 && (
+          <p className="m-0 text-data text-muted">
+            {undrawn} of this theme&rsquo;s {data.links.length} links {undrawn === 1 ? "is" : "are"} not drawn: one end has no shape on this map, or both ends are the same country. The table lists every link.
+          </p>
+        )}
+        <Missing title="Codes the theme names that are no country on the map" names={(data.unmapped ?? []).map((item) => `${item.code}: ${item.why} (${item.events})`)} />
+      </>
+    ),
     notes: data.notes,
     delayedUntil: data.delayed_until,
   };
@@ -184,14 +202,13 @@ export default function MapPage() {
 
   const view: LayerView | null =
     layer === "events" && events.data
-      ? eventsView(events.data, search, selected, select)
+      ? eventsView(events.data, range, selected, select)
       : layer === "markets" && markets.data
         ? marketsView(markets.data, selected, select)
         : layer === "themes" && links.data && search.theme
-          ? themeView(links.data, search.theme, selected, select)
+          ? themeView(links.data, search.theme, selected, select, me.sections.includes("news"))
           : null;
   const selectedNumeric = selected?.numeric || undefined;
-  const selectedName = selected && !selected.numeric ? shapeName(selectedNumeric) : undefined;
 
   return (
     <IntelFrame page="map" lead="Where the stored data says things are happening: events by the country they happened in, the measured market move per country, and one theme's countries with the links between them.">
@@ -227,7 +244,7 @@ export default function MapPage() {
                     </Panel>
                   ) : (
                     <div className="flex min-w-0 flex-col gap-2 rounded-panel border border-line bg-surface p-2">
-                      <WorldMap fills={view.fills} titles={view.titles} selected={selectedNumeric} onSelect={selectNumeric} links={layer === "themes" ? links.data?.links : undefined} numericOf={numericOf} nameOf={nameOf} missing={layer === "themes" ? "neutral" : "hatch"} label={view.label} />
+                      <WorldMap fills={view.fills} titles={view.titles} selected={selectedNumeric} onSelect={selectNumeric} links={view.links} numericOf={numericOf} nameOf={nameOf} missing={layer === "themes" ? "neutral" : "hatch"} label={view.label} />
                       {view.legend}
                     </div>
                   )}
@@ -236,7 +253,7 @@ export default function MapPage() {
                 </div>
                 {view.panel ?? (
                   <p className="m-0 rounded-panel border border-line bg-surface p-pad text-data text-muted">
-                    {selected ? `${selectedName ?? selected.name}: nothing in this layer.` : `Click a country${phone ? " (tap on a phone)" : ""} to see what is behind its colour, or use the table.`}
+                    {selected ? `${selected.name}: nothing in this layer.` : `Click a country${phone ? " (tap on a phone)" : ""} to see what is behind its colour, or use the table.`}
                   </p>
                 )}
               </div>

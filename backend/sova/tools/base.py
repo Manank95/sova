@@ -251,9 +251,10 @@ def shrink(
     drop: frozenset[str] = frozenset(),
 ) -> tuple[Any, list[str], bool]:
     """(compact value, notes, truncated). Drops empty values and `drop` keys, caps every
-    list at `row_cap` and every string at `str_cap`, then tightens both until the JSON
-    fits `max_chars`. What was cut is named in the notes, so the model can say the list
-    is partial instead of treating it as complete."""
+    list at `row_cap` and every string at `str_cap`, then tightens both a sixth at a time
+    until the JSON fits `max_chars` (small steps: a result just over its budget loses a
+    few rows, not half of them). What was cut is named in the notes, so the model can say
+    the list is partial instead of treating it as complete."""
     drop = DROP_ALWAYS | drop
     rows, text = row_cap, str_cap
     while True:
@@ -261,7 +262,7 @@ def shrink(
         out = _prune(value, rows, text, drop, cuts, "")
         if _size(out) <= max_chars or (rows <= 3 and text <= 80):
             break
-        rows, text = max(3, rows * 2 // 3), max(80, text * 2 // 3)
+        rows, text = max(3, rows * 5 // 6), max(80, text * 5 // 6)
     notes = [
         f"{path}: showing the first {shown} of {total}"
         for path, hit in cuts.items()

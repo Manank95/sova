@@ -3,6 +3,9 @@
 Any MCP client on the owner's machine (Claude Code, Kiro, a desktop chat app) becomes a
 Sova chat at no model cost to Sova: the client's model calls these tools.
 
+- STDIO ONLY. The process reads requests on stdin and writes answers on stdout. It
+  opens no socket and listens on nothing, so the exposure rule is untouched. Whoever can
+  start the process already has the repository, the database and the `.env`.
 - The principal is the OWNER, resolved from the database for each call.
 - Read and propose tiers by default; `--allow-launch` adds the launch tier. A launch
   here queues at once: the MCP client's own approval of the tool call is the
@@ -12,13 +15,16 @@ Sova chat at no model cost to Sova: the client's model calls these tools.
   tool output (news, reports, analysis), a launch is refused for the rest of its life.
   This server cannot see where the user's own request ends and fetched text begins, so
   the only point at which a launch is known to be the user's is before any fetched text
-  was returned. Launch first, or start a fresh `sova mcp`. A memory proposal
-  (`propose_memory`, P5 M4) follows the same rule: its text becomes prompt content for
-  every agent once the owner accepts it, so it is only accepted before any fetched text
-  was returned. The actions that are never
-  tools (sova/tools/registry.py) are not here either, and no flag adds them.
+  was returned. Every proposal follows the same rule, an action (`propose_action`) as
+  much as a note (`propose_memory`, whose text becomes prompt content for every agent
+  once accepted): a draft written after a headline was read may be the headline's, and
+  its reason is the reading model's words, shown to the owner in Review. The refusal
+  does not say how to get round it; the owner does the thing in the dashboard. The
+  actions that are never tools (sova/tools/registry.py) are not here either, and no flag
+  adds them.
 - Proposals (actions and notes together): at most MAX_PROPOSALS per process, attempts
-  counted, since there is no "turn" to hold the chat's one-per-turn rule.
+  counted (under a lock: calls run on worker threads), since there is no "turn" to hold
+  the chat's one-per-turn rule.
 - Untrusted output carries the same labelled block as in chat. A report body is returned
   as labelled text (one part per call): this process has no model, so the no-tools
   reader of the chat loop is the client's concern.
@@ -35,6 +41,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
@@ -50,7 +57,7 @@ from sova.api.v1 import access
 from sova.db import session_scope
 from sova.services import audit
 from sova.tools import base, registry
-from sova.tools.base import Origin, ToolError
+from sova.tools.base import ACTION_TIERS, Origin, ToolError
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +87,7 @@ def list_tools(
                 name=tool.name,
                 description=f"[{tool.tier}] {tool.description}"
                 + (LAUNCH_NOTE if tool.tier == "launch" else "")
-                + (MEMORY_NOTE if tool.name in TAINT_SENSITIVE else "")
+                + (TAINT_NOTE if tool.tier == "propose" else "")
                 + (PROPOSE_NOTE if tool.tier == "propose" else ""),
                 input_schema=tool.input_schema(),
                 annotations=types.ToolAnnotations(
@@ -93,21 +100,29 @@ def list_tools(
     return out
 
 
+# Refused once this process has returned untrusted output (module docstring): every tool
+# of an action tier. The words do not tell the client how to get a clean session: the
+# model reading them may be the one a headline is steering.
 TAINTED = (
     "launch refused: this MCP session has already returned untrusted content (news, "
-    "reports or analysis), and a launch is only accepted before any of it. Start a new "
-    "`sova mcp --allow-launch` session and launch first."
+    "reports or analysis), and a launch is only accepted before any of it. Tell the user; "
+    "they can queue the research themselves in the dashboard."
 )
 MEMORY_TAINTED = (
     "memory proposal refused: this MCP session has already returned untrusted content "
-    "(news, reports or analysis), and a note is only proposed before any of it. Start a new "
-    "`sova mcp` session and propose the note first."
+    "(news, reports or analysis), and a note is only proposed before any of it. Tell the "
+    "user; they can write the note themselves in the dashboard (Review, Owner notes)."
 )
-MEMORY_NOTE = (
+ACTION_TAINTED = (
+    "proposal refused: this MCP session has already returned untrusted content (news, "
+    "reports or analysis), and an action is only drafted before any of it. Tell the user; "
+    "they can do it themselves in the dashboard."
+)
+TAINT_NOTE = (
     " In this MCP server: refused once this session has returned any untrusted tool output."
 )
-# Refused once this process has returned untrusted output (module docstring).
-TAINT_SENSITIVE = ("propose_memory",)
+MEMORY_NOTE = TAINT_NOTE  # the name it had when only the note was refused
+TAINT_SENSITIVE = ("propose_memory",)  # the tools answered with MEMORY_TAINTED
 LAUNCH_NOTE = (
     " In this MCP server: queues at once (your client's approval is the confirmation); "
     "refused once this session has returned any untrusted tool output; capped per UTC day."
@@ -118,8 +133,8 @@ LAUNCH_NOTE = (
 # "one per turn" has no turn here, and a client loop must not fill Review.
 MAX_PROPOSALS = 3
 PROPOSALS_USED = (
-    f"proposal refused: this MCP session has used its {MAX_PROPOSALS} proposals. Start a new "
-    "`sova mcp` session, or decide the ones waiting in Review first."
+    f"proposal refused: this MCP session has used its {MAX_PROPOSALS} proposals. Tell the "
+    "user; the ones already drafted are waiting for them in Review."
 )
 PROPOSE_NOTE = (
     f" In this MCP server: at most {MAX_PROPOSALS} proposals (actions and notes) per session."
@@ -134,6 +149,16 @@ class McpSession:
     def __init__(self) -> None:
         self.tainted = False
         self.proposals = 0
+        self._lock = threading.Lock()
+
+    def take_proposal(self) -> bool:
+        """Count one proposal attempt; False when the process has used them all. Calls
+        run on worker threads, so the check and the count are one step."""
+        with self._lock:
+            if self.proposals >= MAX_PROPOSALS:
+                return False
+            self.proposals += 1
+            return True
 
 
 def call_tool(
@@ -163,14 +188,14 @@ def call_tool(
                     ),
                     code="404",
                 )
-            if tool.tier == "launch" and state.tainted:
-                raise ToolError(TAINTED, code="403")
-            if tool.name in TAINT_SENSITIVE and state.tainted:
-                raise ToolError(MEMORY_TAINTED, code="403")
-            if tool.tier == "propose":
-                if state.proposals >= MAX_PROPOSALS:
-                    raise ToolError(PROPOSALS_USED, code="429")
-                state.proposals += 1
+            if tool.tier in ACTION_TIERS and state.tainted:
+                if tool.tier == "launch":
+                    raise ToolError(TAINTED, code="403")
+                if tool.name in TAINT_SENSITIVE:
+                    raise ToolError(MEMORY_TAINTED, code="403")
+                raise ToolError(ACTION_TAINTED, code="403")
+            if tool.tier == "propose" and not state.take_proposal():
+                raise ToolError(PROPOSALS_USED, code="429")
             result = base.run(tool, session, p, arguments, Origin(kind="mcp", via="mcp"))
         if tool.output_untrusted:
             state.tainted = True

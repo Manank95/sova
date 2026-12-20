@@ -1,15 +1,18 @@
 import { Link } from "@tanstack/react-router";
+import { Fragment } from "react";
 import type { MapCountryEvents, MapCountryMarket, MapCountryTouch, MapCurrencyMove, MapEventsOut, MapLink, MapLinksOut, MapMarketsOut } from "../../api/types";
 import { formatDate, formatShortStamp } from "../../lib/format";
 import type { MapSearch } from "../../router";
 import { useChainParam } from "../../shell/audit/chainRef";
 import { useMe } from "../../shell/MeContext";
 import { DataTable, InjectionFlag, Untrusted, type Column } from "../../ui";
-import { GAIN_STEPS, HEAT_STEPS, heatBreaks, LOSS_STEPS, NEUTRAL, NO_DATA, signedPct, TOUCH_STEPS } from "./geo";
+import { HEAT_STEPS, heatLabels, moveLegend, NEUTRAL, NO_DATA, signedPct, TOUCH_STEPS } from "./geo";
 
 // The map's legends, its side panel per layer and the table view of each layer.
 
 const LINK = "text-accent underline underline-offset-2";
+/** The map's window as the news page's range, where the news page has that range (it has no
+ * 90 days: the link then says nothing about a range). */
 const NEWS_RANGE: Record<NonNullable<MapSearch["range"]>, "24h" | "7d" | "30d" | undefined> = { "24h": "24h", "7d": "7d", "30d": "30d", "90d": undefined };
 
 function Swatch({ fill, label }: { fill: string; label: string }) {
@@ -38,14 +41,16 @@ export function HatchDefs() {
 
 // ------------------------------------------------------------------------- legends
 export function HeatLegend({ data }: { data: MapEventsOut }) {
-  const breaks = heatBreaks(data.max_score);
+  const labels = heatLabels(data.max_score);
   return (
     <div role="group" aria-label="Legend" className="flex flex-col gap-1 text-data text-muted">
       <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-semibold text-text">Heat: the sum of triage importance of the events located there</span>
-        {HEAT_STEPS.map((fill, index) => (
-          <Swatch key={fill} fill={fill} label={index === 0 ? `below ${breaks[1]!.toFixed(1)}` : `${breaks[index]!.toFixed(1)} to ${(index === HEAT_STEPS.length - 1 ? data.max_score : breaks[index + 1]!).toFixed(1)}`} />
+        {labels.map((label, index) => (
+          <Swatch key={label} fill={HEAT_STEPS[index]!} label={label} />
         ))}
+        {/* No heat anywhere: events may still be located (none triaged yet), in the first step. */}
+        {labels.length === 0 && data.countries.length > 0 && <Swatch fill={HEAT_STEPS[0]!} label="events located there, none triaged yet" />}
         <Swatch fill={NO_DATA} label="no event located there" />
       </p>
       <p role="note" className="m-0 font-semibold text-text">
@@ -65,12 +70,11 @@ export function MoveLegend({ bound, sessions }: { bound: number; sessions: numbe
         <span className="font-semibold text-text">
           Change over {sessions} {sessions === 1 ? "session" : "sessions"}
         </span>
-        {[...LOSS_STEPS].reverse().map((fill, index) => (
-          <Swatch key={fill} fill={fill} label={index === 0 ? `\u25BC \u2212${bound} % or less` : ""} />
-        ))}
-        <Swatch fill={NEUTRAL} label="0" />
-        {GAIN_STEPS.map((fill, index) => (
-          <Swatch key={fill} fill={fill} label={index === GAIN_STEPS.length - 1 ? `\u25B2 +${bound} % or more` : ""} />
+        {moveLegend(bound).map(({ fill, label }, index) => (
+          <Fragment key={fill}>
+            {index === 3 && <Swatch fill={NEUTRAL} label="0" />}
+            <Swatch fill={fill} label={label} />
+          </Fragment>
         ))}
         <Swatch fill={NO_DATA} label="no reference instrument, or no stored bars" />
       </p>
@@ -115,7 +119,9 @@ function PanelFrame({ name, children }: { name: string; children: React.ReactNod
   );
 }
 
-export function EventsPanel({ name, row, code, range, theme }: { name: string; row: MapCountryEvents | undefined; code: string | undefined; range: MapSearch["range"]; theme?: string }) {
+/** `range` is the window the heat was counted over; the link to the news carries it and
+ * nothing else the heat did not use (no theme: the heat is of every event). */
+export function EventsPanel({ name, row, code, range }: { name: string; row: MapCountryEvents | undefined; code: string | undefined; range: NonNullable<MapSearch["range"]> }) {
   const chain = useChainParam();
   return (
     <PanelFrame name={name}>
@@ -144,7 +150,7 @@ export function EventsPanel({ name, row, code, range, theme }: { name: string; r
         </>
       )}
       {code && (
-        <Link to="/news" search={{ country: code, range: range ? NEWS_RANGE[range] : undefined, theme }} className={LINK}>
+        <Link to="/news" search={{ country: code, range: NEWS_RANGE[range] }} className={LINK}>
           News from {name}
         </Link>
       )}
@@ -185,7 +191,7 @@ export function MarketPanel({ name, row, currency }: { name: string; row: MapCou
               {row.stale && ", older than five days"}
             </p>
           )}
-          {row.reference.symbol && row.return_pct !== null && me.sections.includes("positions") && (
+          {row.reference.symbol && row.return_pct !== null && row.return_pct !== undefined && me.sections.includes("positions") && (
             <Link to="/instruments/$symbol" params={{ symbol: row.reference.symbol }} search={{}} className={LINK}>
               Open {row.reference.symbol}
             </Link>
@@ -203,6 +209,7 @@ export function MarketPanel({ name, row, currency }: { name: string; row: MapCou
 }
 
 export function ThemePanel({ name, row, links, code, theme, codeName }: { name: string; row: MapCountryTouch | undefined; links: readonly MapLink[]; code: string | undefined; theme: string; codeName: (code: string) => string }) {
+  const me = useMe();
   const mine = code ? links.filter((link) => link.source === code || link.target === code) : [];
   return (
     <PanelFrame name={name}>
@@ -228,12 +235,13 @@ export function ThemePanel({ name, row, links, code, theme, codeName }: { name: 
                     <Untrusted>{link.rationale}</Untrusted>
                   </span>
                 )}
+                {link.rationale && link.flagged && <InjectionFlag className="self-start" />}
               </li>
             ))}
           </ul>
         </>
       )}
-      {code && (
+      {code && me.sections.includes("news") && (
         <Link to="/news" search={{ country: code, theme }} className={LINK}>
           This theme&rsquo;s news from {name}
         </Link>
@@ -289,7 +297,9 @@ export function MarketsTable({ data, onSelect }: { data: MapMarketsOut; onSelect
   );
 }
 
-export function ThemeTables({ data, onSelect, codeName }: { data: MapLinksOut; onSelect: (code: string) => void; codeName: (code: string) => string }) {
+/** `linksWithheld`: the server's note for a viewer it sends no links to (they belong to the
+ * news section); shown in place of the links table, which would read as "none exist". */
+export function ThemeTables({ data, onSelect, codeName, linksWithheld }: { data: MapLinksOut; onSelect: (code: string) => void; codeName: (code: string) => string; linksWithheld?: string }) {
   const columns: Column<MapCountryTouch>[] = [
     { id: "name", header: "Country", cell: (row) => row.name, sortValue: (row) => row.name, primary: true },
     { id: "located", header: "Events there", cell: (row) => row.located, sortValue: (row) => row.located, align: "right", primary: true },
@@ -300,12 +310,25 @@ export function ThemeTables({ data, onSelect, codeName }: { data: MapLinksOut; o
     { id: "relation", header: "Relation", cell: (link) => link.relation.replace(/_/g, " "), primary: true },
     { id: "target", header: "To", cell: (link) => codeName(link.target), primary: true },
     { id: "kind", header: "Made by", cell: (link) => (link.kind === "inferred" ? "inferred by a model" : "computed by code"), sortValue: (link) => link.kind },
-    { id: "rationale", header: "Rationale", cell: (link) => <Untrusted className="[overflow-wrap:anywhere]">{link.rationale}</Untrusted>, width: "min-w-64" },
+    { id: "rationale", header: "Rationale", cell: (link) => (
+        <span className="flex flex-col items-start gap-0.5">
+          <Untrusted className="[overflow-wrap:anywhere]">{link.rationale}</Untrusted>
+          {link.rationale && link.flagged && <InjectionFlag />}
+        </span>
+      ),
+      width: "min-w-64",
+    },
   ];
   return (
     <div className="flex flex-col gap-gap">
       <DataTable label="The theme's countries" columns={columns} rows={data.countries} rowKey={(row) => row.code} onRowClick={(row) => onSelect(row.code)} rowActionLabel="Show in the panel" />
+      {linksWithheld !== undefined ? (
+        <p data-links-withheld className="m-0 text-data text-muted">
+          {linksWithheld}
+        </p>
+      ) : (
       <DataTable label="Links between the theme's countries" columns={linkColumns} rows={data.links} rowKey={(link) => link.id} empty={<p className="m-0 p-pad text-data text-muted">No stored link joins two of this theme&rsquo;s countries.</p>} />
+      )}
     </div>
   );
 }

@@ -21,11 +21,32 @@ export const STATUS: Record<MemoryStatus, string> = {
 export const MAX_TEXT = 500;
 export const MIN_TEXT = 3;
 
+/**
+ * What a screen reader is told about the room left in a note: nothing while there is plenty,
+ * then one sentence each time a threshold is passed (50, 20, 10, none), so typing is not
+ * answered with a count on every keystroke.
+ */
+export function countAnnouncement(text: string): string {
+  const left = MAX_TEXT - text.length;
+  if (left <= 0) return "No characters left.";
+  const step = [10, 20, 50].find((limit) => left <= limit);
+  return step ? `${step} characters or fewer left.` : "";
+}
+
+/** The scope a form should hold: `scope` when the caller was given it (or the list is not
+ * known yet), else the first scope the caller was given. */
+export function allowedScope(scope: string, scopes: readonly MemoryScope[] | undefined): string {
+  if (!scopes || scopes.length === 0 || scopes.some((item) => item.key === scope)) return scope;
+  return scopes[0]!.key;
+}
+
 /** The scopes as select options, in the server's order; `all` first. */
 export function scopeOptions(scopes: readonly MemoryScope[] | undefined, current?: string): { value: string; label: string }[] {
-  const options = (scopes ?? []).map((scope) => ({ value: scope.key, label: scope.key === "all" ? "Every agent" : scope.label }));
-  if (current && !options.some((option) => option.value === current)) options.push({ value: current, label: current });
-  return options.length > 0 ? options : [{ value: current ?? "all", label: current ?? "Every agent" }];
+  // The server's list is per caller (a non-owner is given `chat` only): once it is known,
+  // nothing outside it is offered. Until then the current scope stands alone.
+  if (scopes && scopes.length > 0) return scopes.map((scope) => ({ value: scope.key, label: scope.key === "all" ? "Every agent" : scope.label }));
+  const only = current ?? "chat";
+  return [{ value: only, label: only === "all" ? "Every agent" : only === "chat" ? "Chat" : only }];
 }
 
 /** Who wrote a note and through which door, in our words. */

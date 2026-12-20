@@ -65,6 +65,15 @@ export function heatBreaks(max: number): number[] {
   return HEAT_STEPS.map((_, index) => max * (index / HEAT_STEPS.length) ** 2);
 }
 
+/** The legend's words for each heat class, from the same breaks `heatClass` uses, with enough
+ * decimals that the first break never reads as zero. Empty when no country has any heat. */
+export function heatLabels(max: number): string[] {
+  if (!(max > 0)) return [];
+  const breaks = heatBreaks(max);
+  const digits = breaks[1]! >= 0.05 ? 1 : breaks[1]! >= 0.005 ? 2 : 3;
+  return HEAT_STEPS.map((_, index) => (index === 0 ? `below ${breaks[1]!.toFixed(digits)}` : `${breaks[index]!.toFixed(digits)} to ${(index === HEAT_STEPS.length - 1 ? max : breaks[index + 1]!).toFixed(digits)}`));
+}
+
 const ARM = [30, 60, 92];
 export const GAIN_STEPS = ARM.map((pct) => `color-mix(in oklab, var(--sv-gain) ${pct}%, var(--sv-raised))`);
 export const LOSS_STEPS = ARM.map((pct) => `color-mix(in oklab, var(--sv-loss) ${pct}%, var(--sv-raised))`);
@@ -76,12 +85,36 @@ export function moveBound(values: readonly (number | null | undefined)[]): numbe
   return Math.max(1, Math.ceil(biggest));
 }
 
+/** Which of the three steps of an arm a move falls in: thirds of the bound, the last closed. */
+export function moveStep(value: number, bound: number): number {
+  return Math.min(ARM.length - 1, Math.floor((Math.abs(value) / bound) * ARM.length));
+}
+
+/** Where each step of an arm ends, as a size of move: a third, two thirds and the bound. */
+export function moveBreaks(bound: number): number[] {
+  return ARM.map((_, index) => (bound * (index + 1)) / ARM.length);
+}
+
 /** A diverging fill: neutral at 0, three steps of gain above, three of loss below. */
 export function moveFill(value: number | null | undefined, bound: number): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return NO_DATA;
   if (value === 0) return NEUTRAL;
-  const step = Math.min(ARM.length - 1, Math.floor((Math.abs(value) / bound) * ARM.length));
+  const step = moveStep(value, bound);
   return value > 0 ? GAIN_STEPS[step]! : LOSS_STEPS[step]!;
+}
+
+const trim = (value: number) => String(Number(value.toFixed(2)));
+
+/** The legend of the diverging scale, largest loss first, each swatch worded from the breaks
+ * `moveFill` uses (nothing in view is beyond the bound, so no class is open-ended). */
+export function moveLegend(bound: number): { fill: string; label: string }[] {
+  const breaks = moveBreaks(bound);
+  const from = (index: number) => (index === 0 ? 0 : breaks[index - 1]!);
+  const loss = ARM.map((_, index) => ({ fill: LOSS_STEPS[index]!, label: index === 0 ? `0 to \u2212${trim(breaks[0]!)} %` : `\u2212${trim(from(index))} to \u2212${trim(breaks[index]!)} %` })).reverse();
+  const gain = ARM.map((_, index) => ({ fill: GAIN_STEPS[index]!, label: index === 0 ? `0 to +${trim(breaks[0]!)} %` : `+${trim(from(index))} to +${trim(breaks[index]!)} %` }));
+  loss[0]!.label = `\u25BC ${loss[0]!.label}`;
+  gain[gain.length - 1]!.label = `\u25B2 ${gain[gain.length - 1]!.label}`;
+  return [...loss, ...gain];
 }
 
 export const TOUCH_STEPS = [45, 68, 92].map((pct) => `color-mix(in oklab, var(--sv-accent) ${pct}%, var(--sv-raised))`);
@@ -97,4 +130,11 @@ export function signedPct(value: number | null | undefined, digits = 2): string 
   const arrow = value > 0 ? "\u25B2" : value < 0 ? "\u25BC" : "";
   const sign = value > 0 ? "+" : value < 0 ? "\u2212" : "";
   return `${arrow}${arrow ? " " : ""}${sign}${Math.abs(value).toFixed(digits)} %`;
+}
+
+/** A theme's links the map can draw: both ends are different countries with a shape. The rest
+ * are counted, so the page can say how many lines are missing. */
+export function drawableLinks<T extends { source: string; target: string }>(links: readonly T[], placed: ReadonlySet<string>): { drawn: T[]; undrawn: number } {
+  const drawn = links.filter((link) => link.source !== link.target && placed.has(link.source) && placed.has(link.target));
+  return { drawn, undrawn: links.length - drawn.length };
 }

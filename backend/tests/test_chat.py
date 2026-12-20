@@ -459,28 +459,58 @@ def test_a_launch_needs_the_users_explicit_confirmation_in_their_next_request(db
     pending = sessions.get_session(db_session, owner, sid).pending_launch
     assert pending.token == card.token and pending.event_id == str(event.id)
 
-    # Any next message that does not carry the token drops it.
-    events, _, _ = _turn(db_session, owner, sid, "yes, go ahead and launch it", [{"text": "ok"}])
+    assert pending.flagged is False and card.flagged is False  # an unflagged event
+
+    def said_to_model(echo) -> str:
+        return echo.stream_calls[0]["messages"][-1]["content"]
+
+    # Any next message that does not carry the token drops it. A sentence is not the
+    # button: nothing is queued, and the model is told so in a fixed note, so it cannot
+    # answer "launched".
+    events, echo, _ = _turn(db_session, owner, sid, "yes, go ahead and launch it", [{"text": "ok"}])
     assert not _of(events, "launch") and queued() == 0
     assert sessions.get_session(db_session, owner, sid).pending_launch is None
+    assert said_to_model(echo).startswith("<sova_note>A research launch was waiting")
+    assert "NOTHING was queued" in said_to_model(echo)
 
-    # A wrong token is not a confirmation either; an expired request cannot be confirmed.
+    # A wrong token is not a confirmation: the user is shown that nothing was queued and
+    # the model is told the same.
     events, _, _ = _turn(db_session, owner, sid, "research it", list(ask))
     token = _of(events, "launch")[0].token
-    events, _, _ = _turn(
+    events, echo, _ = _turn(
         db_session, owner, sid, "confirm", [{"text": "ok"}], confirm_launch="not-the-token"
     )
-    assert not _of(events, "launch") and queued() == 0
+    assert _names(events)[0] == "launch" and queued() == 0
+    (refused,) = _of(events, "launch")
+    assert refused.status == "refused" and refused.summary == loop.NO_SUCH_LAUNCH
+    assert refused.token is None and refused.run_id is None
+    assert said_to_model(echo).startswith("<sova_note>The user pressed confirm")
+    assert "NOTHING was queued" in said_to_model(echo)
+    assert sessions.get_session(db_session, owner, sid).pending_launch is None
+    # A token with nothing pending (a second tab, a double click after it was settled).
+    events, echo, _ = _turn(
+        db_session, owner, sid, "confirm", [{"text": "ok"}], confirm_launch=token
+    )
+    assert _of(events, "launch")[0].status == "refused" and queued() == 0
+
+    # An expired request cannot be confirmed, and says that it expired.
     events, _, _ = _turn(db_session, owner, sid, "research it", list(ask))
     row = db_session.get(ChatSession, uuid.UUID(sid))
     stale = dict(row.pending_launch)
     stale["created_at"] = (datetime.now(UTC) - policy.PENDING_LAUNCH_TTL * 2).isoformat()
     row.pending_launch = stale
     db_session.flush()
-    events, _, _ = _turn(
+    events, echo, _ = _turn(
         db_session, owner, sid, "confirm", [{"text": "ok"}], confirm_launch=stale["token"]
     )
-    assert not _of(events, "launch") and queued() == 0
+    (expired,) = _of(events, "launch")
+    assert expired.status == "expired" and expired.summary == loop.EXPIRED_LAUNCH
+    assert expired.event_id == str(event.id) and queued() == 0
+    assert "that request had expired. NOTHING was queued" in said_to_model(echo)
+    assert sessions.get_session(db_session, owner, sid).pending_launch is None
+    # A message with no launch in play gets neither the event nor a note.
+    events, echo, _ = _turn(db_session, owner, sid, "thanks", [{"text": "ok"}])
+    assert not _of(events, "launch") and said_to_model(echo) == "thanks"
 
     # The real thing: ask, then confirm with the token. The launch runs in code, before
     # the model is called, and the model is only told what happened.
@@ -501,13 +531,14 @@ def test_a_launch_needs_the_users_explicit_confirmation_in_their_next_request(db
     assert message.body["owner_requested"] and message.body["requested_via"] == "chat"
     said = echo.stream_calls[0]["messages"][-1]["content"]
     assert said.startswith("<sova_note>The user confirmed the launch. Research run ")
-    stored = sessions.get_session(db_session, owner, sid).items[-1]
-    assert stored.tool_calls[0].tier == "launch" and stored.tool_calls[0].ok
-    # Confirming twice cannot queue twice: the token is gone.
+    stored = sessions.get_session(db_session, owner, sid)
+    assert stored.items[-1].tool_calls[0].tier == "launch" and stored.items[-1].tool_calls[0].ok
+    assert stored.pending_launch is None  # cleared by the transaction that queued it
+    # Confirming twice cannot queue twice: the token is gone, and the second press says so.
     events, _, _ = _turn(
         db_session, owner, sid, "Confirmed again.", [{"text": "ok"}], confirm_launch=token
     )
-    assert not _of(events, "launch") and queued() == 1
+    assert [e.status for e in _of(events, "launch")] == ["refused"] and queued() == 1
 
 
 def test_a_session_with_actions_off_and_a_read_only_plan_offer_no_action_tools(db_session):

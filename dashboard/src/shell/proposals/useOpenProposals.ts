@@ -1,7 +1,28 @@
 import { useQuery } from "@tanstack/react-query";
-import { memoryCountQuery, proposalsQuery, reviewInboxQuery } from "../../api/queries";
+import { memoryCountQuery, openProposalsQuery, proposalsQuery, reviewInboxQuery } from "../../api/queries";
+import type { ProposalOut } from "../../api/types";
 import { canControl } from "../controls";
 import { useMe } from "../MeContext";
+
+/**
+ * Every proposal the owner may read: the ones still waiting (asked for on their own, so none
+ * falls off the newest-200 list) and then the list of every state, each proposal once. The
+ * list decides loading and failure; when the waiting ones cannot be read the list stands alone.
+ */
+export function useProposals() {
+  const me = useMe();
+  const enabled = canControl(me);
+  const list = useQuery({ ...proposalsQuery, enabled });
+  const open = useQuery({ ...openProposalsQuery, enabled });
+  let items: ProposalOut[] | undefined;
+  if (list.data) {
+    // The list is the newer read of a proposal both hold only when it says it was decided.
+    const byId = new Map(list.data.items.map((item) => [item.id, item]));
+    const waiting = (open.data?.items ?? []).filter((item) => !byId.has(item.id));
+    items = [...list.data.items, ...waiting];
+  }
+  return { items, list };
+}
 
 /** How many proposals wait for the owner's decision. Zero for anyone else, without asking. */
 export function useOpenProposals(): number {

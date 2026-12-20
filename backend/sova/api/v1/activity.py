@@ -525,6 +525,7 @@ def _events(
                 symbol=str(symbols[0])[:32] if symbols else None,
                 refs={"event": str(e.id)},
                 topics=["news"],
+                needs_human_review=flagged,
             )
         )
     return out

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy.orm import Session
 
 from sova.api.v1 import proposals, research
@@ -45,6 +45,28 @@ class ProposeActionArgs(ToolArgs):
     evidence: list[EvidenceRef] = Field(
         default_factory=list, max_length=12, description="the rows this rests on"
     )
+
+    @model_validator(mode="after")
+    def _only_this_actions_fields(self) -> ProposeActionArgs:
+        """A field that belongs to another action is an error, not ignored: `pause` with
+        a `target_pct` would otherwise draft a pause while the caller believes it set a
+        target."""
+        wanted = {
+            "theme_merge": ("keep", "drop"),
+            "set_target": ("strategy", "target_pct"),
+        }.get(self.action, ("strategy",))
+        given = [
+            name
+            for name in ("strategy", "target_pct", "keep", "drop")
+            if getattr(self, name) is not None
+        ]
+        extra = [name for name in given if name not in wanted]
+        missing = [name for name in wanted if name not in given]
+        if extra:
+            raise ValueError(f"{self.action} does not take {', '.join(extra)}")
+        if missing:
+            raise ValueError(f"{self.action} needs {', '.join(missing)}")
+        return self
 
 
 def _params(args: ProposeActionArgs) -> dict[str, Any]:
@@ -106,6 +128,7 @@ class ProposeMemoryArgs(ToolArgs):
     )
     scope: str = Field(
         default="chat",
+        min_length=1,
         max_length=100,
     )
     reason: str = Field(default="", max_length=400, description="why the user wants it remembered")

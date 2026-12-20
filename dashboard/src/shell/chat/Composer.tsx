@@ -14,6 +14,8 @@ interface ComposerProps {
   busy: boolean;
   /** Stop was pressed and the server has not closed the turn yet. */
   stopping: boolean;
+  /** The conversation is still being created: there is no reply to stop yet. */
+  starting?: boolean;
   /** Offer starter questions: the conversation is empty. */
   empty: boolean;
   /** What would be sent as page context; null when there is none to offer. */
@@ -29,7 +31,7 @@ interface ComposerProps {
  * The message field. Enter sends, Shift+Enter starts a new line. The chip above it shows
  * exactly what travels with the message as page context, and the switch stops it travelling.
  */
-export function Composer({ busy, stopping, empty, context, focusKey, onSend, onStop }: ComposerProps) {
+export function Composer({ busy, stopping, starting = false, empty, context, focusKey, onSend, onStop }: ComposerProps) {
   // The draft lives in the chat store, so it survives the dock giving way to the /chat page.
   const store = chatStoreFor(useQueryClient());
   const [text, setTextState] = useState(() => store.draft);
@@ -127,13 +129,13 @@ export function Composer({ busy, stopping, empty, context, focusKey, onSend, onS
           // aria-disabled, not disabled: the button keeps focus while the stop is confirmed,
           // and focus goes back to the field so typing can go on.
           <Button
-            aria-disabled={stopping}
+            aria-disabled={stopping || starting}
             onClick={() => {
-              if (!stopping) onStop();
+              if (!stopping && !starting) onStop();
               field.current?.focus();
             }}
           >
-            {stopping ? "Stopping" : "Stop"}
+            {starting ? "Starting" : stopping ? "Stopping" : "Stop"}
           </Button>
         ) : (
           <Button type="submit" variant="primary" disabled={!sendable}>

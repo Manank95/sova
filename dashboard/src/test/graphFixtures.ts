@@ -16,6 +16,7 @@ export const gedge = (id: string, source: string, target: string, patch: Partial
   created_by_kind: "agent",
   created_by_id: "research.test",
   inferred: true,
+  flagged: false,
   rationale: "",
   rationale_truncated: false,
   provenance: "INFERRED",

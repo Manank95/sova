@@ -258,7 +258,14 @@ def seed_skills(session: Session, report: SeedReport, force: bool = False) -> No
         now = datetime.now(UTC)
         same = next((v for v in versions if v.params.get("sha256") == digest), None)
         if same is not None:
-            if force and same.status != "active":
+            if force and same.status == "rejected":
+                # The owner turned this text down; a rejected version is kept for the
+                # record and never loaded, forced or not.
+                report.notes.append(
+                    f"skill {key}: the seed file's text is v{same.version}, which was "
+                    "rejected; not activated (change the file, or activate another version)"
+                )
+            elif force and same.status != "active":
                 for v in versions:
                     if v.status == "active":
                         v.status = "retired"

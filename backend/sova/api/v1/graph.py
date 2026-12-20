@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -82,7 +82,7 @@ from sqlalchemy.orm import Session
 from sova.api.v1 import calls as call_views
 from sova.api.v1 import news as news_views
 from sova.api.v1 import search as search_views
-from sova.api.v1.access import Principal, visible_before
+from sova.api.v1.access import NO_INTELLIGENCE, Principal, visible_before
 from sova.api.v1.schemas import (
     ChainRef,
     GraphEdge,
@@ -123,6 +123,7 @@ DERIVED_WEIGHT = 0.5
 RANK_DEFAULT = {"event": 0.25, "entity": 0.5, "theme": 0.5, "prediction": 0.5}
 SEARCH_LIMIT = 8
 HUB_MENTIONS = 1000  # an entity named by this many events is read by the ordered walk
+CHAIN_MAX = 8  # steps followed up (or down) a chain of folded copies
 
 Key = tuple[str, uuid.UUID]
 
@@ -345,6 +346,23 @@ class Reader:
             )
         return base
 
+    def _far_visible(self, f_type, f_id):
+        """The far end of a stored edge is a node the walk could show (`Reader.nodes`, in
+        SQL): an event inside the delay and the dates and not a folded copy (unless asked),
+        an entity inside the delay, a live call inside the delay and the dates. So a busy
+        node's cap is spent on links that can be drawn, and "not read" counts only those."""
+        entity = [Entity.id == f_id]
+        if self.ctx.cutoff is not None:
+            entity.append(Entity.created_at <= self.ctx.cutoff)
+        return or_(
+            and_(f_type == "event", exists().where(Event.id == f_id, *_event_filters(self.ctx))),
+            and_(f_type == "entity", exists().where(*entity)),
+            and_(
+                f_type == "prediction",
+                exists().where(Prediction.id == f_id, *_call_filters(self.ctx)),
+            ),
+        )
+
     def _edge_links(self, *where) -> list[Link]:
         """Stored edges as links, read as columns, structure only: the text and the dates
         are read for the edges that are kept (`fill_edges`). Converting a hub's thousands
@@ -405,9 +423,9 @@ class Reader:
             return [], 0
         base = self._stored_filters()
 
-        def side(a_type, a_id, f_type, f_id):
+        def side(a_type, a_id, f_type, f_id, *more):
             cond = or_(*[and_(a_type == t, _any(a_id, by_type[t])) for t in types])
-            where = [cond, *base]
+            where = [cond, *base, self._far_visible(f_type, f_id), *more]
             if inside is not None:
                 where.append(
                     or_(*[and_(f_type == t, _any(f_id, ids)) for t, ids in inside.items()])
@@ -424,7 +442,14 @@ class Reader:
 
         both = union_all(
             side(Edge.src_type, Edge.src_id, Edge.dst_type, Edge.dst_id),
-            side(Edge.dst_type, Edge.dst_id, Edge.src_type, Edge.src_id),
+            # An edge from a node to itself is one link: the first side has it already.
+            side(
+                Edge.dst_type,
+                Edge.dst_id,
+                Edge.src_type,
+                Edge.src_id,
+                or_(Edge.src_type != Edge.dst_type, Edge.src_id != Edge.dst_id),
+            ),
         ).subquery()
         ranked = _capped(
             select(both.c.id, both.c.a_type, both.c.a_id),
@@ -803,7 +828,35 @@ class Reader:
                 flagged=bool(r.injection_flag),
                 in_range=in_range,
             )
+        # A folded copy was never triaged itself: its headline is its canonical event's,
+        # nearly word for word, so it carries that event's flag.
+        copies = [k[1] for k, info in out.items() if info.duplicate_of and not info.flagged]
+        for ident in self.inherited_flags(copies):
+            out[("event", ident)].flagged = True
         return out
+
+    def inherited_flags(self, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+        """The events in `ids` that are folded copies of a flagged event, following
+        `duplicate_of` up at most CHAIN_MAX steps. Unconditional, like `news.flagged`: the
+        warning does not wait for a plan's delay."""
+        lead: dict[uuid.UUID, set[uuid.UUID]] = {i: {i} for i in ids}
+        flagged: set[uuid.UUID] = set()
+        for _ in range(CHAIN_MAX + 1):
+            if not lead:
+                break
+            stmt = select(
+                Event.id,
+                Event.attrs["duplicate_of"].astext.label("duplicate_of"),
+                Event.attrs["injection_flag"].label("injection_flag"),
+            ).where(_any(Event.id, sorted(lead)))
+            above: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
+            for r in self.session.execute(stmt):
+                if r.injection_flag:
+                    flagged |= lead[r.id]
+                elif (parent := _uuid(r.duplicate_of)) is not None:
+                    above[parent] |= lead[r.id]
+            lead = above
+        return flagged
 
     def _entities(self, ids) -> dict[Key, Info]:
         stmt = select(Entity.id, Entity.name, Entity.kind, Entity.canonical).where(
@@ -918,18 +971,29 @@ class Reader:
         return out
 
     def duplicates(self, ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
-        """canonical event id -> its folded copies the caller may see."""
-        if not ids:
-            return {}
+        """canonical event id -> the folded copies under it the caller may see: its own
+        copies and the copies of those (a copy can be folded into an event that was folded
+        later), at most CHAIN_MAX levels down."""
         of = Event.attrs["duplicate_of"].astext
-        stmt = (
-            select(of, func.count())
-            .where(Event.attrs.has_key("duplicate_of"), _any(of, [str(i) for i in ids]))
-            .group_by(of)
-        )
-        if self.ctx.cutoff is not None:
-            stmt = stmt.where(Event.discovered_at <= self.ctx.cutoff)
-        return {uuid.UUID(k): int(n) for k, n in self.session.execute(stmt) if _uuid(k)}
+        root_of: dict[str, uuid.UUID] = {str(i): i for i in ids}
+        counts: dict[uuid.UUID, int] = defaultdict(int)
+        level = sorted(root_of)
+        for _ in range(CHAIN_MAX):
+            if not level:
+                break
+            stmt = select(Event.id, of).where(Event.attrs.has_key("duplicate_of"), _any(of, level))
+            if self.ctx.cutoff is not None:
+                stmt = stmt.where(Event.discovered_at <= self.ctx.cutoff)
+            level = []
+            for copy_id, parent in self.session.execute(stmt):
+                key = str(copy_id)
+                if key in root_of or parent not in root_of:
+                    continue
+                root_of[key] = root_of[parent]
+                counts[root_of[parent]] += 1
+                level.append(key)
+            level.sort()
+        return dict(counts)
 
 
 def _any(column, values):
@@ -971,26 +1035,42 @@ def _parse_relations(raw: str | None) -> list[str]:
     return [r for r in RELATIONS if r in wanted]
 
 
+def require(p: Principal, section: str) -> None:
+    """403 for a section the caller cannot see, in `access.require_section`'s words: not
+    granted, or granted on a plan without intelligence."""
+    if not p.can_see(section):
+        granted = section in p.sections
+        raise HTTPException(
+            status_code=403,
+            detail=NO_INTELLIGENCE if granted else f"section '{section}' is not granted",
+        )
+
+
 def _start(reader: Reader, p: Principal, kind: str, raw_id: str) -> tuple[Info, str | None]:
     if kind not in NODE_TYPES:
         raise HTTPException(status_code=422, detail=f"type must be one of {', '.join(NODE_TYPES)}")
-    if not p.can_see(SECTION[kind]):
-        raise HTTPException(status_code=403, detail=f"section '{SECTION[kind]}' is not granted")
+    require(p, SECTION[kind])
     ident = _uuid(raw_id)
     if ident is None:
         raise HTTPException(status_code=400, detail="id must be a UUID")
     if kind == "event":
         # The start event is read whether or not it is a folded copy; a copy re-centres on
-        # its canonical event unless copies were asked for.
+        # its canonical event unless copies were asked for. The event a copy was folded
+        # into may have been folded itself later: follow the chain to the first event
+        # that is not a copy.
         found = reader._events([ident], dated=False, copies=True).get(("event", ident))
         if found is not None and found.duplicate_of and not reader.ctx.include_duplicates:
-            canonical = _uuid(found.duplicate_of)
-            again = (
-                reader._events([canonical], dated=False).get(("event", canonical))
-                if canonical
-                else None
-            )
-            if again is not None:
+            again: Info | None = found
+            for _ in range(CHAIN_MAX):
+                above = _uuid(again.duplicate_of)
+                again = (
+                    reader._events([above], dated=False, copies=True).get(("event", above))
+                    if above
+                    else None
+                )
+                if again is None or not again.duplicate_of:
+                    break
+            if again is not None and not again.duplicate_of:
                 return again, node_key(("event", ident))
             found = None
     else:
@@ -1108,6 +1188,22 @@ def neighborhood(
     if len(nodes) > 1 and len(added) < edge_cap:
         consider(reader.closure(set(nodes)), None, 0)
 
+    # A node's hop is its distance from the start over the links returned: the closing
+    # pass can add a shorter way to a node than the link that brought it in.
+    near: dict[Key, list[Key]] = defaultdict(list)
+    for link in added.values():
+        near[link.src].append(link.dst)
+        near[link.dst].append(link.src)
+    distance: dict[Key, int] = {start.key: 0}
+    queue = deque([start.key])
+    while queue:
+        at = queue.popleft()
+        for other in near[at]:
+            if other not in distance:
+                distance[other] = distance[at] + 1
+                queue.append(other)
+    hop_of.update(distance)
+
     reader.fill_edges(list(added.values()))
     folded = (
         reader.duplicates([k[1] for k in nodes if k[0] == "event"])
@@ -1149,7 +1245,10 @@ def neighborhood(
         until=until,
         include_duplicates=include_duplicates,
         nodes=[_node_out(n, hop_of[n.key], degree[n.key], folded.get(n.key[1], 0)) for n in order],
-        edges=[_edge_out(link) for link in added.values()],
+        edges=[
+            _edge_out(link, nodes[link.src].flagged or nodes[link.dst].flagged)
+            for link in added.values()
+        ],
         relation_catalog=[
             GraphRelationOut(
                 key=r.key, label=r.label, origin=r.origin, computed=r.computed, count=counts[r.key]
@@ -1196,7 +1295,7 @@ def _node_out(info: Info, hop: int, degree: int, duplicates: int) -> GraphNode:
     )
 
 
-def _edge_out(link: Link) -> GraphEdge:
+def _edge_out(link: Link, flagged: bool = False) -> GraphEdge:
     rationale, cut = _clip(link.rationale, RATIONALE_CAP)
     return GraphEdge(
         id=link.id,
@@ -1210,6 +1309,7 @@ def _edge_out(link: Link) -> GraphEdge:
         inferred=link.created_by_kind != "system",
         rationale=rationale,
         rationale_truncated=cut,
+        flagged=flagged,
         provenance=link.provenance,
         valid_from=link.valid_from,
         valid_to=link.valid_to,
@@ -1275,6 +1375,16 @@ def graph_search(
                 "theme": lambda: search_views._themes(session, q, n, cutoff),
                 "prediction": lambda: search_views._predictions(session, q, n, cutoff),
             }[kind]()
+    plain = {h.ref.id: h for h in groups.get("event", []) if not h.needs_human_review}
+    if plain:
+        # A folded copy found by its headline carries its canonical event's flag.
+        reader = Reader(session, Ctx(cutoff, None, None, False), set())
+        ids = [u for u in map(_uuid, plain) if u is not None]
+        late = {str(i) for i in reader.inherited_flags(ids)}
+        groups["event"] = [
+            h.model_copy(update={"needs_human_review": True}) if h.ref.id in late else h
+            for h in groups["event"]
+        ]
     out.groups = [
         GraphSearchGroup(kind=kind, hits=groups[kind])  # type: ignore[arg-type]
         for kind in wanted

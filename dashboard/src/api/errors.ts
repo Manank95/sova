@@ -43,6 +43,14 @@ export function explainError(error: unknown, what: string): ErrorExplanation {
       hint: `The server did not accept the request and said: "${error.message}". Nothing is wrong with Sova; change or clear the filter, or go back to the list.`,
     };
   }
+  if (error.status === 503) {
+    // The server is up and said why it could not answer (a read cut off by its time limit,
+    // a book that cannot be valued): its sentence is shown, and trying again is the remedy.
+    return {
+      title: `${what} could not be read just now`,
+      hint: `The server said: "${error.message}". Nothing is broken on this screen; try again in a moment.`,
+    };
+  }
   return {
     title: `${what} failed to load`,
     hint: `${error.path} answered ${error.status}: ${error.message}. Run \`sova doctor\` to see what is down.`,

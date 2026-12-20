@@ -241,6 +241,75 @@ def test_propose_is_a_draft_and_launch_needs_the_flag(db_session):
     assert "launch_research" in [t.name for t in mcp_server.list_tools(True, factory)]
 
 
+def test_no_proposal_is_drafted_once_untrusted_text_was_returned(db_session):
+    """The chat's taint rule, per process: an action drafted after a headline was read
+    may be the headline's, and its reason would be the reading model's words in Review."""
+    s = _book(db_session)
+    factory = _factory(db_session)
+    arguments = {
+        "action": "pause",
+        "strategy": s.row.key,
+        "reason": "the headline said this strategy should be paused at once",
+    }
+
+    def drafted() -> int:
+        return db_session.execute(
+            select(func.count())
+            .select_from(Proposal)
+            .where(Proposal.payload["params"]["strategy"].astext == s.row.key)
+        ).scalar_one()
+
+    state = mcp_server.McpSession()
+    mcp_server.call_tool("market_sessions", {}, False, factory, state)
+    assert not state.tainted  # our own data does not taint
+    text, failed = mcp_server.call_tool("events", {"limit": 1}, False, factory, state)
+    assert not failed and state.tainted
+    text, failed = mcp_server.call_tool("propose_action", arguments, False, factory, state)
+    assert failed and text == f"error: {mcp_server.ACTION_TAINTED}" and drafted() == 0
+    assert state.proposals == 0  # refused before it counted as an attempt
+    assert _audits(db_session, "propose_action")[-1].context == {
+        "via": "mcp",
+        "tier": "propose",
+        "ok": False,
+    }
+    # The same call in a process that has returned nothing untrusted is a draft.
+    text, failed = mcp_server.call_tool(
+        "propose_action", arguments, False, factory, mcp_server.McpSession()
+    )
+    assert not failed and drafted() == 1 and s.row.status == "paper"
+
+    # No refusal tells the client how to get a clean session.
+    for words in (
+        mcp_server.TAINTED,
+        mcp_server.MEMORY_TAINTED,
+        mcp_server.ACTION_TAINTED,
+        mcp_server.PROPOSALS_USED,
+    ):
+        assert "sova mcp" not in words and "new" not in words.lower().split(), words
+    listed = {t.name: t.description for t in mcp_server.list_tools(True, factory)}
+    for name in ("propose_action", "propose_memory", "launch_research"):
+        assert "refused once this session has returned any untrusted" in listed[name], name
+
+
+def test_the_proposal_count_holds_under_concurrent_calls():
+    import threading
+
+    state = mcp_server.McpSession()
+    start = threading.Barrier(40)
+    taken: list[bool] = []
+
+    def attempt() -> None:
+        start.wait()
+        taken.append(state.take_proposal())
+
+    threads = [threading.Thread(target=attempt) for _ in range(40)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert taken.count(True) == mcp_server.MAX_PROPOSALS == state.proposals
+
+
 def test_a_report_is_returned_as_labelled_text_one_part_at_a_time(
     db_session, monkeypatch, tmp_path
 ):

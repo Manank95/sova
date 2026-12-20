@@ -5,7 +5,7 @@ import type { ActivityItem, ActivityKind } from "../../api/types";
 import { formatClock, formatStamp } from "../../lib/format";
 import { chainRefOf, useChainParam } from "../../shell/audit/chainRef";
 import { useMe } from "../../shell/MeContext";
-import { EmptyState, ErrorState, Panel, SkeletonRows, StatusDot, type DotShape, type Tone } from "../../ui";
+import { EmptyState, ErrorState, InjectionFlag, Panel, SkeletonRows, StatusDot, Untrusted, type DotShape, type Tone } from "../../ui";
 
 const KIND: Partial<Record<ActivityKind, { word: string; tone: Tone; shape: DotShape }>> = {
   fill: { word: "fill", tone: "gain", shape: "on" },
@@ -21,14 +21,23 @@ function Entry({ item }: { item: ActivityItem }) {
   const chain = useChainParam();
   const kind = KIND[item.kind] ?? { word: item.kind, tone: "neutral" as const, shape: "idle" as const };
   const target = me.sections.includes("positions") ? chainRefOf(item.refs) : null;
+  const flagId = `activity-flag-${item.id}`;
   const body = (
     <>
       <time dateTime={item.at} title={formatStamp(item.at)} className="font-data text-data text-muted">
         {formatClock(item.at)}
       </time>
       <StatusDot tone={kind.tone} shape={kind.shape} label={kind.word} />
-      {/* Plain text: a title can quote a fetched headline. */}
-      <span className="text-ui break-words">{item.title}</span>
+      {/* Plain text: a title can quote a fetched headline; a flagged one carries the flag. */}
+      <span className="text-ui break-words">
+        <Untrusted>{item.title}</Untrusted>
+        {item.needs_human_review && (
+          <>
+            {" "}
+            <InjectionFlag id={flagId} />
+          </>
+        )}
+      </span>
       {item.detail && <span className="col-start-3 line-clamp-2 text-data break-words text-muted">{item.detail}</span>}
     </>
   );
@@ -36,7 +45,7 @@ function Entry({ item }: { item: ActivityItem }) {
   return (
     <li>
       {target ? (
-        <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${item.title}. Show the audit chain`} className={`${grid} hover:bg-raised`}>
+        <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${item.title}. Show the audit chain`} aria-describedby={item.needs_human_review ? flagId : undefined} className={`${grid} hover:bg-raised`}>
           {body}
         </button>
       ) : (

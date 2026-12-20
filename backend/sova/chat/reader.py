@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -45,6 +46,25 @@ def _clip(text: Any, n: int) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
+class _Deadlined:
+    """An LLM whose every `chat()` gets what is left of the caller's time as its timeout
+    (one attempt, `ToolChatProvider.stream_chat`), and is not made at all once none is
+    left. `call_structured` may call twice (a repair attempt): each call asks again."""
+
+    def __init__(self, llm: Any, remaining: Callable[[], float]):
+        self._llm = llm
+        self._remaining = remaining
+        self.name = getattr(llm, "name", type(llm).__name__)
+
+    def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
+        left = self._remaining()
+        if left <= 0:
+            raise TimeoutError("the turn's time is used up")
+        if getattr(self._llm, "call_timeout", False):
+            kwargs["timeout_s"] = left
+        return self._llm.chat(messages, **kwargs)
+
+
 def read_document(
     llm: Any,
     skill: str,
@@ -53,10 +73,14 @@ def read_document(
     *,
     model: str | None,
     max_tokens: int,
+    remaining: Callable[[], float] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, dict[str, int]], str | None]:
     """(findings as a plain dict or None, usage by model, error in plain words). The
     reply is validated against `ReaderReply` and then cut to the limits here, whatever
-    the model returned."""
+    the model returned. `remaining` returns the seconds the caller has left: each model
+    call is bounded by it."""
+    if remaining is not None:
+        llm = _Deadlined(llm, remaining)
     user = (
         f"Question: {_clip(question, 400)}\n\n<document>\n"
         + CLOSING_TAG.sub(r"<\\/\1", document)

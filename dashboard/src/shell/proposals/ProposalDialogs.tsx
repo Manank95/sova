@@ -27,7 +27,13 @@ function AcceptDialog({ proposal, live, onClose }: Omit<ProposalDialogProps, "de
   const { queue, moved } = useQueueSnapshot(status?.strategy ?? "", status !== null);
   const label = confirmLabel(action);
   const openRef = useOpenRef();
-  const done = (result: MutationResult) => (status ? statusSummary(status.kind, status.strategy, result) : `Accepted: ${titleText(proposal)}`);
+  // A target change or a merge can come back with a note of the control's own (every bucket
+  // scaled down pro rata, calls left under the dropped theme): it is said, not dropped.
+  const done = (result: MutationResult) => {
+    if (status) return statusSummary(status.kind, status.strategy, result);
+    const said = (result.detail ?? "").replace(/^proposal accepted:\s*/, "").trim().replace(/[.\s]+$/, "");
+    return `Accepted: ${titleText(proposal)}${said ? `. The server said: ${said}` : ""}`;
+  };
   return (
     <ConfirmDialog
       open

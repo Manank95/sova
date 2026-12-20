@@ -37,11 +37,14 @@ SEED_DIR = Path(__file__).resolve().parents[1] / "knowledge" / "seed" / "skills"
 CONTEXT_MAX_REFS = 12
 CITATION = re.compile(r"\[(\d{1,4})\]")
 REDACTED = "[redacted key]"
+_MARKER_HEAD = REDACTED.split()[0]
 # What a pasted credential looks like, most specific first. Each entry is (name, pattern);
 # a pattern with a group redacts the group only (the value of `NAME=value`), otherwise
 # the whole match. The list errs toward redacting: a false positive costs the user a
 # retyped sentence, a miss stores a live key in a table and sends it to a model.
 _TOKEN = r"[A-Za-z0-9+/_\-=.~]"
+_NAME = r"[A-Za-z0-9_.\-]"  # a run of these is bounded everywhere below (see `assignment`)
+_BARE = r"[A-Za-z0-9+/_\-=]"
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "private key block",
@@ -51,10 +54,18 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     ("anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{8,}")),
     ("openai key", re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")),
+    ("stripe key", re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}")),
+    ("google api key", re.compile(r"\bAIza[A-Za-z0-9_\-]{30,}")),
+    ("telegram bot token", re.compile(r"\b\d{6,12}:AA[A-Za-z0-9_\-]{30,}")),
     ("aws access key id", re.compile(r"\b(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}\b")),
     ("bedrock api key", re.compile(r"\bABSK[A-Za-z0-9+/=_\-]{20,}")),
     ("github token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
     ("slack token", re.compile(r"\bxox[abeprs]-[A-Za-z0-9\-]{10,}")),
+    (
+        # scheme://user:PASSWORD@host - the password only.
+        "url userinfo",
+        re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,20}://[^\s/:@]{1,80}:([^\s/@]{1,200})@"),
+    ),
     (
         "bearer token",
         re.compile(r"(?i)\bbearer\s+(" + _TOKEN + r"{16,})"),
@@ -65,41 +76,101 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         # NAME=value / name: value where the name says what it is (SOVA_API_TOKEN=...,
-        # aws_secret_access_key = ..., "password": "...").
+        # aws_secret_access_key = ..., "password": "..."). The name is at most 40
+        # characters either side of the word and starts where no name character precedes
+        # it: with unbounded runs this pattern backtracked cubically ("key." x 2000 took
+        # ten seconds, and a regex holds the interpreter lock).
         "assignment",
         re.compile(
-            r"(?i)\b[A-Za-z0-9_.\-]*(?:key|token|secret|password|passwd|credential|authorization)"
-            r"[A-Za-z0-9_.\-]*[\"']?\s*[=:]\s*[\"']?([^\s\"',;]{8,})"
+            r"(?i)(?<![A-Za-z0-9_.\-])" + _NAME + r"{0,40}"
+            r"(?:key|token|secret|password|passwd|credential|authorization)"
+            + _NAME
+            + r"{0,40}[\"']?\s{0,8}[=:]\s{0,8}[\"']?([^\s\"',;]{8,})"
         ),
     ),
     (
-        # A long random-looking run shortly after one of those words, with no `=`.
+        # password=abc1234: a password is often shorter than the 8 characters above.
+        "short password",
+        re.compile(r"(?i)\b(?:password|passwd|pwd)[\"']?\s{0,4}=\s{0,4}[\"']?([^\s\"',;]{3,})"),
+    ),
+    (
+        # "my password is hunter2-x": a value with a digit or a symbol in it (so "the
+        # password is wrong." stays), or any run of 16 or more.
+        "password in a sentence",
+        re.compile(
+            r"(?i)\b(?:password|passwd|passphrase|pwd)\s{1,4}(?:is|was)\s{0,4}:?\s{0,4}[\"']?"
+            r"((?=[^\s\"']{0,200}[^A-Za-z\s\"'.,;:!?])[^\s\"']{4,200}|[^\s\"']{16,200})"
+        ),
+    ),
+    (
+        # A long random-looking run shortly after one of those words, with no `=`; the
+        # value may sit on the next line.
         "token after a credential word",
         re.compile(
-            r"(?i)\b(?:key|token|secret|password|authorization)\b[^\n]{0,24}?"
+            r"(?i)\b(?:key|token|secret|password|authorization)\b[^\n]{0,24}?\n?[ \t]{0,8}"
             r"(?<![A-Za-z0-9+/_\-=.~])(" + _TOKEN + r"{32,})"
         ),
     ),
+    (
+        # No label at all: 40 or more key-alphabet characters in a row with letters AND
+        # digits (an AWS secret key, an exchange API key, a hex digest). `_looks_random`
+        # decides, so a URL, a path or a hyphenated slug is left alone.
+        "bare high-entropy run",
+        re.compile(r"(?<!" + _BARE + r")" + _BARE + r"{40,512}(?!" + _BARE + r")"),
+    ),
 )
+_SEPARATORS = "-_/"
+
+
+def _looks_random(match: re.Match[str]) -> bool:
+    """Whether a bare 40+ character run is a credential and not a URL, a path or a slug.
+    Letters and digits both; not part of a URL or a path; and, when it has separators
+    (`-`, `_`, `/`), upper and lower case too: `momentum-us-2026-12-20-weekly-review-v2`
+    is a name, `wJalrXUtnFEMI/K7MDENG/bPxRfiCY...` is a key."""
+    run = match.group(0)
+    if not (re.search(r"[A-Za-z]", run) and re.search(r"[0-9]", run)):
+        return False
+    text = match.string
+    start = match.start()
+    while start > 0 and not text[start - 1].isspace():
+        start -= 1
+    word = text[start : match.end()]
+    if "://" in word or word.startswith(("/", "www.", "./", "~/")):
+        return False
+    if any(c in run for c in _SEPARATORS):
+        return bool(re.search(r"[a-z]", run) and re.search(r"[A-Z]", run))
+    return True
+
+
+_ONLY_IF = {"bare high-entropy run": _looks_random}
 
 
 def redact(text: str) -> tuple[str, int]:
     """(text with credential-like values replaced, how many were replaced)."""
     count = 0
+    keep = None
 
     def swap(match: re.Match[str]) -> str:
         nonlocal count
         whole = match.group(0)
-        if REDACTED in whole and (not match.groups() or match.group(1) in REDACTED):
-            return whole  # already handled by an earlier pattern
+        value = match.group(1) if match.groups() else whole
+        # Already handled by an earlier pattern: the value is the marker or a piece of
+        # it (a value pattern stops at the marker's space: `api_key=[redacted`).
+        if value in REDACTED or (not match.groups() and REDACTED in whole):
+            return whole
+        if keep is not None and not keep(match):
+            return whole
         count += 1
         if match.groups():
             start, end = match.start(1) - match.start(0), match.end(1) - match.start(0)
+            if value.endswith(_MARKER_HEAD):  # `x:[redacted` + ` key]`: keep the marker whole
+                end -= len(_MARKER_HEAD)
             return whole[:start] + REDACTED + whole[end:]
         return REDACTED
 
     out = text or ""
-    for _, pattern in SECRET_PATTERNS:
+    for name, pattern in SECRET_PATTERNS:
+        keep = _ONLY_IF.get(name)
         out = pattern.sub(swap, out)
     return out, count
 
@@ -171,12 +242,15 @@ def viewer_block(p: Principal, actions: str, now: datetime | None = None) -> str
 
 def context_block(context: ChatContext | None) -> str:
     """What the user is looking at, as a labelled block of a fixed shape: the route and
-    up to CONTEXT_MAX_REFS `kind:id` pairs, with anything but plain characters removed."""
+    up to CONTEXT_MAX_REFS `kind:id` pairs, with anything but plain characters removed
+    and credential-like values redacted."""
     if context is None or not (context.route or context.refs):
         return ""
 
     def clean(value: str, n: int) -> str:
-        return re.sub(r"[^A-Za-z0-9_.:/?=&%\-~ ]", "", value or "")[:n]
+        # Cleaned, then redacted like the message itself: a route can carry a token in
+        # its query string, and this block goes to the model.
+        return redact(re.sub(r"[^A-Za-z0-9_.:/?=&%\-~ ]", "", value or "")[:n])[0]
 
     lines = ["<page_context>"]
     if context.route:

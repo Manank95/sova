@@ -38,6 +38,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from sova.api.v1 import calls as call_views
+from sova.api.v1 import graph as graph_views
 from sova.api.v1 import news as news_views
 from sova.api.v1 import theme_views
 from sova.api.v1.access import Principal, visible_before
@@ -68,6 +69,11 @@ TOP_EVENTS = 3
 WINDOWS = {"1d": 1, "5d": 5, "20d": 20}
 STALE_AFTER = timedelta(days=5)  # a last bar older than this is flagged (weekends + a holiday)
 LINKS_CAP = 200
+FOREX = "forex"  # instruments.asset_class of a currency pair
+NEEDS_NEWS = (
+    "The links between its countries rest on single events and what was written about them: "
+    "they are part of the news section."
+)
 MISSING_COUNTRY_WINDOW = timedelta(days=30)  # "events but no reference" looks this far back
 
 
@@ -189,8 +195,7 @@ def _event_where(
             theme_id = uuid.UUID(theme)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="theme must be a theme id") from exc
-        if not p.can_see("themes"):
-            raise HTTPException(status_code=403, detail="section 'themes' is not granted")
+        graph_views.require(p, "themes")
         member = select(ThemeEvent.event_id).where(ThemeEvent.theme_id == theme_id)
         if cutoff is not None:
             member = member.where(ThemeEvent.created_at <= cutoff)
@@ -378,15 +383,28 @@ def _move(
     inverted: bool = False,
 ) -> Move:
     """The change over the last `sessions` stored daily bars: close of the newest bar
-    against the close `sessions` bars earlier. Nothing is filled when bars are missing."""
+    against the close `sessions` bars earlier. Nothing is filled when bars are missing.
+
+    A currency pair's feed also stores Saturday and Sunday bars and a bar for the UTC day
+    still running; an exchange-traded reference has neither. Those bars are left out for
+    `forex` instruments, so "5 sessions" is five weekday closes for a currency as it is for
+    an index or a fund, and the newest close is a finished day's."""
     if inst is None:
         return Move(None, None, None, f"{symbol} is not an instrument Sova stores", False)
+    need = sessions + 1
+    weekdays_only = inst.asset_class == FOREX
     rows = session.execute(
         select(Bar.ts, Bar.close)
         .where(Bar.instrument_id == inst.id, Bar.timeframe == "1d", Bar.ts <= now)
         .order_by(Bar.ts.desc())
-        .limit(sessions + 1)
+        # Seven stored bars a week hold five weekday ones; a few more for today's bar.
+        .limit(need * 7 // 5 + 6 if weekdays_only else need)
     ).all()
+    if weekdays_only:
+        today = now.astimezone(UTC).date()
+        rows = [
+            r for r in rows if (day := r.ts.astimezone(UTC).date()) < today and day.weekday() < 5
+        ][:need]
     if not rows:
         return Move(None, None, None, f"no daily bars stored for {symbol}", False)
     last_ts, last = rows[0]
@@ -474,6 +492,7 @@ def map_markets(
         "Each value is the change between two stored daily closes, "
         f"{sessions} session{'s' if sessions > 1 else ''} apart, dated by its last bar. "
         "Markets close on different days, so the dates differ by country.",
+        "For a currency pair, weekend bars and the bar of the day still running are left out.",
     ]
     if stale:
         notes.append(
@@ -529,18 +548,26 @@ def map_links(
     )
     if cutoff is not None:
         member = member.where(ThemeEvent.created_at <= cutoff)
-    events_stmt = select(Event.id, Event.geo["country"].astext.label("code")).where(
-        Event.id.in_(member)
-    )
+    events_stmt = select(
+        Event.id,
+        Event.geo["country"].astext.label("code"),
+        Event.attrs["injection_flag"].label("flag"),
+    ).where(Event.id.in_(member))
     if cutoff is not None:
         events_stmt = events_stmt.where(Event.discovered_at <= cutoff)
     located_at: dict[uuid.UUID, str] = {}
     located: dict[str, set[uuid.UUID]] = defaultdict(set)
-    for event_id, code in session.execute(events_stmt):
+    flagged: set[uuid.UUID] = set()
+    for event_id, code, flag in session.execute(events_stmt):
         located_at[event_id] = _code(code)
         if _code(code):
             located[_code(code)].add(event_id)
+        if flag:
+            flagged.add(event_id)
     ids = list(located_at)
+    if ids:  # a folded copy carries the flag of the event it was folded into
+        reader = graph_views.Reader(session, graph_views.Ctx(cutoff, None, None, True), set())
+        flagged |= reader.inherited_flags(i for i in ids if i not in flagged)
 
     countries_of = _country_entities(session, cutoff)
     mentioned: dict[str, set[uuid.UUID]] = defaultdict(set)
@@ -554,28 +581,56 @@ def map_links(
 
     links: list[MapLink] = []
     if ids and countries_of:
-        links += _event_links(session, cutoff, located_at, countries_of, mentioned)
-        links += _entity_links(session, cutoff, ids, countries_of)
+        links += _event_links(session, cutoff, located_at, countries_of, mentioned, flagged)
+        links += _entity_links(session, cutoff, ids, countries_of, flagged)
         # Research on one of its events named both ends: the theme touches them, so the
         # line is never left without its countries.
         for link in links:
             if link.via == "entity" and link.event_id:
                 for code in (link.source, link.target):
                     mentioned[code].add(uuid.UUID(link.event_id))
+    # A link with an end that is no country on the map (the EU) is never drawn: it leaves
+    # before the cap, so the cap counts links that can be shown. Heaviest first, then newest.
+    links = [link for link in links if lookup(link.source) and lookup(link.target)]
     links.sort(
         key=lambda link: (
             -(link.weight or 0),
-            link.created_at or datetime.min.replace(tzinfo=UTC),
+            -(link.created_at.timestamp() if link.created_at else float("-inf")),
             link.id,
         )
     )
     notes = []
+    if not p.can_see("news"):
+        # A link names its event and carries text written about it: both are the news
+        # section's. Without it the theme keeps its countries and their counts.
+        if links:
+            notes.append(NEEDS_NEWS)
+        links = []
     if len(links) > LINKS_CAP:
         notes.append(f"Showing the {LINKS_CAP} heaviest of {len(links)} links.")
         links = links[:LINKS_CAP]
+    touched = sorted(set(located) | set(mentioned))
     out_countries, unmapped = [], []
+    for code in touched:
+        ref = country_ref(code)
+        if ref is None:
+            n = len(located.get(code, set()) | mentioned.get(code, set()))
+            unmapped.append(
+                MapUnmapped(
+                    code=code,
+                    events=n,
+                    why=NOT_COUNTRIES.get(code, "not an ISO 3166-1 country code"),
+                )
+            )
+            continue
+        out_countries.append(
+            MapCountryTouch(
+                **ref.model_dump(),
+                located=len(located.get(code, ())),
+                mentioned=len(mentioned.get(code, ())),
+            )
+        )
     out_countries.sort(key=lambda c: (-(c.located + c.mentioned), c.code))
-    links = [link for link in links if lookup(link.source) and lookup(link.target)]
     if not ids:
         notes.append("This theme has no events visible to you.")
     elif not located:
@@ -598,7 +653,9 @@ def _country_entities(session: Session, cutoff: datetime | None) -> dict[uuid.UU
     return {eid: _code(code) for eid, code in session.execute(stmt) if _code(code)}
 
 
-def _link(edge: Edge, source: str, target: str, via: str, event_id: Any = None) -> MapLink:
+def _link(
+    edge: Edge, source: str, target: str, via: str, event_id: Any = None, flagged: bool = False
+) -> MapLink:
     rationale, cut = _clip(edge.rationale, RATIONALE_CAP)
     return MapLink(
         id=str(edge.id),
@@ -613,6 +670,7 @@ def _link(edge: Edge, source: str, target: str, via: str, event_id: Any = None) 
         weight=float(edge.weight) if edge.weight is not None else None,
         rationale=rationale,
         rationale_truncated=cut,
+        flagged=flagged,
         created_at=edge.created_at,
     )
 
@@ -623,6 +681,7 @@ def _event_links(
     located_at: dict[uuid.UUID, str],
     countries_of: dict[uuid.UUID, str],
     mentioned: dict[str, set[uuid.UUID]],
+    flagged: set[uuid.UUID],
 ) -> list[MapLink]:
     """Stored edges between one of the theme's events and a country entity. An edge to the
     country the event happened in is no arc; it counts the event as naming that country."""
@@ -656,7 +715,7 @@ def _event_links(
         if not where or where == country:
             continue
         source, target = (where, country) if from_event else (country, where)
-        out.append(_link(edge, source, target, "event", event_id))
+        out.append(_link(edge, source, target, "event", event_id, event_id in flagged))
     return out
 
 
@@ -665,6 +724,7 @@ def _entity_links(
     cutoff: datetime | None,
     ids: list[uuid.UUID],
     countries_of: dict[uuid.UUID, str],
+    flagged: set[uuid.UUID],
 ) -> list[MapLink]:
     """Country-to-country edges written by a research swarm run on one of the theme's
     events (the run is named in the edge's evidence, and the run names its event)."""
@@ -689,6 +749,7 @@ def _entity_links(
     if not runs:
         return []
     wanted = {str(i) for i in ids}
+    marked = {str(i) for i in flagged}
     out = []
     for run, event_id in session.execute(
         select(AgentRun.id, AgentRun.input["event_id"].astext).where(AgentRun.id.in_(list(runs)))
@@ -698,7 +759,7 @@ def _entity_links(
         for edge in runs[run]:
             source, target = countries_of[edge.src_id], countries_of[edge.dst_id]
             if source != target:
-                out.append(_link(edge, source, target, "entity", event_id))
+                out.append(_link(edge, source, target, "entity", event_id, event_id in marked))
     return out
 
 

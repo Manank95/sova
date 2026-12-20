@@ -131,7 +131,8 @@ guard: `docs/operations.md` ("What it costs, and the cap").
   opens no socket and listens on nothing. Whoever can start it already has the repository, the
   database and `.env`; it runs as the owner.
 - **Read and propose by default.** Read tools have no effect; `propose_action` only drafts a
-  proposal the owner accepts or rejects in the dashboard. Risk limits, allocation bounds,
+  proposal the owner accepts or rejects in the dashboard, and is refused once the session has
+  returned fetched text (as launches and note proposals are). Risk limits, allocation bounds,
   promotion, orders and user admin are not tools, with any flag.
 - **`read_report` hands the raw report text to the external agent**, labelled as untrusted
   data, one part per call. The dashboard chat puts a no-tools reader in between; an MCP client
@@ -139,7 +140,7 @@ guard: `docs/operations.md` ("What it costs, and the cap").
 - **Launch needs `--allow-launch`** and queues a research swarm at once (your client's approval
   of the tool call is the confirmation). It is capped per UTC day for every door together
   (`SOVA_RESEARCH_OWNER_DAILY_CAP`, default 6) and is refused once the session has returned any
-  untrusted tool output: launch first, or start a fresh session.
+  untrusted tool output.
 - **Every call is audited** (`mcp.tool_called`: tool, tier, ok; never the arguments).
 - **Dashboard chat transcripts are plain rows** (`chat_messages`). Anyone with access to the
   database can read them; deleting a chat hides it from the API and does not erase it.

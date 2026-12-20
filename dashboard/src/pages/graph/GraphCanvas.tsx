@@ -57,6 +57,9 @@ export default function GraphCanvas({ data, layout, selected, onSelect, classNam
   const reduced = useReducedMotion();
   const select = useRef(onSelect);
   select.current = onSelect;
+  // Read when the graph is drawn again (a theme change), so the selection keeps its ring.
+  const chosen = useRef(selected);
+  chosen.current = selected;
   const supported = webglAvailable();
 
   useEffect(() => {
@@ -68,7 +71,7 @@ export default function GraphCanvas({ data, layout, selected, onSelect, classNam
       const { positions, communities } = layout;
       graph.forEachNode((key) => {
         const [x, y] = positions[key] ?? [0, 0];
-        graph.mergeNodeAttributes(key, { x, y });
+        graph.mergeNodeAttributes(key, { x, y, selected: key === chosen.current });
       });
         const ink = readInk();
         // Sizes are pixels: a phone-wide canvas draws the same graph with smaller marks.

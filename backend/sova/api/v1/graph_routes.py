@@ -20,7 +20,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from sova.api.v1 import geo, graph
-from sova.api.v1.access import Caller, News, Performance, Themes
+from sova.api.v1.access import NO_INTELLIGENCE, Caller, News, Performance, Themes
 from sova.api.v1.schemas import (
     GraphNeighborhood,
     GraphSearchOut,
@@ -74,8 +74,12 @@ def get_graph_search(
     """A start node for the graph: entities by name or alias, events by headline, themes by
     title, calls by symbol or agent, any of them by a pasted id."""
     if not graph.allowed_types(p):
+        granted = any(section in p.sections for section in set(graph.SECTION.values()))
         raise HTTPException(
-            status_code=403, detail="the graph needs the news, themes or calls section"
+            status_code=403,
+            detail=NO_INTELLIGENCE
+            if granted
+            else "the graph needs the news, themes or calls section",
         )
     with session_scope() as session:
         return graph.graph_search(session, p, q, types, limit)

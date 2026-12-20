@@ -35,7 +35,7 @@ from typing import Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from sova.intelligence.agents import ensure_agent, finish_run, start_run
@@ -925,8 +925,13 @@ def apply_analysis(
     theme.title, theme.summary = _clip(analysis.title, 200), _clip(analysis.main_cause, 800)
     theme.stage = analysis.stage
     theme.last_analysed_at = now
+    # `memory_ids`: the owner notes THIS analysis was shown, beside what it wrote. The
+    # watch items made from `watch_next` carry them (`sync_watch_items`), so their hit
+    # rate can be split like a call's score (lessons/0031). No key when there were none.
+    earlier = {k: v for k, v in (theme.attrs or {}).items() if k != WATCH_STEERED_KEY}
     theme.attrs = {
-        **(theme.attrs or {}),
+        **earlier,
+        **({WATCH_STEERED_KEY: [str(i) for i in memory_ids]} if memory_ids else {}),
         "causal_chain": [_clip(c, 400) for c in analysis.causal_chain[:8]],
         "affected": [a.model_dump() for a in analysis.affected[:10]],
         "outliers": [a.model_dump() for a in analysis.outliers[:6]],
@@ -1146,6 +1151,8 @@ def sync_watch_items(
         session.flush()
         return 0
     terms = theme_terms(session, theme)
+    noted = attrs.get(WATCH_STEERED_KEY)
+    steered_by = [str(i) for i in noted] if isinstance(noted, list) else []
     open_items = [i for i in live if i.retired_at is None and i.expires_at > issued]
     kept: set[Any] = set()
     created = 0
@@ -1183,7 +1190,11 @@ def sync_watch_items(
                 issued_at=issued,
                 expires_at=issued + timedelta(days=float(watch_days)),
                 embedding=vec,
-                attrs={"terms": [t for t in terms if _term_in(t, w["what"])][:12]},
+                attrs={
+                    "terms": [t for t in terms if _term_in(t, w["what"])][:12],
+                    # the owner notes the analysis that listed it was shown (P5 M4)
+                    **({WATCH_STEERED_KEY: list(steered_by)} if steered_by else {}),
+                },
             )
         )
         created += 1
@@ -1378,6 +1389,35 @@ def watch_items_with_hits(
         ):
             by_item[hit.watch_item_id].append((hit, ev))
     return [(i, by_item[i.id]) for i in items]
+
+
+WATCH_STEERED_KEY = "memory_ids"  # in ThemeWatchItem.attrs, as on a prediction's attrs
+
+
+def watch_item_steered():
+    """SQL: was this watch item written by an analysis that was shown owner notes
+    (`attrs.memory_ids` a non-empty list)? False for a missing key or a JSON null."""
+    ids = ThemeWatchItem.attrs[WATCH_STEERED_KEY]
+    return func.coalesce(and_(func.jsonb_typeof(ids) == "array", ids.astext != "[]"), False)
+
+
+def watch_item_memory_ids(item: ThemeWatchItem) -> list[str]:
+    ids = (item.attrs or {}).get(WATCH_STEERED_KEY)
+    return [str(i) for i in ids] if isinstance(ids, list) else []
+
+
+def watch_steered_counts(session: Session, theme_ids: list[Any] | None = None) -> dict[Any, int]:
+    """Per theme: how many of its issued watch items (the ones `watch_hit_rates` counts)
+    were written by an analysis that was shown owner notes. A hit rate that rests on notes
+    is not the analyst's own record (lessons/0031); themes with none are left out."""
+    stmt = (
+        select(ThemeWatchItem.theme_id, func.count())
+        .where(watch_item_steered())
+        .group_by(ThemeWatchItem.theme_id)
+    )
+    if theme_ids is not None:
+        stmt = stmt.where(ThemeWatchItem.theme_id.in_(theme_ids))
+    return {theme_id: int(n) for theme_id, n in session.execute(stmt)}
 
 
 def watch_hit_rates(

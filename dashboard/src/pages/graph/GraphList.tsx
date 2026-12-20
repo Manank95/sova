@@ -4,6 +4,16 @@ import { DataTable, InjectionFlag, Panel, Untrusted, type Column } from "../../u
 import { communityNames, communitySlots, communityToken, relationLabel, TYPE_LABEL } from "./model";
 import { TypeGlyph } from "./parts";
 
+/** A model-written rationale as text; flagged when either end of its link is a flagged event. */
+function Rationale({ text, flagged }: { text: string; flagged: boolean }) {
+  return (
+    <span className="flex flex-col items-start gap-0.5">
+      <Untrusted className="[overflow-wrap:anywhere]">{text}</Untrusted>
+      {text && flagged && <InjectionFlag />}
+    </span>
+  );
+}
+
 /** A node's label as text, with the injection flag when its headline was flagged. */
 function NodeName({ node }: { node: GraphNode }) {
   return (
@@ -19,20 +29,21 @@ function NodeName({ node }: { node: GraphNode }) {
  * through the graph. A row opens the node in the side panel. The cluster column carries the
  * canvas's community colour, named by the cluster's most linked node.
  */
-export function GraphList({ data, communities, onSelect }: { data: GraphNeighborhood; communities: Record<string, number> | null; onSelect: (key: string) => void }) {
+export function GraphList({ data, communities, layoutFailed = false, onSelect }: { data: GraphNeighborhood; communities: Record<string, number> | null; layoutFailed?: boolean; onSelect: (key: string) => void }) {
   const byKey = new Map(data.nodes.map((node) => [node.key, node]));
   const slots = communities ? communitySlots(communities) : null;
   const names = communities ? communityNames(data, communities) : null;
   const cluster = (node: GraphNode) => {
     const id = communities?.[node.key];
     const named = id === undefined ? undefined : names?.get(id);
-    if (!named) return <span className="text-muted">being laid out</span>;
+    if (!named) return <span className="text-muted">{layoutFailed ? "not found: the layout failed" : "being laid out"}</span>;
     return (
       <span className="flex min-w-0 items-start gap-1.5">
         <span className="mt-1 inline-block size-2.5 shrink-0 rounded-full" style={{ background: communityToken(communities, slots, node.key) }} />
-        <span className="min-w-0">
+        <span className="flex min-w-0 flex-col items-start gap-0.5">
           <Untrusted className="line-clamp-1 [overflow-wrap:anywhere]">{named.label}</Untrusted>
-          {named.needs_human_review && <span className="sr-only">, named by a flagged headline</span>}
+          {/* The cluster is named by a headline: where that headline is flagged, so is the name. */}
+          {named.needs_human_review && <InjectionFlag />}
         </span>
       </span>
     );
@@ -53,7 +64,7 @@ export function GraphList({ data, communities, onSelect }: { data: GraphNeighbor
     },
     { id: "type", header: "Kind", cell: (node) => TYPE_LABEL[node.type], sortValue: (node) => node.type, primary: true },
     { id: "cluster", header: "Cluster", cell: cluster, sortValue: (node) => communities?.[node.key], width: "min-w-40 max-w-56" },
-    { id: "hop", header: "Hops", cell: (node) => node.hop, sortValue: (node) => node.hop, align: "right" },
+    { id: "hop", header: "Hops, shortest", cell: (node) => node.hop, sortValue: (node) => node.hop, align: "right" },
     { id: "degree", header: "Links", cell: (node) => node.degree, sortValue: (node) => node.degree, align: "right", primary: true },
     { id: "importance", header: "Importance", cell: (node) => (node.importance === null || node.importance === undefined ? "" : node.importance.toFixed(2)), sortValue: (node) => node.importance ?? undefined, align: "right" },
     { id: "time", header: "Date", cell: (node) => <span className="whitespace-nowrap">{node.time ? formatDate(node.time) : ""}</span>, sortValue: (node) => node.time ?? undefined },
@@ -68,7 +79,7 @@ export function GraphList({ data, communities, onSelect }: { data: GraphNeighbor
     { id: "target", header: "To", cell: (edge) => name(edge.target), primary: true, width: "min-w-48" },
     { id: "made", header: "Made by", cell: (edge) => (edge.inferred ? "inferred by a model" : "computed by code"), sortValue: (edge) => (edge.inferred ? 1 : 0) },
     { id: "weight", header: "Weight", cell: (edge) => (edge.weight === null || edge.weight === undefined ? "" : edge.weight.toFixed(2)), sortValue: (edge) => edge.weight ?? undefined, align: "right" },
-    { id: "rationale", header: "Rationale", cell: (edge) => <Untrusted className="[overflow-wrap:anywhere]">{edge.rationale}</Untrusted>, width: "min-w-64" },
+    { id: "rationale", header: "Rationale", cell: (edge) => <Rationale text={edge.rationale} flagged={edge.flagged} />, width: "min-w-64" },
   ];
   return (
     <div className="flex min-w-0 flex-col gap-gap">

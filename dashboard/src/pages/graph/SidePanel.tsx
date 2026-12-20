@@ -1,10 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { useId } from "react";
+import { useId, type Ref } from "react";
 import type { GraphNeighborhood, GraphNode, GraphNodeType } from "../../api/types";
 import { formatDate } from "../../lib/format";
 import { useChainParam } from "../../shell/audit/chainRef";
 import { useMe } from "../../shell/MeContext";
-import { Button, InjectionFlag, Untrusted } from "../../ui";
+import { Button, cx, InjectionFlag, Untrusted } from "../../ui";
 import { edgesOf, relationLabel, TYPE_LABEL } from "./model";
 import { TypeGlyph } from "./parts";
 
@@ -16,6 +16,9 @@ interface SidePanelProps {
   node: GraphNode;
   onSelect: (key: string) => void;
   onExpand: (type: GraphNodeType, id: string) => void;
+  /** The heading: the page moves focus here when a node is chosen. */
+  headingRef?: Ref<HTMLHeadingElement>;
+  className?: string;
 }
 
 /** Where a node opens: an event or a call in the audit drawer, a theme on its page. */
@@ -54,18 +57,18 @@ function OpenLink({ node }: { node: GraphNode }) {
  * links with their relation and rationale, and where it opens. Labels and rationales are
  * fetched or model-written text: shown as text, isolated, wrapped anywhere.
  */
-export function SidePanel({ data, node, onSelect, onExpand }: SidePanelProps) {
+export function SidePanel({ data, node, onSelect, onExpand, headingRef, className }: SidePanelProps) {
   const flagId = useId();
   const links = edgesOf(data, node.key);
   const isStart = node.key === data.start;
   return (
-    <section aria-label="Selected node" className="flex min-w-0 flex-col gap-2 rounded-panel border border-line bg-surface p-pad">
+    <section aria-label="Selected node" className={cx("flex min-w-0 scroll-mt-4 flex-col gap-2 rounded-panel border border-line bg-surface p-pad", className)}>
       <p className="m-0 flex items-center gap-1.5 text-data text-muted">
         <TypeGlyph type={node.type} />
         {TYPE_LABEL[node.type]}
-        {isStart ? ", the start" : `, ${node.hop} ${node.hop === 1 ? "hop" : "hops"} out`}
+        {isStart ? ", the start" : `, ${node.hop} ${node.hop === 1 ? "hop" : "hops"} out by the shortest path`}
       </p>
-      <h2 className="m-0 text-ui font-semibold [overflow-wrap:anywhere]" aria-describedby={node.needs_human_review ? flagId : undefined}>
+      <h2 ref={headingRef} tabIndex={-1} className="m-0 text-ui font-semibold [overflow-wrap:anywhere]" aria-describedby={node.needs_human_review ? flagId : undefined}>
         <Untrusted>{node.label}</Untrusted>
         {node.label_truncated && <span className="text-muted"> (shortened)</span>}
       </h2>
@@ -97,7 +100,7 @@ export function SidePanel({ data, node, onSelect, onExpand }: SidePanelProps) {
         {(node.duplicates ?? 0) > 0 && (
           <>
             <dt className="text-muted">Copies</dt>
-            <dd className="m-0">{node.duplicates} near-identical events folded into this one</dd>
+            <dd className="m-0">{node.duplicates} near-identical {node.duplicates === 1 ? "event" : "events"} folded into this one, copies of its copies included</dd>
           </>
         )}
         {node.duplicate_of && (
@@ -157,6 +160,8 @@ export function SidePanel({ data, node, onSelect, onExpand }: SidePanelProps) {
                   {edge.rationale_truncated && <span className="text-muted"> (shortened)</span>}
                 </span>
               )}
+              {/* The rationale was written about a flagged event (either end of the link). */}
+              {edge.rationale && edge.flagged && <InjectionFlag className="self-start" />}
             </li>
           ))}
           {links.length > EDGES_SHOWN && <li className="text-data text-muted">and {links.length - EDGES_SHOWN} more in the list view</li>}

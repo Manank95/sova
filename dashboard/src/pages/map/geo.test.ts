@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countryShapes, GAIN_STEPS, heatBreaks, heatClass, HEAT_STEPS, joinByNumeric, LOSS_STEPS, moveBound, moveFill, NEUTRAL, NO_DATA, signedPct, touchFill, TOUCH_STEPS } from "./geo";
+import { countryShapes, drawableLinks, GAIN_STEPS, heatBreaks, heatClass, heatLabels, HEAT_STEPS, joinByNumeric, LOSS_STEPS, moveBound, moveBreaks, moveFill, moveLegend, NEUTRAL, NO_DATA, signedPct, touchFill, TOUCH_STEPS } from "./geo";
 
 describe("the bundled countries and the join", () => {
   it("has the Natural Earth 110m shapes, ids as ISO numeric codes, three without one", () => {
@@ -43,6 +43,48 @@ describe("the colour classes", () => {
     expect(moveFill(-0.5, 3)).toBe(LOSS_STEPS[0]);
     expect(touchFill(0, 5)).toBe(NEUTRAL);
     expect(touchFill(5, 5)).toBe(TOUCH_STEPS[2]);
+  });
+
+  it("words every swatch of the market legend from the breaks the fill uses", () => {
+    for (const bound of [1, 2, 3, 7]) {
+      const legend = moveLegend(bound);
+      // Largest loss first, largest gain last: the order the legend is drawn in.
+      expect(legend.map((item) => item.fill)).toEqual([...[...LOSS_STEPS].reverse(), ...GAIN_STEPS]);
+      for (const { fill, label } of legend) {
+        // The two numbers a label names are the ends of the moves drawn in that swatch.
+        const [from, to] = [...label.matchAll(/([+\u2212]?)(\d+(?:\.\d+)?)/g)].map((m) => (m[1] === "\u2212" ? -1 : 1) * Number(m[2]));
+        const [low, high] = [Math.min(Math.abs(from!), Math.abs(to!)), Math.max(Math.abs(from!), Math.abs(to!))];
+        const sign = fill.includes("--sv-loss") ? -1 : 1;
+        expect(label.includes("\u2212")).toBe(sign < 0);
+        // Just inside each end, and the middle, are this swatch; the labels round to 2 places.
+        for (const size of [low + 0.006, (low + high) / 2, high - 0.006]) expect(moveFill(sign * size, bound)).toBe(fill);
+        // Just outside (where there is an outside: 0 is neutral, the bound is the largest move) is not.
+        if (low > 0) expect(moveFill(sign * (low - 0.006), bound)).not.toBe(fill);
+        if (high < bound) expect(moveFill(sign * (high + 0.006), bound)).not.toBe(fill);
+        expect(label).not.toMatch(/or (more|less)/);
+      }
+      expect(legend[0]!.label.startsWith("\u25BC")).toBe(true);
+      expect(legend[5]!.label.startsWith("\u25B2")).toBe(true);
+      expect(moveBreaks(bound)[2]).toBe(bound);
+    }
+    expect(moveLegend(2).map((item) => item.label)).toEqual(["\u25BC \u22121.33 to \u22122 %", "\u22120.67 to \u22121.33 %", "0 to \u22120.67 %", "0 to +0.67 %", "+0.67 to +1.33 %", "\u25B2 +1.33 to +2 %"]);
+  });
+
+  it("words the heat legend with enough decimals, and with nothing when no country has heat", () => {
+    expect(heatLabels(100)).toEqual(["below 4.0", "4.0 to 16.0", "16.0 to 36.0", "36.0 to 64.0", "64.0 to 100.0"]);
+    // A quiet window: the first break is 0.036, which one decimal would print as "below 0.0".
+    expect(heatLabels(0.9)).toEqual(["below 0.04", "0.04 to 0.14", "0.14 to 0.32", "0.32 to 0.58", "0.58 to 0.90"]);
+    for (const label of heatLabels(0.05)) expect(label).not.toMatch(/below 0\.0+$/);
+    expect(heatLabels(0)).toEqual([]);
+  });
+
+  it("draws a theme's link only between two different countries the map has shapes for", () => {
+    const links = [
+      { source: "IR", target: "SA" },
+      { source: "IR", target: "SG" },
+      { source: "US", target: "US" },
+    ];
+    expect(drawableLinks(links, new Set(["IR", "SA", "US"]))).toEqual({ drawn: [links[0]], undrawn: 2 });
   });
 
   it("writes a sign and an arrow on every move, so colour is never the only cue", () => {

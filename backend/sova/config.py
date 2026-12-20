@@ -361,7 +361,9 @@ class Settings(BaseSettings):
     # table, the skill's own budget) is 150-600 tokens; the cap sits above that so a
     # normal answer is never cut (lessons/0023).
     chat_max_output_tokens: int = 1200
-    chat_turn_timeout_s: float = 90.0  # wall clock per turn, checked between steps
+    # Wall clock per turn: read on every stream event (heartbeats while the model thinks),
+    # around tools and the reader, and given to each model call as its network timeout.
+    chat_turn_timeout_s: float = 90.0
     # The owner's monthly chat allowance in USD; 0 = unlimited. Other users get theirs
     # from their plan (`chat.monthly_usd`); with none set they have none.
     chat_owner_monthly_usd: float = 0.0

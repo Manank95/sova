@@ -60,8 +60,9 @@ def get_memory_count(p: MemoryReader) -> MemoryCounts:
 
 @router.get("/memories/scopes", response_model=list[MemoryScope])
 def get_memory_scopes(p: MemoryReader) -> list[MemoryScope]:
-    """Who a note can be for: every agent that reads notes, `chat`, and `all`."""
-    return memories.scopes()
+    """Who a note of the caller can be for. The owner: every agent that reads notes,
+    `chat`, and `all`. Anyone else: `chat` only (the shared agents read the owner's notes)."""
+    return memories.scopes(p)
 
 
 @router.get("/memories/{memory_id}", response_model=MemoryOut)

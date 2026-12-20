@@ -1,8 +1,20 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MapEventsOut, MapLinksOut, MapMarketsOut } from "../api/types";
 import { gedge, gnode, hood } from "./graphFixtures";
 import { FAMILY, OWNER, renderAt, stubApi } from "./harness";
+import { setViewport } from "./setup";
+
+// jsdom has no WebGL, so the page takes its "cannot draw" branch; one test says it can, to
+// reach what the page does when the layout fails in a browser that could have drawn it.
+const browser = vi.hoisted(() => ({ webgl: false }));
+vi.mock("../pages/graph/webgl", async (original) => ({ ...(await original<typeof import("../pages/graph/webgl")>()), webglAvailable: () => browser.webgl }));
+afterEach(() => {
+  browser.webgl = false;
+  // Only the worker a test put in place: the setup's own stubs (matchMedia) stay.
+  Reflect.deleteProperty(globalThis, "Worker");
+  setViewport("desktop");
+});
 
 // The graph explorer and the world map (M6) in jsdom: no WebGL here, so the canvas says so
 // and the list view and side panel carry the graph. Labels and rationales are hostile.
@@ -49,7 +61,8 @@ describe("the graph explorer", () => {
     expect(container.querySelector("img")).toBeNull();
     // Its own row, and the cluster column of every node in the cluster it names.
     for (const label of within(table).getAllByText(HOSTILE)) expect(label.tagName).toBe("BDI");
-    expect(within(table).getAllByText("flagged: possible injected instruction")).toHaveLength(1);
+    // Its own row; and, once the layout has run, each row of the cluster named after it.
+    expect(within(table).getAllByText("flagged: possible injected instruction").length).toBeGreaterThanOrEqual(1);
     const links = screen.getByRole("table", { name: "Links of the graph" });
     expect(within(links).getByText("<b>bold</b> supply shock, hours to days")).toBeTruthy();
     expect(within(links).getByText("computed by code")).toBeTruthy();
@@ -92,11 +105,91 @@ describe("the graph explorer", () => {
     // The cluster column, once the layout has run: the colour and the cluster's name.
     const nodes = screen.getByRole("table", { name: "Nodes of the graph" });
     await waitFor(() => expect(nodes.querySelector('span[style*="--sv-cat-1"]')).not.toBeNull());
-    expect(nodes.textContent).toContain("named by a flagged headline");
+    // A cluster named by the flagged headline shows the flag with that name, in every row of it.
+    const named = [...nodes.querySelectorAll("td")].filter((cell) => (cell as HTMLTableCellElement).cellIndex === 2 && cell.textContent?.includes(HOSTILE));
+    expect(named.length).toBeGreaterThan(0);
+    for (const cell of named) expect(within(cell as HTMLElement).getByText("flagged: possible injected instruction")).toBeTruthy();
     void router.navigate({ to: "/graph", search: { type: "entity", id: "us" } });
     const legend = await screen.findByRole("group", { name: "Legend" });
     await waitFor(() => expect(within(legend).getByText(HOSTILE)).toBeTruthy());
     expect(within(legend).getByText("flagged: possible injected instruction")).toBeTruthy();
+  });
+
+  it("carries the injection flag with a rationale written about a flagged event, in the panel and in the links table", async () => {
+    const flagged = hood({ ...GRAPH, edges: GRAPH.edges.map((edge) => (edge.id === "a1" ? { ...edge, flagged: true } : edge)) });
+    stubApi(OWNER, { "/api/v1/graph/neighborhood*": flagged });
+    renderAt("/graph?type=entity&id=us&view=list");
+    const panel = await screen.findByRole("region", { name: "Selected node" });
+    const links = within(panel).getByRole("list", { name: "Its links" });
+    const item = within(links).getByText("<b>bold</b> supply shock, hours to days").closest("li")!;
+    expect(within(item as HTMLElement).getByText("flagged: possible injected instruction")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Links of the graph" });
+    const cell = within(table).getByText("<b>bold</b> supply shock, hours to days").closest("td")!;
+    expect(within(cell as HTMLElement).getByText("flagged: possible injected instruction")).toBeTruthy();
+    // A link that is not flagged has no flag beside its rationale; one with no rationale has none either.
+    const unflagged = within(table).getAllByRole("row").find((row) => row.textContent!.includes("derived from") || row.textContent!.includes("derived_from"));
+    expect(unflagged && (unflagged.lastElementChild as HTMLElement).querySelector('[data-flag="injection"]')).toBeNull();
+  });
+
+  it("words a node's distance as the shortest path and its copies as counting copies of copies", async () => {
+    const copies = hood({ ...GRAPH, nodes: GRAPH.nodes.map((node) => (node.key === "event:e1" ? { ...node, duplicates: 3 } : node)) });
+    stubApi(OWNER, { "/api/v1/graph/neighborhood*": copies });
+    renderAt("/graph?type=entity&id=us&view=list&node=event:e1");
+    const panel = await screen.findByRole("region", { name: "Selected node" });
+    await waitFor(() => expect(panel.textContent).toContain("1 hop out by the shortest path"));
+    expect(panel.textContent).toContain("3 near-identical events folded into this one, copies of its copies included");
+    expect(within(screen.getByRole("table", { name: "Nodes of the graph" })).getByRole("columnheader", { name: /Hops, shortest/ })).toBeTruthy();
+  });
+
+  it("moves focus to the side panel's heading when a node is chosen, and puts the panel first below the wide layout", async () => {
+    stubApi(OWNER, { "/api/v1/graph/neighborhood*": GRAPH });
+    renderAt("/graph?type=entity&id=us&view=list");
+    const panel = await screen.findByRole("region", { name: "Selected node" });
+    // Nothing takes focus when the page opens.
+    expect(panel.contains(document.activeElement)).toBe(false);
+    expect(panel.className).toContain("order-first");
+    expect(panel.className).toContain("lg:order-none");
+    const table = screen.getByRole("table", { name: "Nodes of the graph" });
+    fireEvent.click(within(table).getByText("SPY up \u00B7 0.62"));
+    await waitFor(() => expect(document.activeElement?.textContent).toContain("SPY up \u00B7 0.62"));
+    const heading = within(screen.getByRole("region", { name: "Selected node" })).getByRole("heading", { level: 2 });
+    expect(document.activeElement).toBe(heading);
+    expect(heading.getAttribute("tabindex")).toBe("-1");
+    // Choosing the node already shown brings the panel back as well.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(within(table).getByText("SPY up \u00B7 0.62"));
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  it("says the graph could not be drawn when the layout fails, and still lists it", async () => {
+    browser.webgl = true;
+    vi.stubGlobal(
+      "Worker",
+      class {
+        onerror: ((event: { message: string }) => void) | null = null;
+        postMessage() {
+          queueMicrotask(() => this.onerror?.({ message: "the layout blew up" }));
+        }
+        terminate() {}
+      },
+    );
+    stubApi(OWNER, { "/api/v1/graph/neighborhood*": GRAPH });
+    const { router } = renderAt("/graph?type=entity&id=us");
+    expect(await screen.findByText("The graph could not be drawn")).toBeTruthy();
+    expect(bodyText()).toContain("The list view shows the same nodes and links.");
+    expect(screen.queryByText("Laying out the graph")).toBeNull();
+    void router.navigate({ to: "/graph", search: { type: "entity", id: "us", view: "list" } });
+    const nodes = await screen.findByRole("table", { name: "Nodes of the graph" });
+    expect(within(nodes).getAllByText("not found: the layout failed").length).toBe(4);
+  });
+
+  it("shows the hops that were walked when folded copies stop the walk short", async () => {
+    stubApi(OWNER, { "/api/v1/graph/neighborhood*": { ...GRAPH, hops: 2, include_duplicates: true, notes: ["With folded copies shown the walk stops at 2 hops."] } });
+    renderAt("/graph?type=entity&id=us&hops=3&dups=1&view=list");
+    await screen.findByText("With folded copies shown the walk stops at 2 hops.");
+    const hops = screen.getByRole("group", { name: "Hops" });
+    expect(within(hops).getByRole("button", { name: "2 hops" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(hops).getByRole("button", { name: "3 hops" }).getAttribute("aria-pressed")).toBe("false");
   });
 
   it("says plainly that this browser cannot draw the canvas, and points to the list", async () => {
@@ -183,9 +276,9 @@ const LINKS: MapLinksOut = {
     { ...US, located: 1, mentioned: 6 },
   ],
   links: [
-    { id: "l1", source: "IR", target: "SA", relation: "affects", kind: "inferred", created_by_kind: "agent", created_by_id: "research.x", via: "event", event_id: "ev1", weight: 0.7, rationale: HOSTILE, rationale_truncated: false, created_at: null },
-    { id: "l3", source: "SA", target: "IR", relation: "causes", kind: "inferred", created_by_kind: "agent", created_by_id: "research.x", via: "event", event_id: "ev2", weight: 0.4, rationale: "", rationale_truncated: false, created_at: null },
-    { id: "l2", source: "US", target: "IR", relation: "links_to", kind: "computed", created_by_kind: "system", created_by_id: null, via: "entity", event_id: "ev1", weight: 0.5, rationale: "", rationale_truncated: false, created_at: null },
+    { id: "l1", source: "IR", target: "SA", relation: "affects", kind: "inferred", created_by_kind: "agent", created_by_id: "research.x", via: "event", event_id: "ev1", weight: 0.7, rationale: HOSTILE, rationale_truncated: false, created_at: null, flagged: false },
+    { id: "l3", source: "SA", target: "IR", relation: "causes", kind: "inferred", created_by_kind: "agent", created_by_id: "research.x", via: "event", event_id: "ev2", weight: 0.4, rationale: "", rationale_truncated: false, created_at: null, flagged: false },
+    { id: "l2", source: "US", target: "IR", relation: "links_to", kind: "computed", created_by_kind: "system", created_by_id: null, via: "entity", event_id: "ev1", weight: 0.5, rationale: "", rationale_truncated: false, created_at: null, flagged: false },
   ],
   unmapped: [],
   delayed_until: null,
@@ -222,6 +315,36 @@ describe("the world map", () => {
     expect(within(panel).getByRole("link", { name: "News from Iran" }).getAttribute("href")).toContain("country=IR");
   });
 
+  it("links a country's heat to its news with the window the heat used and no theme", async () => {
+    stubApi(OWNER, MAP_ANSWERS);
+    // A theme left in the address by the theme overlay is not a filter of the heat.
+    const first = renderAt("/map?country=IR&theme=t1&range=30d");
+    const href = (await screen.findByRole("link", { name: "News from Iran" })).getAttribute("href") ?? "";
+    expect(href).toContain("country=IR");
+    expect(href).toContain("range=30d");
+    expect(href).not.toContain("theme");
+    first.unmount();
+    // The map's own default is seven days, and the link says so.
+    const second = renderAt("/map?country=IR");
+    expect((await screen.findByRole("link", { name: "News from Iran" })).getAttribute("href")).toContain("range=7d");
+    second.unmount();
+    // The news page has no 90-day range: the link then names none.
+    renderAt("/map?country=IR&range=90d");
+    const wide = (await screen.findByRole("link", { name: "News from Iran" })).getAttribute("href") ?? "";
+    expect(wide).toContain("country=IR");
+    expect(wide).not.toContain("range");
+  });
+
+  it("names the heat legend's classes from its breaks, and draws none when the window is empty", async () => {
+    stubApi(OWNER, { ...MAP_ANSWERS, "/api/v1/map/events*": { ...EVENTS, countries: [], max_score: 0, coverage: { ...EVENTS.coverage, note: "No events in this window." } } });
+    renderAt("/map");
+    await screen.findByText("No events in this window.");
+    const legend = screen.getByRole("group", { name: "Legend" }).textContent ?? "";
+    expect(legend).toContain("no event located there");
+    expect(legend).not.toContain("below");
+    expect(legend).not.toContain("0.0");
+  });
+
   it("draws the market move from measured values only and says why a country has none", async () => {
     stubApi(OWNER, MAP_ANSWERS);
     const { container } = renderAt("/map?layer=markets&country=IR");
@@ -229,7 +352,11 @@ describe("the world map", () => {
     expect(panel.textContent).toContain("No value: no reference instrument chosen.");
     expect(container.querySelector('path[data-country="840"]')?.getAttribute("data-filled")).toBe("yes");
     expect(container.querySelector('path[data-country="364"]')?.getAttribute("data-filled")).toBe("hatch");
-    expect(screen.getByRole("group", { name: "Legend" }).textContent).toContain("\u25B2 +2 % or more");
+    // The largest move is 1.2 %, so the scale runs to 2 % in thirds; no class is open-ended.
+    const legend = screen.getByRole("group", { name: "Legend" }).textContent ?? "";
+    for (const label of ["\u25BC \u22121.33 to \u22122 %", "\u22120.67 to \u22121.33 %", "0 to \u22120.67 %", "0 to +0.67 %", "+0.67 to +1.33 %", "\u25B2 +1.33 to +2 %"]) expect(legend).toContain(label);
+    expect(legend).not.toMatch(/or (more|less)/);
+    expect(container.querySelector('path[data-country="840"] title')?.textContent).toBe("United States: \u25B2 +1.20 % (SPY)");
     expect(bodyText()).toContain("Countries with recent events and no reference instrument (1)");
     expect(bodyText().toLowerCase()).not.toContain("flow");
   });
@@ -258,6 +385,67 @@ describe("the world map", () => {
     expect(container.querySelector("marker")).toBeNull();
     expect(screen.getByRole("group", { name: "Legend" }).textContent).toContain("not money moving");
     expect(bodyText().toLowerCase()).not.toContain("flow");
+  });
+
+  it("names a theme's countries the map has no shape for, counts the links it cannot draw, and labels what is drawn", async () => {
+    const SG = { code: "SG", iso3: "SGP", numeric: "702", name: "Singapore" };
+    const link = LINKS.links[0]!;
+    const answer: MapLinksOut = {
+      ...LINKS,
+      countries: [...LINKS.countries, { ...SG, located: 2, mentioned: 3 }],
+      links: [...LINKS.links, { ...link, id: "l4", source: "IR", target: "SG" }, { ...link, id: "l5", source: "US", target: "US", kind: "computed" }],
+    };
+    stubApi(OWNER, { ...MAP_ANSWERS, "/api/v1/map/links*": answer });
+    const { container } = renderAt("/map?layer=themes&theme=t1");
+    await waitFor(() => expect(container.querySelectorAll("path[data-link]")).toHaveLength(2));
+    expect(bodyText()).toContain("Countries of this theme that this map has no shape for (1)");
+    expect(bodyText()).toContain("Singapore (5)");
+    expect(bodyText()).toContain("2 of this theme\u2019s 5 links are not drawn");
+    expect(container.querySelector('svg[role="img"]')?.getAttribute("aria-label")).toBe("World map of the theme: 3 of its 4 countries drawn, and 2 lines for 3 of its 5 links between them");
+  });
+
+  it("does not link the theme overlay to the news for a viewer without the news section", async () => {
+    stubApi({ ...FAMILY, sections: ["themes"] }, MAP_ANSWERS);
+    renderAt("/map?layer=themes&theme=t1&country=IR");
+    const panel = await screen.findByRole("region", { name: "Selected country" });
+    expect(within(panel).queryByRole("link")).toBeNull();
+    expect(panel.textContent).toContain("10 of its events happened here");
+  });
+
+  it("shows a theme's countries and the server's note, never `0 links`, to a viewer without the news section", async () => {
+    const NOTE = "This theme's links between countries are part of the news section, which is not in your access.";
+    stubApi({ ...FAMILY, sections: ["themes"] }, { ...MAP_ANSWERS, "/api/v1/map/links*": { ...LINKS, links: [], notes: [NOTE] } });
+    renderAt("/map?layer=themes&theme=t1&view=table");
+    const countries = await screen.findByRole("table", { name: "The theme's countries" });
+    expect(within(countries).getAllByRole("row").length).toBeGreaterThan(1);
+    expect(document.querySelector("[data-links-withheld]")!.textContent).toBe(NOTE);
+    expect(screen.queryByRole("table", { name: "Links between the theme's countries" })).toBeNull();
+    expect(bodyText()).not.toContain("No stored link joins");
+    expect(bodyText()).not.toMatch(/\b0 (of its 0 )?links\b/);
+  });
+
+  it("labels the map of a theme without its links as withheld, not as zero links", async () => {
+    stubApi({ ...FAMILY, sections: ["themes"] }, { ...MAP_ANSWERS, "/api/v1/map/links*": { ...LINKS, links: [], notes: ["The links are part of the news section."] } });
+    renderAt("/map?layer=themes&theme=t1");
+    const map = await screen.findByRole("img", { name: /World map of the theme/ }).catch(() => null);
+    const label = map?.getAttribute("aria-label") ?? document.querySelector('[aria-label^="World map of the theme"]')?.getAttribute("aria-label") ?? "";
+    expect(label).toContain("the links between them are not part of your access");
+    expect(label).not.toContain("0 links");
+    expect(bodyText()).toContain("The links are part of the news section.");
+  });
+
+  it("carries the injection flag with a link's rationale when the link is about a flagged event, in the table and the panel", async () => {
+    const flagged = { ...LINKS, links: LINKS.links.map((link) => (link.id === "l1" ? { ...link, flagged: true } : link)) };
+    stubApi(OWNER, { ...MAP_ANSWERS, "/api/v1/map/links*": flagged });
+    const { router } = renderAt("/map?layer=themes&theme=t1&view=table");
+    const table = await screen.findByRole("table", { name: "Links between the theme's countries" });
+    const cell = within(table).getByText(HOSTILE).closest("td")!;
+    expect(within(cell as HTMLElement).getByText("flagged: possible injected instruction")).toBeTruthy();
+    expect(within(table).getAllByText("flagged: possible injected instruction")).toHaveLength(1);
+    void router.navigate({ to: "/map", search: { layer: "themes", theme: "t1", country: "IR" } });
+    const panel = await screen.findByRole("region", { name: "Selected country" });
+    await waitFor(() => expect(within(panel).getByText(HOSTILE)).toBeTruthy());
+    expect(within(panel).getAllByText("flagged: possible injected instruction")).toHaveLength(1);
   });
 
   it("lists the theme's links in the table, inferred or computed, rationale as text", async () => {

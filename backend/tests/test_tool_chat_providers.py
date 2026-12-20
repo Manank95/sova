@@ -785,3 +785,355 @@ def test_bedrock_closes_its_event_stream_and_rejects_a_missing_stop_reason():
                 region="us-east-1", chat_model=MODEL, client=Client(Events([text]))
             ).stream_chat(MESSAGES, TOOLS)
         )
+
+
+# ------------------------ second review of M3: heartbeats and the caller's deadline
+def _kinds(events) -> list[str]:
+    return [type(e).__name__ for e in events]
+
+
+def test_anthropic_hands_on_a_heartbeat_for_everything_that_is_not_text():
+    """A reply that is all thinking and tool input: without heartbeats the caller would
+    see one usage event at its start and nothing until its end."""
+    silent = _sse(
+        _start(),
+        *_block(
+            0,
+            {"type": "thinking", "thinking": "", "signature": ""},
+            {"type": "thinking_delta", "thinking": "Let me think. "},
+            {"type": "thinking_delta", "thinking": "The book first."},
+            {"type": "signature_delta", "signature": "sig-abc"},
+        ),
+        *_block(
+            1,
+            {"type": "tool_use", "id": "toolu_1", "name": "events", "input": {}},
+            {"type": "input_json_delta", "partial_json": '{"lim'},
+            {"type": "input_json_delta", "partial_json": 'it": 3}'},
+        ),
+        *_end("tool_use"),
+    )
+    llm = AnthropicLLM("claude-haiku-5-5", client=_client(silent))
+    events = list(llm.stream_chat(MESSAGES, TOOLS, max_tokens=1200))
+    # usage (early), then one heartbeat per block start and per non-text delta, and only
+    # then the complete tool call, the final usage and the stop.
+    assert _kinds(events) == [
+        "UsageEvent",
+        *["Heartbeat"] * 7,
+        "ToolCallEvent",
+        "UsageEvent",
+        "StopEvent",
+    ]
+    assert events[-3].call.arguments == {"limit": 3}
+    # Text is not doubled by a heartbeat; its block start is one.
+    llm = AnthropicLLM("claude-haiku-5-5", client=_client(ANSWER_TURN))
+    assert _kinds(llm.stream_chat(MESSAGES, TOOLS)) == [
+        "UsageEvent",
+        "Heartbeat",
+        "TextDelta",
+        "UsageEvent",
+        "StopEvent",
+    ]
+
+
+def _counting_client(handler, *, max_retries=2):
+    seen: list[httpx2.Request] = []
+
+    def transport(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return handler(request, len(seen))
+
+    client = anthropic.Anthropic(
+        api_key=SECRET,
+        max_retries=max_retries,
+        http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(transport)),
+    )
+    return client, seen
+
+
+def test_anthropic_a_callers_deadline_is_the_timeout_and_one_attempt():
+    ok = lambda: httpx2.Response(  # noqa: E731
+        200, headers={"content-type": "text/event-stream"}, content=ANSWER_TURN
+    )
+    busy = lambda: httpx2.Response(  # noqa: E731
+        529, json={"type": "error", "error": {"type": "overloaded_error", "message": "x"}}
+    )
+
+    # Without a deadline the SDK retries an overloaded reply itself, as before.
+    client, seen = _counting_client(lambda r, n: busy() if n == 1 else ok())
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=StreamingBackup())
+    events = list(llm.stream_chat(MESSAGES, TOOLS))
+    assert len(seen) == 2 and [e.text for e in events if isinstance(e, TextDelta)]
+    assert seen[0].extensions["timeout"]["read"] == 600  # the SDK client's own default here
+
+    # With one: a single request under that timeout; the overloaded reply is an outage
+    # and goes to the backup at once, which is given what is left of the deadline.
+    class TimedBackup(StreamingBackup):
+        call_timeout = True
+
+        def stream_chat(self, messages, tools, model=None, max_tokens=None, timeout_s=None):
+            self.timeouts = [*getattr(self, "timeouts", []), timeout_s]
+            yield from super().stream_chat(messages, tools, model=model, max_tokens=max_tokens)
+
+    anthropic_api.reset_outage_state()
+    client, seen = _counting_client(lambda r, n: busy() if n == 1 else ok())
+    backup = TimedBackup()
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup)
+    events = list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=7.5))
+    assert len(seen) == 1 and 7.0 < seen[0].extensions["timeout"]["read"] <= 7.5
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["from the backup"]
+    assert len(backup.timeouts) == 1 and 0 < backup.timeouts[0] <= 7.5
+    # A backup that predates the argument is still called without it.
+    anthropic_api.reset_outage_state()
+    client, seen = _counting_client(lambda r, n: busy())
+    old = StreamingBackup()
+    list(AnthropicLLM("claude-haiku-5-5", client=client, backup=old).stream_chat(MESSAGES, TOOLS))
+    assert len(old.calls) == 1
+
+
+@pytest.mark.parametrize("where", ["before the response", "while reading the stream"])
+def test_anthropic_running_into_the_callers_deadline_is_not_an_outage(where):
+    def handler(request, n):
+        if where == "before the response":
+            raise httpx2.ReadTimeout("timed out", request=request)
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_Body([_sse(_start())], httpx2.ReadTimeout("timed out")),
+        )
+
+    client, seen = _counting_client(handler)
+    backup = StreamingBackup()
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup)
+    with pytest.raises((anthropic.APITimeoutError, httpx2.TimeoutException)):
+        list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=2.0))
+    # The caller's limit: one request, no backup, nothing remembered for other callers.
+    assert len(seen) == 1 and not backup.calls and not llm.backup_active()
+
+    # The same failure with no deadline given is an outage, as before: the backup answers.
+    client, seen = _counting_client(handler, max_retries=0)
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup)
+    events = list(llm.stream_chat(MESSAGES, TOOLS))
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["from the backup"]
+    assert llm.backup_active()
+
+
+def test_anthropic_chat_takes_the_callers_deadline_too():
+    def handler(request, n):
+        raise httpx2.ReadTimeout("timed out", request=request)
+
+    client, seen = _counting_client(handler)
+    backup = StreamingBackup()
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup)
+    assert llm.call_timeout
+    with pytest.raises(anthropic.APITimeoutError):
+        llm.chat([{"role": "user", "content": "hi"}], timeout_s=1.5)
+    assert len(seen) == 1 and 1.0 < seen[0].extensions["timeout"]["read"] <= 1.5
+    assert not llm.backup_active()
+
+
+def test_bedrock_hands_on_heartbeats_and_makes_one_attempt_under_a_deadline(monkeypatch):
+    client = FakeStreamClient(BEDROCK_TOOL_TURN)
+    llm = BedrockLLM(region="us-east-1", chat_model=MODEL, client=client)
+    events = list(llm.stream_chat(MESSAGES, TOOLS, max_tokens=800))
+    # Two reasoning deltas, the tool block's start and its two input deltas.
+    assert _kinds(events) == [
+        "Heartbeat",
+        "Heartbeat",
+        "TextDelta",
+        "TextDelta",
+        "Heartbeat",
+        "Heartbeat",
+        "Heartbeat",
+        "ToolCallEvent",
+        "UsageEvent",
+        "StopEvent",
+    ]
+
+    class Throttled(Exception):
+        response = {"Error": {"Code": "ThrottlingException", "Message": "slow down"}}
+
+    from sova.providers.llm import bedrock
+
+    waits: list[float] = []
+    monkeypatch.setattr(bedrock, "_sleep", waits.append)
+    # No deadline: the transient error is retried (the fake fails its first call only).
+    client = FakeStreamClient(BEDROCK_ANSWER, fail_first=Throttled())
+    llm = BedrockLLM(region="us-east-1", chat_model=MODEL, client=client)
+    assert [e.text for e in llm.stream_chat(MESSAGES, TOOLS) if isinstance(e, TextDelta)] == [
+        "Done."
+    ]
+    assert len(client.calls) == 2 and waits == [1.0]
+    # A caller's deadline: one attempt, the error is the caller's to handle.
+    client = FakeStreamClient(BEDROCK_ANSWER, fail_first=Throttled())
+    llm = BedrockLLM(region="us-east-1", chat_model=MODEL, client=client)
+    with pytest.raises(Throttled):
+        list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=5.0))
+    assert len(client.calls) == 1 and waits == [1.0] and llm.call_timeout
+
+
+def test_bedrock_builds_a_single_attempt_client_for_a_deadline():
+    """With a real botocore client (never called here) a deadline gets its own client:
+    botocore fixes the timeout and the retries when the client is built."""
+    import boto3
+
+    real = boto3.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        aws_access_key_id="x",
+        aws_secret_access_key="x",
+    )
+    llm = BedrockLLM(region="us-east-1", chat_model=MODEL, client=real)
+    assert llm._client_for(None) is real
+    timed = llm._client_for(12.5)
+    assert timed is not real and timed.meta.config.read_timeout == 12.5
+    assert (
+        timed.meta.config.retries["total_max_attempts"] == 1
+        and timed.meta.region_name == "us-east-1"
+    )
+
+
+def test_echo_plays_a_silent_step_and_records_the_deadline():
+    from sova.providers.base import Heartbeat
+
+    echo = EchoLLM(script=[{"silent": 3, "tools": [{"name": "book_summary", "arguments": {}}]}])
+    events = list(echo.stream_chat(MESSAGES, TOOLS, timeout_s=4.0))
+    assert _kinds(events)[:3] == ["Heartbeat"] * 3 and isinstance(events[0], Heartbeat)
+    assert echo.stream_calls[0]["timeout_s"] == 4.0
+    echo.chat([{"role": "user", "content": "x"}], timeout_s=2.0)
+    assert echo.chat_timeouts == [2.0]
+
+
+# ------------------- one retry on the primary before a transient failure is an outage
+def _busy(retry_after: str | None = None) -> httpx2.Response:
+    headers = {"retry-after": retry_after} if retry_after is not None else {}
+    return httpx2.Response(
+        529,
+        headers=headers,
+        json={"type": "error", "error": {"type": "overloaded_error", "message": "x"}},
+    )
+
+
+def _answer() -> httpx2.Response:
+    return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=ANSWER_TURN)
+
+
+@pytest.mark.parametrize(
+    "retry_after, waited", [(None, 1.5), ("3", 3.0), ("60", 5.0), ("soon", 1.5)]
+)
+def test_anthropic_one_overloaded_reply_under_a_deadline_is_retried_on_the_primary(
+    retry_after, waited
+):
+    client, seen = _counting_client(lambda r, n: _busy(retry_after) if n == 1 else _answer())
+    backup, waits = StreamingBackup(), []
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup, sleep=waits.append)
+    events = list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=60.0))
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["Equity is up [1]."]
+    assert events[-2].provider == "anthropic" and not events[-2].raw.get("backup_for")
+    # Two requests, one short wait, no backup, and no outage remembered for anyone.
+    assert len(seen) == 2 and waits == [waited]
+    assert not backup.calls and not llm.backup_active()
+    assert anthropic_api._OUTAGE["since"] is None
+    # The retry's timeout is what is left of the deadline, never more than was given.
+    assert 0 < seen[1].extensions["timeout"]["read"] <= seen[0].extensions["timeout"]["read"] <= 60
+
+
+def test_anthropic_two_overloaded_replies_in_a_row_go_to_the_backup():
+    client, seen = _counting_client(lambda r, n: _busy())
+    backup, waits = StreamingBackup(), []
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup, sleep=waits.append)
+    events = list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=60.0))
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["from the backup"]
+    assert len(seen) == 2 and waits == [1.5] and len(backup.calls) == 1
+    assert llm.backup_active()  # now it is an outage
+
+
+def test_anthropic_no_retry_with_little_time_left_after_text_or_for_a_rejected_key():
+    # Under 20 s of the deadline left: straight to the backup, as an outage.
+    client, seen = _counting_client(lambda r, n: _busy() if n == 1 else _answer())
+    backup, waits = StreamingBackup(), []
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup, sleep=waits.append)
+    events = list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=19.0))
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["from the backup"]
+    assert len(seen) == 1 and not waits and llm.backup_active()
+
+    # Text has reached the reader: the reply is not started over, here or anywhere.
+    anthropic_api.reset_outage_state()
+    half = _sse(
+        _start(),
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "Half"},
+        },
+    )
+    client, seen = _counting_client(
+        lambda r, n: httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=half + OVERLOADED
+        )
+    )
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup, sleep=waits.append)
+    with pytest.raises(anthropic.APIStatusError):
+        list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=60.0))
+    assert len(seen) == 1 and not waits
+
+    # A rejected key does not heal in a second: no retry.
+    anthropic_api.reset_outage_state()
+    denied = httpx2.Response(401, json={"type": "error", "error": {"type": "authentication_error"}})
+    client, seen = _counting_client(lambda r, n: denied)
+    llm = AnthropicLLM(
+        "claude-haiku-5-5", client=client, backup=StreamingBackup(), sleep=waits.append
+    )
+    list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=60.0))
+    assert len(seen) == 1 and not waits and llm.backup_active()
+
+
+def test_anthropic_a_stream_that_breaks_before_text_is_retried_once_under_a_deadline():
+    def handler(request, n):
+        if n == 1:
+            return httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=_sse(_start()) + OVERLOADED,
+            )
+        return _answer()
+
+    client, seen = _counting_client(handler)
+    backup, waits = StreamingBackup(), []
+    llm = AnthropicLLM("claude-haiku-5-5", client=client, backup=backup, sleep=waits.append)
+    events = list(llm.stream_chat(MESSAGES, TOOLS, timeout_s=60.0))
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["Equity is up [1]."]
+    assert len(seen) == 2 and waits == [1.5] and not backup.calls and not llm.backup_active()
+    # The final usage is the second attempt's alone (900 in, 12 out), not a sum.
+    final = [e for e in events if isinstance(e, UsageEvent) and not e.partial][-1]
+    assert (final.tokens_in, final.tokens_out) == (900, 12)
+
+
+def test_anthropic_the_reader_call_gets_the_same_single_retry():
+    reply = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-haiku-5-5",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 5, "output_tokens": 1},
+    }
+    client, seen = _counting_client(
+        lambda r, n: _busy() if n == 1 else httpx2.Response(200, json=reply)
+    )
+    waits: list[float] = []
+    llm = AnthropicLLM(
+        "claude-haiku-5-5", client=client, backup=StreamingBackup(), sleep=waits.append
+    )
+    out = llm.chat([{"role": "user", "content": "hi"}], timeout_s=60.0)
+    assert out.text == "ok" and out.raw["provider"] == "anthropic"
+    assert len(seen) == 2 and waits == [1.5] and not llm.backup_active()
+    # Two in a row: the backup answers. With no deadline nothing here retries (the SDK does).
+    client, seen = _counting_client(lambda r, n: _busy())
+    llm = AnthropicLLM(
+        "claude-haiku-5-5", client=client, backup=StreamingBackup(), sleep=waits.append
+    )
+    out = llm.chat([{"role": "user", "content": "hi"}], timeout_s=60.0)
+    assert out.text == "from bedrock" and len(seen) == 2 and llm.backup_active()

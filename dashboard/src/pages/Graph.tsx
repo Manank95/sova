@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import { explainError } from "../api/errors";
 import { graphQuery } from "../api/graph";
@@ -82,9 +82,13 @@ function RelationFilter({ data, value, onChange }: { data: GraphNeighborhood | u
 }
 
 function Toolbar({ search, data, set, onPick }: { search: GraphSearch; data: GraphNeighborhood | undefined; set: (patch: Partial<GraphSearch>) => void; onPick: (type: GraphNodeType, id: string) => void }) {
+  // The hops that were walked: the server stops earlier than asked with folded copies shown
+  // (it says so in a note), and the control shows what the graph on screen is.
+  const asked = search.hops ?? 2;
+  const hops = data && data.hops < asked ? data.hops : asked;
   return (
     <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-      <Segmented label="Hops" value={String(search.hops ?? 2) as "1" | "2" | "3"} onChange={(value) => set({ hops: value === "2" ? undefined : Number(value) })} options={HOPS} />
+      <Segmented label="Hops" value={String(hops) as "1" | "2" | "3"} onChange={(value) => set({ hops: value === "2" ? undefined : Number(value) })} options={HOPS} />
       <RelationFilter data={data} value={search.relations} onChange={(relations) => set({ relations })} />
       <DateField label="Events and calls from" value={search.since} onChange={(since) => set({ since })} />
       <DateField label="to" value={search.until} onChange={(until) => set({ until })} />
@@ -112,6 +116,10 @@ export default function GraphPage() {
   const navigate = route.useNavigate();
   const phone = useMediaQuery(PHONE);
   const [laid, setLaid] = useState<{ data: GraphNeighborhood; layout: LayoutOutput } | null>(null);
+  const [layoutFailed, setLayoutFailed] = useState<GraphNeighborhood | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  /** The node the viewer just chose: the panel's heading takes focus once it shows that node. */
+  const wanted = useRef<string | null>(null);
   const set = (patch: Partial<GraphSearch>) => void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true });
   const start = (type: GraphNodeType, id: string) => void navigate({ search: (previous) => ({ ...previous, type, id, node: undefined }) });
   const me = useMe();
@@ -127,15 +135,41 @@ export default function GraphPage() {
     if (!data) return;
     const job = runLayout(layoutInput(data));
     let live = true;
-    job.promise.then((layout) => live && setLaid({ data, layout })).catch(() => undefined);
+    job.promise
+      .then((layout) => live && setLaid({ data, layout }))
+      // A layout that failed is said on the page (the list view needs none); a cancelled one
+      // belongs to a graph that is no longer shown.
+      .catch(() => live && setLayoutFailed(data));
     return () => {
       live = false;
       job.cancel();
     };
   }, [data]);
   const layout = laid && laid.data === data ? laid.layout : null;
+  const layoutError = Boolean(data) && layoutFailed === data;
   const communities = layout?.communities ?? null;
   const lead = "Walk out from one event, entity, theme or call: up to three hops, the strongest links first. Links computed by code are solid, links a model inferred are dashed.";
+  const selectedKey = search.node && data?.nodes.some((node) => node.key === search.node) ? search.node : data?.start;
+  const selected = data?.nodes.find((node) => node.key === selectedKey);
+  // Choosing a node brings its panel to the viewer: the heading takes focus and scrolls into
+  // view (on a phone the panel sits above the graph; for the keyboard it is where reading
+  // continues). Clicking the empty canvas goes back to the start without moving focus.
+  const showPanel = () => {
+    wanted.current = null;
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView?.({ block: "nearest" });
+  };
+  const select = (key: string | undefined) => {
+    if (key) {
+      if (key === selectedKey) showPanel();
+      else wanted.current = key;
+    }
+    set({ node: key && key !== data?.start ? key : undefined });
+  };
+  const shownKey = selected?.key;
+  useEffect(() => {
+    if (wanted.current && wanted.current === shownKey) showPanel();
+  }, [shownKey]);
   if (!has) {
     return (
       <IntelFrame page="graph" lead={lead}>
@@ -148,9 +182,6 @@ export default function GraphPage() {
       </IntelFrame>
     );
   }
-  const selectedKey = search.node && data?.nodes.some((node) => node.key === search.node) ? search.node : data?.start;
-  const selected = data?.nodes.find((node) => node.key === selectedKey);
-  const select = (key: string | undefined) => set({ node: key && key !== data?.start ? key : undefined });
   return (
     <IntelFrame page="graph" lead={lead}>
       <Toolbar search={search} data={data} set={set} onPick={start} />
@@ -171,10 +202,14 @@ export default function GraphPage() {
           <div className="grid min-w-0 gap-gap lg:grid-cols-[minmax(0,1fr)_24rem] lg:items-start">
             <div className="flex min-w-0 flex-col gap-gap">
               {search.view === "list" ? (
-                <GraphList data={data} communities={communities} onSelect={select} />
+                <GraphList data={data} communities={communities} layoutFailed={layoutError} onSelect={select} />
               ) : (
                 <div className="flex min-w-0 flex-col gap-2 rounded-panel border border-line bg-surface p-2">
-                  {drawable && !layout ? (
+                  {drawable && layoutError ? (
+                    <EmptyState compact icon="warn" title="The graph could not be drawn">
+                      Laying out the graph failed. The list view shows the same nodes and links.
+                    </EmptyState>
+                  ) : drawable && !layout ? (
                     <div role="status" className={phone ? "h-[26rem]" : "h-[40rem]"}>
                       <span className="sr-only">Laying out the graph</span>
                       <Skeleton className="size-full" />
@@ -206,7 +241,8 @@ export default function GraphPage() {
                 </div>
               )}
             </div>
-            {selected && <SidePanel data={data} node={selected} onSelect={select} onExpand={start} />}
+            {/* Below the wide layout the panel comes first, above the graph or its tables. */}
+            {selected && <SidePanel data={data} node={selected} onSelect={select} onExpand={start} headingRef={heading} className="order-first lg:order-none" />}
           </div>
         </>
       )}

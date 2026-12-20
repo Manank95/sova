@@ -66,7 +66,8 @@ function mainland(feature: Feature<Geometry, { name: string }>, area: (shape: Fe
 
 export function WorldMap({ fills, titles, selected, onSelect, links = [], numericOf, nameOf = (code) => code, missing, label }: WorldMapProps) {
   const shapes = countryShapes();
-  const { path, middles } = useMemo(() => {
+  // The projection, the 177 outlines and the middles are the same for every render of the page.
+  const { sphere, outlines, middles } = useMemo(() => {
     const projection = geoEqualEarth().fitExtent(
       [
         [4, 4],
@@ -78,14 +79,15 @@ export function WorldMap({ fills, titles, selected, onSelect, links = [], numeri
     // Middles on the flat map: a curve between two of them never crosses the map's edge.
     const middle = new Map<string, [number, number]>();
     for (const shape of shapes) if (shape.numeric) middle.set(shape.numeric, draw.centroid(mainland(shape.feature, (part) => draw.area(part))));
-    return { path: draw, middles: middle };
+    return { sphere: draw({ type: "Sphere" }) ?? "", outlines: shapes.map((shape) => draw(shape.feature) ?? ""), middles: middle };
   }, [shapes]);
 
   const arcs = arcGroups(links)
     .map((group) => {
       const a = middles.get(numericOf?.(group.source) ?? "");
       const b = middles.get(numericOf?.(group.target) ?? "");
-      if (!a || !b || !a.every(Number.isFinite) || !b.every(Number.isFinite)) return null;
+      // No line for a pair the map cannot place, or from a country to itself.
+      if (group.source === group.target || !a || !b || !a.every(Number.isFinite) || !b.every(Number.isFinite)) return null;
       const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
       const length = Math.hypot(dx, dy) || 1;
       // Computed links bend one way and inferred ones the other, so a pair with both shows two.
@@ -99,7 +101,7 @@ export function WorldMap({ fills, titles, selected, onSelect, links = [], numeri
 
   return (
     <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={label} className="block h-auto w-full select-none" onClick={() => onSelect(undefined)}>
-      <path d={path({ type: "Sphere" }) ?? ""} style={{ fill: "var(--sv-bg)", stroke: "var(--sv-line)", strokeWidth: 0.5 }} />
+      <path d={sphere} style={{ fill: "var(--sv-bg)", stroke: "var(--sv-line)", strokeWidth: 0.5 }} />
       <g>
         {shapes.map((shape, index) => {
           const fill = shape.numeric ? fills.get(shape.numeric) : undefined;
@@ -107,7 +109,7 @@ export function WorldMap({ fills, titles, selected, onSelect, links = [], numeri
           return (
             <path
               key={shape.numeric ?? `x${index}`}
-              d={path(shape.feature) ?? ""}
+              d={outlines[index]}
               data-country={shape.numeric ?? undefined}
               data-filled={fill ? "yes" : missing}
               onClick={(event) => {

@@ -928,6 +928,14 @@ def set_strategy_param(
     from sova.intelligence import review_policy
 
     s = get_strategy(session, key)
+    # The row is locked before its config is read: two parameter proposals of one strategy
+    # accepted at once would otherwise each write the whole config and one would be lost.
+    s = session.execute(
+        select(Strategy)
+        .where(Strategy.id == s.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one()
     if s.status != "paper":
         raise HTTPException(
             status_code=409,

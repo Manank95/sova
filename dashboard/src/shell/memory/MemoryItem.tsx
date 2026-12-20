@@ -145,20 +145,27 @@ export function NoteRow({ note, onDecide: start, readOnly = false }: NoteRowProp
   const client = useQueryClient();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  // A delete or restore that failed stays on the row until the next attempt: a toast is gone
+  // in seconds, and the note is still as it was.
+  const [failure, setFailure] = useState<string | null>(null);
   // One key per press: a delete and the restore that undoes it are two different requests.
-  const run = async (request: Parameters<typeof mutate>[1], done: string, undo?: () => void) => {
+  const run = async (request: Parameters<typeof mutate>[1], done: string, failed: string, undo?: () => void) => {
     setBusy(true);
+    setFailure(null);
     try {
       await mutate(client, request, crypto.randomUUID());
       toast(done, undo ? { label: "Undo", run: undo } : undefined);
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error));
+      const words = `${failed} ${error instanceof Error ? error.message : String(error)}`;
+      // On the row, where it stays; and as a toast, for an Undo pressed after the row left the list.
+      setFailure(words);
+      toast(words);
     } finally {
       setBusy(false);
     }
   };
-  const restore = () => void run(restoreMemory(note.id), "Note restored; agents see it again");
-  const remove = () => void run(deleteMemory(note.id), "Note deleted; no agent is shown it", restore);
+  const restore = () => void run(restoreMemory(note.id), "Note restored; agents see it again", "The note was not restored.");
+  const remove = () => void run(deleteMemory(note.id), "Note deleted; no agent is shown it", "The note was not deleted.", restore);
   return (
     <li data-memory={note.id} className="flex min-w-0 flex-col gap-1 border-b border-line py-2 last:border-b-0">
       <p className="m-0 text-ui [overflow-wrap:anywhere]">
@@ -174,6 +181,12 @@ export function NoteRow({ note, onDecide: start, readOnly = false }: NoteRowProp
         <span>{origin(note)}</span>
       </p>
       {(note.status === "active" || note.status === "deleted") && <Refused note={note} />}
+      {failure && (
+        <p role="alert" className="m-0 flex items-start gap-1.5 text-ui">
+          <Icon name="fault" className="mt-0.5 shrink-0 text-fault" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{failure}</span>
+        </p>
+      )}
       {!readOnly && (
         <div className="flex flex-wrap gap-2">
           {note.status === "active" && (

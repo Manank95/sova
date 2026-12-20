@@ -7,6 +7,7 @@ from typing import Any
 
 from sova.providers.base import (
     ChatEvent,
+    Heartbeat,
     LLMProvider,
     LLMResponse,
     StopEvent,
@@ -30,12 +31,15 @@ class EchoLLM(LLMProvider, ToolChatProvider):
     For the paths a real provider has: `"partial_usage": {...}` sends an early, partial
     usage reading before the text; `"raise_after_text": Exception` fails after the text
     was streamed; `"backup": True` marks the usage as answered by a backup provider;
-    `"sleep": seconds` waits before each piece of text (a slow stream).
+    `"sleep": seconds` waits before each piece of text (a slow stream);
+    `"silent": n` sends n `Heartbeat`s first, each after `sleep` seconds (a model that
+    thinks or writes a tool input: nothing a reader sees).
     A step may also be a callable taking the message list and returning such a dict, for
     a scripted model that reacts to what it was shown. `stream_calls` records what each
     call received."""
 
     name = "echo"
+    call_timeout = True
 
     def __init__(
         self,
@@ -50,6 +54,7 @@ class EchoLLM(LLMProvider, ToolChatProvider):
         self._replies = list(replies or [])
         self.stream_calls: list[dict[str, Any]] = []
         self.chat_calls: list[list[dict[str, Any]]] = []
+        self.chat_timeouts: list[float | None] = []
 
     def chat(
         self,
@@ -57,8 +62,10 @@ class EchoLLM(LLMProvider, ToolChatProvider):
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,  # no generation here: accepted and ignored
+        timeout_s: float | None = None,
     ) -> LLMResponse:
         self.chat_calls.append(list(messages))
+        self.chat_timeouts.append(timeout_s)
         if self._replies:
             reply = self._replies.pop(0)
             text = reply if isinstance(reply, str) else json.dumps(reply)
@@ -72,6 +79,7 @@ class EchoLLM(LLMProvider, ToolChatProvider):
         tools: list[ToolSpec],
         model: str | None = None,
         max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> Iterator[ChatEvent]:
         self.stream_calls.append(
             {
@@ -79,6 +87,7 @@ class EchoLLM(LLMProvider, ToolChatProvider):
                 "tools": [t.name for t in tools],
                 "model": model,
                 "max_tokens": max_tokens,
+                "timeout_s": timeout_s,
             }
         )
         n = len(self.stream_calls)
@@ -106,6 +115,10 @@ class EchoLLM(LLMProvider, ToolChatProvider):
                 provider=self.name,
                 partial=True,
             )
+        for _ in range(int(step.get("silent") or 0)):
+            if step.get("sleep"):
+                time.sleep(float(step["sleep"]))
+            yield Heartbeat()
         text = step.get("text") or ""
         for chunk in re.findall(r"\s*\S+\s*", text):  # several deltas, like a real stream
             if step.get("sleep"):

@@ -10,7 +10,7 @@ claims, rationales, decision reasons).
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 from sqlalchemy.orm import Session
@@ -36,6 +36,7 @@ from sova.config import get_settings
 from sova.tools.base import Need, NoArgs, Tool, ToolArgs, ToolError, ToolResult, ref
 
 Limit = Field(default=15, ge=1, le=50, description="rows to return (default 15)")
+Kind = Annotated[str, Field(max_length=40)]  # one name in a `kinds` list
 REPORT_PART_CHARS = 40_000  # one part of a report handed to the reader
 
 
@@ -455,7 +456,13 @@ class AuditChainArgs(ToolArgs):
 
 
 def audit_chain_tool(session: Session, p: Principal, args: AuditChainArgs) -> ToolResult:
-    return ToolResult(audit_chain.chain(session, p, args.kind, args.id))
+    """A decision carries about eighteen risk checks and the budget keeps the first few
+    of any list: the failed ones go first, so "why was it refused" survives the cut."""
+    data = audit_chain.chain(session, p, args.kind, args.id).model_dump(mode="json")
+    for row in data.get("decisions") or []:
+        checks = row.get("risk_checks") or []
+        row["risk_checks"] = sorted(checks, key=lambda c: bool(c.get("passed")))
+    return ToolResult(data)
 
 
 def _chain_refs(data: Any) -> list[dict[str, Any]]:
@@ -475,7 +482,7 @@ def _chain_refs(data: Any) -> list[dict[str, Any]]:
 
 
 class ActivityArgs(ToolArgs):
-    kinds: list[str] | None = Field(
+    kinds: list[Kind] | None = Field(
         default=None, max_length=10, description="e.g. fill, decision.rejected, run.failed"
     )
     limit: int = Field(default=20, ge=1, le=50)
@@ -484,12 +491,16 @@ class ActivityArgs(ToolArgs):
 def activity_feed(session: Session, p: Principal, args: ActivityArgs) -> ToolResult:
     kinds = tuple(args.kinds) if args.kinds else None
     page = activity.page(session, p, None, args.limit, kinds)
-    return ToolResult(list(reversed(page.items)), notes=["newest first; the last 24 hours at most"])
+    rows = [item.model_dump(mode="json") for item in reversed(page.items)]
+    for row in rows:  # said only where it is true: a flag on a headline, not fifty "false"
+        if not row.get("needs_human_review"):
+            row.pop("needs_human_review", None)
+    return ToolResult(rows, notes=["newest first; the last 24 hours at most"])
 
 
 class SearchArgs(ToolArgs):
     q: str = Field(min_length=1, max_length=200)
-    kinds: list[str] | None = Field(default=None, max_length=10)
+    kinds: list[Kind] | None = Field(default=None, max_length=10)
     limit: int = Field(default=search.DEFAULT_LIMIT, ge=1, le=search.MAX_LIMIT)
 
 

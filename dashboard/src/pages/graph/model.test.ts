@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { gedge, gnode, hood } from "../../test/graphFixtures";
 import { computeLayout } from "./layout";
-import { buildGraph, canvasLabel, COMMUNITY_COLOURS, communitySlots, edgesOf, truncationWords, withheldWords } from "./model";
+import { runLayout } from "./layoutJob";
+import { buildGraph, canvasLabel, COMMUNITY_COLOURS, communitySlots, edgesOf, layoutInput, truncationWords, withheldWords } from "./model";
 
 describe("building the graph from the API", () => {
   it("keeps to the stated caps, never draws a dangling or repeated edge, and marks inferred edges dashed", () => {
@@ -24,10 +25,20 @@ describe("building the graph from the API", () => {
     expect(full.getNodeAttribute("entity:us", "size")).toBeGreaterThan(full.getNodeAttribute("event:e2", "size"));
   });
 
-  it("isolates a label's direction and marks a flagged headline on the canvas", () => {
-    expect(canvasLabel(gnode("event:x", { label: "\u202Eabc" }))).toBe("\u2068\u202Eabc\u2069");
-    expect(canvasLabel(gnode("event:x", { label: "buy now", needs_human_review: true }))).toBe("\u2691 flagged: \u2068buy now\u2069");
-    expect(canvasLabel(gnode("event:x", { label: "W".repeat(200) }))).toBe(`\u2068${"W".repeat(59)}\u2026\u2069`);
+  it("strips format and control characters from a canvas label, cuts it by code point and marks a flagged headline", () => {
+    // sigma draws one code point at a time: an override or an isolate would be a glyph, not a direction.
+    expect(canvasLabel(gnode("event:x", { label: "\u202Eabc" }))).toBe("abc");
+    expect(canvasLabel(gnode("event:x", { label: "\u2068a\u2069\u200Bb\u00ADc\uFEFF" }))).toBe("abc");
+    expect(canvasLabel(gnode("event:x", { label: "line one\r\nline\ttwo\u2028three\u0000" }))).toBe("line one line two three");
+    expect(canvasLabel(gnode("event:x", { label: "buy now", needs_human_review: true }))).toBe("\u2691 flagged: buy now");
+    expect(canvasLabel(gnode("event:x", { label: "W".repeat(200) }))).toBe(`${"W".repeat(59)}\u2026`);
+    // A pair of surrogates straddling the cut stays whole; a lone one is dropped.
+    const cut = canvasLabel(gnode("event:x", { label: `${"x".repeat(58)}\u{1F600}\u{1F600}\u{1F600}` }));
+    expect(cut).toBe(`${"x".repeat(58)}\u{1F600}\u2026`);
+    expect(/[\uD800-\uDFFF]/.test(cut.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""))).toBe(false);
+    expect(canvasLabel(gnode("event:x", { label: "a\uD83Db" }))).toBe("ab");
+    // Sixty code points fit as they are, whatever their length in UTF-16.
+    expect(canvasLabel(gnode("event:x", { label: "\u{1F600}".repeat(60) }))).toBe("\u{1F600}".repeat(60));
   });
 
   it("colours communities by size in a fixed order and folds the rest into the muted ink", () => {
@@ -79,5 +90,46 @@ describe("the layout", () => {
     expect(Object.keys(first.communities)).toHaveLength(5);
     expect(first.communities["event:c"]).toBe(first.communities["entity:cn"]);
     for (const [x, y] of Object.values(first.positions)) expect(Number.isFinite(x) && Number.isFinite(y)).toBe(true);
+  });
+});
+
+describe("the layout job", () => {
+  afterEach(() => void Reflect.deleteProperty(globalThis, "Worker"));
+  const input = layoutInput(hood());
+
+  it("lays the graph out without a worker when the browser has none", async () => {
+    const out = await runLayout(input).promise;
+    expect(Object.keys(out.positions).sort()).toEqual(["entity:us", "event:e1", "event:e2"]);
+  });
+
+  it("falls back to the same function when the browser refuses to start the worker", async () => {
+    vi.stubGlobal(
+      "Worker",
+      class {
+        constructor() {
+          throw new Error("refused by the content security policy");
+        }
+      },
+    );
+    const out = await runLayout(input).promise;
+    expect(out).toEqual(computeLayout(input));
+  });
+
+  it("rejects when the worker fails, and stops it", async () => {
+    let stopped = 0;
+    vi.stubGlobal(
+      "Worker",
+      class {
+        onerror: ((event: { message: string }) => void) | null = null;
+        postMessage() {
+          queueMicrotask(() => this.onerror?.({ message: "boom" }));
+        }
+        terminate() {
+          stopped += 1;
+        }
+      },
+    );
+    await expect(runLayout(input).promise).rejects.toThrow("boom");
+    expect(stopped).toBe(1);
   });
 });

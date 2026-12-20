@@ -23,19 +23,19 @@
   --geist-red-700: #c2292e;
   --geist-fault-400: #f13342;
   --geist-fault-800: #a8191e;
-  /* graph communities (P5 M6): six categorical hues in a fixed order, validated with the dataviz checks (lightness, chroma, colour-blind separation, 3:1) on this palette's surfaces */
+  /* graph communities (P5 M6): six categorical hues in a fixed order, checked by scripts/check-contrast.mjs: 3:1 on this palette's surfaces, and every pair apart in OKLab for normal vision and for simulated deuteranopia and protanopia */
   --geist-cat-blue-night: #338ced;
   --geist-cat-orange-night: #e76624;
   --geist-cat-aqua-night: #00a888;
-  --geist-cat-violet-night: #9887ef;
-  --geist-cat-magenta-night: #e24d8b;
-  --geist-cat-green-night: #0aac23;
+  --geist-cat-violet-night: #9ba2fb;
+  --geist-cat-magenta-night: #c144a3;
+  --geist-cat-green-night: #19c772;
   --geist-cat-blue-day: #257de0;
   --geist-cat-orange-day: #c9531c;
   --geist-cat-aqua-day: #00806a;
-  --geist-cat-violet-day: #6a4ce2;
-  --geist-cat-magenta-day: #c4306f;
-  --geist-cat-green-day: #007a14;
+  --geist-cat-violet-day: #5d41cd;
+  --geist-cat-magenta-day: #de2f73;
+  --geist-cat-green-day: #215800;
 }
 
 [data-palette="geist"][data-mode="night"] {

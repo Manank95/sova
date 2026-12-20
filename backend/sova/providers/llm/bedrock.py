@@ -19,6 +19,7 @@ from sova.providers.base import (
     STOP_REFUSAL,
     ChatEvent,
     ChatStreamError,
+    Heartbeat,
     LLMProvider,
     LLMResponse,
     StopEvent,
@@ -99,6 +100,7 @@ def with_retry(fn, *, attempts: int = 4, base_delay: float = 1.0, sleep=None):
 
 class BedrockLLM(LLMProvider, ToolChatProvider):
     name = "bedrock"
+    call_timeout = True
 
     def __init__(
         self,
@@ -126,6 +128,7 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
                 ),
             )
         self._client = client
+        self._region = region
         self._prompt_cache = prompt_cache
         self._chat_model = chat_model
         self._embed_model = embed_model
@@ -135,6 +138,28 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
         self._clock = clock
         # model id -> monotonic time of the last entitlement refusal
         self._unavailable_since: dict[str, float] = {}
+
+    def _client_for(self, timeout_s: float | None) -> Any:
+        """The client for one call. botocore fixes timeouts and retries when a client is
+        built, so a call under a caller's deadline (`ToolChatProvider.stream_chat`) gets
+        its own: one attempt, a read timeout of that deadline (about 2 ms to build once
+        the first client of the process exists). An injected client (tests) is used as
+        it is."""
+        if timeout_s is None or not hasattr(self._client, "meta"):
+            return self._client
+        import boto3
+        from botocore.config import Config
+
+        limit = max(1.0, float(timeout_s))
+        return boto3.client(
+            "bedrock-runtime",
+            region_name=self._region,
+            config=Config(
+                retries={"total_max_attempts": 1, "mode": "standard"},
+                read_timeout=limit,
+                connect_timeout=min(10.0, limit),
+            ),
+        )
 
     def effective_model(self, model: str | None = None) -> str:
         """The model a chat() call would use right now (primary, or the fallback while
@@ -150,10 +175,15 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
             return self._fallback_model
         return model
 
-    def _converse(self, model: str, kwargs: dict[str, Any]) -> tuple[str, Any]:
-        """Converse with `model`; on an account-entitlement refusal fall back once."""
+    def _converse(
+        self, model: str, kwargs: dict[str, Any], timeout_s: float | None = None
+    ) -> tuple[str, Any]:
+        """Converse with `model`; on an account-entitlement refusal fall back once. With
+        a caller's deadline: one attempt on the deadline client, no retry loop."""
+        client = self._client_for(timeout_s)
+        attempts = 4 if timeout_s is None else 1
         try:
-            resp = with_retry(lambda: self._client.converse(modelId=model, **kwargs))
+            resp = with_retry(lambda: client.converse(modelId=model, **kwargs), attempts=attempts)
         except Exception as exc:
             fallback = self._fallback_model
             if not (fallback and fallback != model and is_entitlement_denial(exc)):
@@ -168,7 +198,9 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
                 fallback,
                 self._fallback_cooldown_s,
             )
-            return fallback, with_retry(lambda: self._client.converse(modelId=fallback, **kwargs))
+            return fallback, with_retry(
+                lambda: client.converse(modelId=fallback, **kwargs), attempts=attempts
+            )
         if self._unavailable_since.pop(model, None) is not None:
             log.warning("bedrock model %s is available again; fallback no longer used", model)
         return model, resp
@@ -179,7 +211,10 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> LLMResponse:
+        # `timeout_s`: a caller's deadline for this call (`_client_for`); only the chat
+        # reader sets it.
         # A bare first-party id ("claude-haiku-5-5", e.g. an agents.default_model override
         # set while on the Anthropic provider) is put into Bedrock's dialect; anything
         # else passes through unchanged (providers/llm/model_ids.py).
@@ -211,7 +246,7 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
         if inference:
             kwargs["inferenceConfig"] = inference
 
-        model, resp = self._converse(model, kwargs)
+        model, resp = self._converse(model, kwargs, timeout_s)
         raw: dict[str, Any] = {"stopReason": resp.get("stopReason")}
         if model != requested:
             raw["fallback_from"] = requested  # cost/audit rows carry the model actually billed
@@ -313,11 +348,18 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
             kwargs["inferenceConfig"] = {"maxTokens": int(max_tokens)}
         return kwargs
 
-    def _converse_stream(self, model: str, kwargs: dict[str, Any]) -> tuple[str, Any]:
+    def _converse_stream(
+        self, model: str, kwargs: dict[str, Any], timeout_s: float | None = None
+    ) -> tuple[str, Any]:
         """Open a ConverseStream with `model`; on an account-entitlement refusal fall
-        back once (the same rule and the same memory as `_converse`)."""
+        back once (the same rule and the same memory as `_converse`). With a caller's
+        deadline: one attempt on the deadline client, no retry loop."""
+        client = self._client_for(timeout_s)
+        attempts = 4 if timeout_s is None else 1
         try:
-            resp = with_retry(lambda: self._client.converse_stream(modelId=model, **kwargs))
+            resp = with_retry(
+                lambda: client.converse_stream(modelId=model, **kwargs), attempts=attempts
+            )
         except Exception as exc:
             fallback = self._fallback_model
             if not (fallback and fallback != model and is_entitlement_denial(exc)):
@@ -333,7 +375,7 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
                 self._fallback_cooldown_s,
             )
             return fallback, with_retry(
-                lambda: self._client.converse_stream(modelId=fallback, **kwargs)
+                lambda: client.converse_stream(modelId=fallback, **kwargs), attempts=attempts
             )
         if self._unavailable_since.pop(model, None) is not None:
             log.warning("bedrock model %s is available again; fallback no longer used", model)
@@ -345,14 +387,16 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
         tools: list[ToolSpec],
         model: str | None = None,
         max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> Iterator[ChatEvent]:
         """One streamed Converse call with tools (`ToolChatProvider`). The entitlement
         fallback applies when the stream is opened, as in `chat()`; an error event inside
-        the stream raises (botocore turns it into the matching exception)."""
+        the stream raises (botocore turns it into the matching exception). Tool-input and
+        reasoning deltas and the start of a tool block are handed on as `Heartbeat`s."""
         requested = to_bedrock_model_id(model, like=self._chat_model) if model else self._chat_model
         model = self.effective_model(requested)
         kwargs = self.build_tool_request(messages, tools, model, max_tokens)
-        model, resp = self._converse_stream(model, kwargs)
+        model, resp = self._converse_stream(model, kwargs, timeout_s)
 
         blocks: dict[int, dict[str, Any]] = {}  # content block index -> what it holds
         stop: str | None = None
@@ -370,6 +414,7 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
                             "name": tool.get("name"),
                             "json": "",
                         }
+                    yield Heartbeat()
                 elif "contentBlockDelta" in event:
                     part = event["contentBlockDelta"]
                     index = part.get("contentBlockIndex", 0)
@@ -382,6 +427,7 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
                     elif "toolUse" in delta:
                         block = blocks.setdefault(index, {"kind": "tool", "json": ""})
                         block["json"] += delta["toolUse"].get("input") or ""
+                        yield Heartbeat()
                     elif "reasoningContent" in delta:
                         block = blocks.setdefault(index, {"kind": "reasoning", "text": ""})
                         reasoning = delta["reasoningContent"]
@@ -390,6 +436,7 @@ class BedrockLLM(LLMProvider, ToolChatProvider):
                             block["signature"] = reasoning["signature"]
                         if reasoning.get("redactedContent") is not None:
                             block["redacted"] = reasoning["redactedContent"]
+                        yield Heartbeat()
                 elif "messageStop" in event:
                     stop = event["messageStop"].get("stopReason") or stop
                 elif "metadata" in event:

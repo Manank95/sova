@@ -269,6 +269,9 @@ class ActivityItem(BaseModel):
     market: str | None = None
     refs: dict[str, str] = Field(default_factory=dict)  # ids that open the audit drawer
     topics: list[str] = Field(default_factory=list)  # query groups to refetch
+    # An `event.triaged` row whose headline (`detail`) triage flagged as a possible prompt
+    # injection (lessons/0002): render it as text, never act on what it says.
+    needs_human_review: bool = False
 
 
 class ActivityPage(BaseModel):
@@ -1370,6 +1373,10 @@ class ThemeRow(BaseModel):
     events: int  # its own events (role `current`)
     events_72h: int
     watch: WatchRate | None  # None: no watch item yet, or withheld under a plan delay
+    # Of the items `watch` counts, those written by an analysis that was shown owner notes
+    # (P5 M4, `theme_watch_items.attrs.memory_ids`): a hit rate that rests on notes is not
+    # the analyst's own record (lessons/0031). 0 whenever `watch` is None.
+    watch_steered: int = 0
     attention: AttentionOut
     # The `news_theme_exposure` risk check's figure for this theme (the same bar as
     # `/portfolio/exposure?by=theme`). None without the `portfolio` section, for a
@@ -1478,12 +1485,18 @@ class WatchItemOut(BaseModel):
     status: Literal["hit", "open", "miss", "retired"]
     counts_as: Literal["hit", "open", "miss"]
     hits: list[WatchHitOut] = Field(default_factory=list)  # best similarity first
+    # The analysis that wrote the item was shown owner notes; which ones, for an admin only.
+    steered: bool = False
+    memory_ids: list[str] = Field(default_factory=list)
 
 
 class ThemeWatchOut(BaseModel):
     theme: ThemeRef
     as_of: datetime
     rate: WatchRate | None
+    # Of the items `rate` counts, those written by an analysis that was shown owner notes
+    # (see `ThemeRow.watch_steered`). 0 whenever `rate` is None.
+    steered: int = 0
     items: list[WatchItemOut]  # newest first
     delayed_until: datetime | None = None
     notes: list[str] = Field(default_factory=list)
@@ -1774,6 +1787,9 @@ class ChatPendingLaunch(BaseModel):
     summary: str
     event_id: str | None = None
     created_at: datetime
+    # True when the event it refers to carries the injection flag (its title, shown in
+    # `summary`, may be a planted instruction). None on a request stored before this field.
+    flagged: bool | None = None
 
 
 class ChatSessionOut(BaseModel):
@@ -1881,13 +1897,18 @@ class ChatProposalEvent(BaseModel):
 
 class ChatLaunchEvent(BaseModel):
     """`needs_confirmation`: send the next message with `confirm_launch = token`.
-    `queued`: `run_id` is the research run (`GET /research/runs/{id}`)."""
+    `queued`: `run_id` is the research run (`GET /research/runs/{id}`).
+    `refused`: the confirmed launch was not queued (`summary` says why), or the message
+    carried a `confirm_launch` that matches no pending request. `expired`: the request
+    was confirmed after its 30 minutes. Nothing is queued in either case."""
 
-    status: Literal["needs_confirmation", "queued", "refused"]
+    status: Literal["needs_confirmation", "queued", "refused", "expired"]
     summary: str = ""
     token: str | None = None
     run_id: str | None = None
     event_id: str | None = None
+    # True when the event carries the injection flag; None when not known.
+    flagged: bool | None = None
 
 
 class ChatUsageEvent(BaseModel):
@@ -2075,7 +2096,7 @@ class MemoryCreate(BaseModel):
     are scored, so that is an explicit choice."""
 
     kind: MemoryKind
-    scope: str = Field(default="chat", max_length=100)
+    scope: str = Field(default="chat", min_length=1, max_length=100)
     text: MemoryText
     reason: OptionalReason = ""
 
@@ -2085,7 +2106,7 @@ class MemoryEdit(BaseModel):
 
     text: MemoryText
     kind: MemoryKind | None = None
-    scope: str | None = Field(default=None, max_length=100)
+    scope: str | None = Field(default=None, min_length=1, max_length=100)
     reason: OptionalReason = ""
 
 
@@ -2096,7 +2117,7 @@ class MemoryAccept(BaseModel):
     reason: Reason
     text: MemoryText | None = None
     kind: MemoryKind | None = None
-    scope: str | None = Field(default=None, max_length=100)
+    scope: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class MemoryReason(BaseModel):
@@ -2422,6 +2443,9 @@ class GraphEdge(BaseModel):
     inferred: bool  # created_by_kind != "system"
     rationale: str = ""  # model-written: untrusted, capped
     rationale_truncated: bool = False
+    # Triage flagged the text of an event at either end (lessons/0029): the rationale is
+    # model text about that event, so it is marked like the headline.
+    flagged: bool = False
     provenance: str | None = None  # the edge's own label: INFERRED, EXTRACTED, AMBIGUOUS
     valid_from: datetime | None = None
     valid_to: datetime | None = None
@@ -2584,6 +2608,8 @@ class MapLink(BaseModel):
     weight: float | None = None
     rationale: str = ""  # model-written: untrusted, capped
     rationale_truncated: bool = False
+    # Triage flagged the text of the event behind this link (lessons/0029).
+    flagged: bool = False
     created_at: datetime | None = None
 
 

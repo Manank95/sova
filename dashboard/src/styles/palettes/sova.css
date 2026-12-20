@@ -23,19 +23,19 @@
   --sova-blue-700: #2b68c6; /* link and button text on day surfaces; info stays blue-600 */
   --sova-red-500: #e5484d;
   --sova-red-700: #c62a2f;
-  /* graph communities (P5 M6): six categorical hues in a fixed order, validated with the dataviz checks (lightness, chroma, colour-blind separation, 3:1) on this palette's surfaces */
+  /* graph communities (P5 M6): six categorical hues in a fixed order, checked by scripts/check-contrast.mjs: 3:1 on this palette's surfaces, and every pair apart in OKLab for normal vision and for simulated deuteranopia and protanopia */
   --sova-cat-blue-night: #338ced;
   --sova-cat-orange-night: #e76624;
   --sova-cat-aqua-night: #00a888;
-  --sova-cat-violet-night: #9887ef;
-  --sova-cat-magenta-night: #e24d8b;
-  --sova-cat-green-night: #0aac23;
+  --sova-cat-violet-night: #9ba2fb;
+  --sova-cat-magenta-night: #c144a3;
+  --sova-cat-green-night: #19c772;
   --sova-cat-blue-day: #257de0;
   --sova-cat-orange-day: #c9531c;
   --sova-cat-aqua-day: #00806a;
-  --sova-cat-violet-day: #6a4ce2;
-  --sova-cat-magenta-day: #c4306f;
-  --sova-cat-green-day: #007a14;
+  --sova-cat-violet-day: #5d41cd;
+  --sova-cat-magenta-day: #de2f73;
+  --sova-cat-green-day: #215800;
 }
 
 :root,

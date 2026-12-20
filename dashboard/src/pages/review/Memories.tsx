@@ -7,7 +7,7 @@ import { useOpenRef } from "../../shell/chat/refs";
 import { useMe } from "../../shell/MeContext";
 import { NoteRow, ProposedNote, useMemoryDialog, type StartDecision } from "../../shell/memory/MemoryItem";
 import { chatEnabled } from "../../shell/nav";
-import { KINDS, MAX_TEXT, MIN_TEXT, reach, scopeOptions } from "../../shell/memory/words";
+import { allowedScope, countAnnouncement, KINDS, MAX_TEXT, MIN_TEXT, reach, scopeOptions } from "../../shell/memory/words";
 import { Button, EmptyState, Icon, Segmented, SelectField, useToast } from "../../ui";
 
 const FIELD = "rounded-control border border-line bg-bg p-2 text-ui text-text";
@@ -84,7 +84,7 @@ export function DecidedNotes({ data }: { data: MemoriesOut }) {
 
 /** Writes a note in force at once. The server refuses what a note can never say (a 422),
  * and the reason is shown under the form in words. */
-function NewNote({ onAccept, liveOf }: { onAccept: StartDecision; liveOf: (id: string) => MemoryOut | null }) {
+function NewNote({ onAccept, liveOf, waiting }: { onAccept: StartDecision; liveOf: (id: string) => MemoryOut | null; waiting: readonly MemoryOut[] }) {
   const id = useId();
   const client = useQueryClient();
   const toast = useToast();
@@ -92,6 +92,8 @@ function NewNote({ onAccept, liveOf }: { onAccept: StartDecision; liveOf: (id: s
   const [kind, setKind] = useState<MemoryKind>("preference");
   // Chat by default: a note for every agent, or a named one, reaches calls that are scored.
   const [scope, setScope] = useState("chat");
+  // The same words wait in Review as an agent's proposal (409 memory_waiting): that note.
+  const [twin, setTwin] = useState<MemoryOut | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -102,6 +104,7 @@ function NewNote({ onAccept, liveOf }: { onAccept: StartDecision; liveOf: (id: s
   const edit = (apply: () => void) => {
     attempt.current = null;
     setFailure(null);
+    setTwin(null);
     apply();
   };
   const submit = async () => {
@@ -123,11 +126,18 @@ function NewNote({ onAccept, liveOf }: { onAccept: StartDecision; liveOf: (id: s
         toast(`Note added. Audit entry ${result.audit_id}.`);
       }
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      setFailure(message);
+      // The server names the waiting note by the start of its id: offer to decide it here.
+      const prefix = /waiting in Review \(([0-9a-f]{8})\)/.exec(message)?.[1];
+      setTwin(prefix ? (waiting.find((note) => note.id.startsWith(prefix)) ?? null) : null);
     } finally {
       setBusy(false);
     }
   };
+  // The scopes are per caller: one this caller was not given is neither offered nor sent.
+  const allowed = allowedScope(scope, scopes);
+  if (allowed !== scope) setScope(allowed);
   const kinds = KINDS.map((k) => ({ value: k.value, label: `${k.label}: ${k.hint}` }));
   return (
     <form
@@ -149,7 +159,11 @@ function NewNote({ onAccept, liveOf }: { onAccept: StartDecision; liveOf: (id: s
         Note
       </label>
       <textarea id={id} rows={2} maxLength={MAX_TEXT} value={text} onChange={(event) => edit(() => setText(event.target.value))} aria-describedby={`${id}-help`} placeholder="Answer in INR for NSE positions." className={FIELD} />
-      <p id={`${id}-help`} className="m-0 text-data text-muted" aria-live="polite">
+      {/* The count is announced at thresholds only, not on every keystroke. */}
+      <p role="status" aria-live="polite" className="sr-only">
+        {countAnnouncement(text)}
+      </p>
+      <p id={`${id}-help`} className="m-0 text-data text-muted">
         {MAX_TEXT - text.length} of {MAX_TEXT} characters left. A note tells agents how you want things done. It cannot change risk limits, allocations, bounds, promotion, live trading or access, and such a note is refused.
       </p>
       {failure && (
@@ -157,6 +171,11 @@ function NewNote({ onAccept, liveOf }: { onAccept: StartDecision; liveOf: (id: s
           <Icon name="fault" className="mt-0.5 shrink-0 text-fault" />
           <span className="min-w-0 [overflow-wrap:anywhere]">{failure}</span>
         </p>
+      )}
+      {twin && (
+        <div>
+          <Button onClick={() => onAccept("accept", twin)}>Review the waiting note</Button>
+        </div>
       )}
       <div>
         <Button type="submit" variant="primary" disabled={!valid || busy}>
@@ -182,7 +201,7 @@ export function OwnerNotes({ data, readOnly }: { data: MemoriesOut; readOnly: bo
       title="Owner notes"
       note={`The agents a note is for read it with every call, newest first, up to ${data.block_max_chars.toLocaleString()} characters of notes at a time. Notes describe how you want things done; they never change limits, allocations, trading or access.`}
     >
-      {!readOnly && <NewNote onAccept={start} liveOf={liveOf} />}
+      {!readOnly && <NewNote onAccept={start} liveOf={liveOf} waiting={data.items.filter((note) => note.status === "proposed")} />}
       <div>
         <Segmented<View>
           label="Which notes"

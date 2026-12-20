@@ -52,6 +52,7 @@ from sova.providers.base import (
     STOP_REFUSAL,
     ChatEvent,
     ChatStreamError,
+    Heartbeat,
     LLMProvider,
     LLMRefusal,
     LLMResponse,
@@ -89,6 +90,14 @@ STATE_FILENAME = "llm-provider-state.json"
 # Outage kinds: `auth` / `billing` do not heal by themselves (a revoked key, no credit) -
 # `sova doctor` FAILs on them; `no_key` and `transient` are a WARN.
 PERSISTENT_KINDS = ("auth", "billing")
+# A call under a caller's deadline (`timeout_s`: a chat turn's model call, its reader)
+# makes no SDK retries. One overloaded or rate-limited reply is still not an outage: the
+# call is tried ONCE more here, after a short wait, when the failure is transient, enough
+# of the deadline is left and (for a stream) no text has reached the reader. Only a
+# second failure is remembered and answered by the backup.
+DEADLINE_RETRY_MIN_LEFT_S = 20.0
+DEADLINE_RETRY_WAIT_S = 1.5
+DEADLINE_RETRY_AFTER_MAX_S = 5.0
 
 # PROCESS-WIDE outage memory: the worker builds a provider per job step, so "Anthropic is
 # down until T" must outlive the instance that found out - otherwise every step waits out
@@ -234,6 +243,7 @@ def outage_reason(exc: BaseException) -> str | None:
 
 class AnthropicLLM(LLMProvider, ToolChatProvider):
     name = "anthropic"
+    call_timeout = True
 
     def __init__(
         self,
@@ -254,6 +264,7 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
         backup_cooldown_s: int = 600,
         state_path: Path | str | None = None,
         clock=time.monotonic,
+        sleep=time.sleep,
     ):
         effort = (effort or "").strip().lower() or None
         if effort is not None and effort not in EFFORT_LEVELS:
@@ -277,6 +288,7 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
         self._backup_cooldown_s = backup_cooldown_s
         self._state_path = Path(state_path) if state_path else None
         self._clock = clock
+        self._sleep = sleep
 
     def __repr__(self) -> str:  # never the key
         return (
@@ -299,6 +311,42 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
                 api_key=self._api_key, timeout=self._timeout_s, max_retries=self._max_retries
             )
         return self._client
+
+    def _client_for(self, timeout_s: float | None) -> Any:
+        """The client for one call. With a caller's deadline: that timeout and a single
+        attempt (`ToolChatProvider.stream_chat`)."""
+        client = self._get_client()
+        if timeout_s is None:
+            return client
+        return client.with_options(timeout=max(0.05, float(timeout_s)), max_retries=0)
+
+    @staticmethod
+    def _retry_wait(exc: BaseException, kind: str, left: float | None) -> float | None:
+        """Seconds to wait before the one retry of a call under a caller's deadline, or
+        None when it must not be retried: no deadline was given (the SDK retried), the
+        failure will not heal in a second (key, billing), or too little time is left.
+        The server's `Retry-After` is honoured up to DEADLINE_RETRY_AFTER_MAX_S."""
+        if left is None or kind != "transient" or left <= DEADLINE_RETRY_MIN_LEFT_S:
+            return None
+        wait = DEADLINE_RETRY_WAIT_S
+        headers = getattr(getattr(exc, "response", None), "headers", None)
+        try:
+            asked = float(headers.get("retry-after")) if headers is not None else None
+        except (TypeError, ValueError):
+            asked = None
+        if asked is not None and asked >= 0:
+            wait = min(asked, DEADLINE_RETRY_AFTER_MAX_S)
+        return wait
+
+    @staticmethod
+    def _callers_deadline(exc: BaseException, timeout_s: float | None) -> bool:
+        """A timeout under a caller's deadline is the caller's limit, not an outage."""
+        if timeout_s is None:
+            return False
+        import anthropic
+        import httpx2
+
+        return isinstance(exc, anthropic.APITimeoutError | httpx2.TimeoutException)
 
     def build_request(
         self, messages: list[dict[str, Any]], model: str, max_tokens: int | None = None
@@ -511,11 +559,14 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
         max_tokens: int | None,
         reason: str,
         kind: str = "transient",
+        timeout_s: float | None = None,
     ) -> LLMResponse:
         assert self._backup is not None
         kwargs: dict[str, Any] = {"model": to_bedrock_model_id(model, like=self._backup_model)}
         if max_tokens is not None:
             kwargs["max_tokens"] = int(max_tokens)
+        if timeout_s is not None and getattr(self._backup, "call_timeout", False):
+            kwargs["timeout_s"] = timeout_s
         resp = self._backup.chat(messages, **kwargs)
         resp.raw.update(
             provider=self._backup.name,
@@ -532,10 +583,20 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> LLMResponse:
         # `temperature` is deliberately dropped: sampling parameters are a 400 on the
         # current models (and on every model with the API version this SDK sends).
+        # `timeout_s`: a caller's deadline for this call (one attempt, see
+        # `ToolChatProvider.stream_chat`); no caller but the chat reader sets it.
         target = to_anthropic_model_id(model) if model else self._chat_model
+        opened = self._clock()
+
+        def left() -> float | None:
+            if timeout_s is None:
+                return None
+            return max(0.05, float(timeout_s) - (self._clock() - opened))
+
         if self.backup_active():
             return self._chat_backup(
                 messages,
@@ -543,19 +604,27 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
                 max_tokens,
                 _OUTAGE["reason"] or "outage",
                 _OUTAGE["kind"] or "transient",
+                timeout_s,
             )
         request = self.build_request(messages, target, max_tokens)
-        try:
-            resp = self._get_client().messages.create(**request)
-        except Exception as exc:
-            found = classify_outage(exc)
-            if found is None:
-                raise
-            kind, reason = found
-            self._record_outage(exc, kind, reason)
-            if self._backup is None:
-                raise
-            return self._chat_backup(messages, target, max_tokens, reason, kind)
+        for attempt in (1, 2):
+            try:
+                resp = self._client_for(left()).messages.create(**request)
+                break
+            except Exception as exc:
+                found = None if self._callers_deadline(exc, timeout_s) else classify_outage(exc)
+                if found is None:
+                    raise
+                kind, reason = found
+                wait = self._retry_wait(exc, kind, left()) if attempt == 1 else None
+                if wait is not None:  # once more on Anthropic before calling it an outage
+                    log.info("anthropic %s; one retry in %.1fs", reason, wait)
+                    self._sleep(wait)
+                    continue
+                self._record_outage(exc, kind, reason)
+                if self._backup is None:
+                    raise
+                return self._chat_backup(messages, target, max_tokens, reason, kind, left())
         self._record_success()
 
         billed = getattr(resp, "model", None) or target
@@ -598,16 +667,23 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
         max_tokens: int | None,
         reason: str,
         kind: str = "transient",
+        timeout_s: float | None = None,
     ) -> Iterator[ChatEvent]:
         if not isinstance(self._backup, ToolChatProvider):
             raise ToolChatUnsupported(
                 f"anthropic is unavailable ({reason}) and the backup provider cannot run chat tools"
             )
+        deadline = (  # only to a backup that takes one (`ToolChatProvider.call_timeout`)
+            {"timeout_s": timeout_s}
+            if timeout_s is not None and getattr(self._backup, "call_timeout", False)
+            else {}
+        )
         for event in self._backup.stream_chat(
             messages,
             tools,
             model=to_bedrock_model_id(model, like=self._backup_model),
             max_tokens=max_tokens,
+            **deadline,
         ):
             if isinstance(event, UsageEvent):
                 event.raw.update(
@@ -625,6 +701,7 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
         tools: list[ToolSpec],
         model: str | None = None,
         max_tokens: int | None = None,
+        timeout_s: float | None = None,
     ) -> Iterator[ChatEvent]:
         """One streamed model call with tools (`ToolChatProvider`).
 
@@ -638,8 +715,21 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
         answered by the Bedrock backup, here including a stream that breaks part-way (an
         `overloaded_error` event, a dropped connection) - but only while no text of this
         call has reached the reader. After that the error is raised and the caller ends
-        the turn."""
+        the turn.
+
+        Thinking and tool-input deltas, and the start of every content block, are handed
+        on as `Heartbeat`s: a reply that is all thinking and tool use would otherwise be
+        one event at its start and silence until its end. With `timeout_s` the request
+        is one attempt under that timeout; the backup, when it answers, is given what is
+        left of it; a timeout is raised as it is (the caller's limit, not an outage)."""
         target = to_anthropic_model_id(model) if model else self._chat_model
+        opened = self._clock()
+
+        def left() -> float | None:
+            if timeout_s is None:
+                return None
+            return max(0.05, float(timeout_s) - (self._clock() - opened))
+
         if self.backup_active():
             yield from self._stream_backup(
                 messages,
@@ -648,6 +738,7 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
                 max_tokens,
                 _OUTAGE["reason"] or "outage",
                 _OUTAGE["kind"] or "transient",
+                timeout_s,
             )
             return
         request = self.build_tool_request(messages, tools, target, max_tokens)
@@ -657,62 +748,85 @@ class AnthropicLLM(LLMProvider, ToolChatProvider):
         blocks: dict[int, dict[str, Any]] = {}
         billed, stop, stop_details = target, None, None
         usage: dict[str, int] = {}
-        try:
-            with self._get_client().messages.create(stream=True, **request) as stream:
-                for event in stream:
-                    etype = getattr(event, "type", None)
-                    if etype == "message_start":
-                        message = getattr(event, "message", None)
-                        billed = getattr(message, "model", None) or billed
-                        early = getattr(message, "usage", None)
-                        if early is not None:
-                            self._merge_usage(usage, early)
-                            yield self._usage_event(usage, billed, partial=True)
-                    elif etype == "content_block_start":
-                        block = event.content_block
-                        entry: dict[str, Any] = {"type": getattr(block, "type", None)}
-                        if entry["type"] == "tool_use":
-                            entry |= {"id": block.id, "name": block.name, "json": ""}
-                        elif entry["type"] == "text":
-                            entry["text"] = getattr(block, "text", "") or ""
-                        elif entry["type"] == "thinking":
-                            entry |= {
-                                "thinking": getattr(block, "thinking", "") or "",
-                                "signature": getattr(block, "signature", "") or "",
-                            }
-                        else:  # redacted thinking and anything newer: kept as received
-                            entry["raw"] = block.to_dict() if hasattr(block, "to_dict") else block
-                        blocks[event.index] = entry
-                    elif etype == "content_block_delta":
-                        entry = blocks.setdefault(event.index, {"type": "text", "text": ""})
-                        delta = event.delta
-                        dtype = getattr(delta, "type", None)
-                        if dtype == "text_delta":
-                            entry["text"] = entry.get("text", "") + delta.text
-                            if delta.text:
-                                sent = True
-                                yield TextDelta(delta.text)
-                        elif dtype == "input_json_delta":
-                            entry["json"] = entry.get("json", "") + (delta.partial_json or "")
-                        elif dtype == "thinking_delta":
-                            entry["thinking"] = entry.get("thinking", "") + (delta.thinking or "")
-                        elif dtype == "signature_delta":
-                            entry["signature"] = delta.signature
-                    elif etype == "message_delta":
-                        stop = getattr(event.delta, "stop_reason", None) or stop
-                        stop_details = getattr(event.delta, "stop_details", None) or stop_details
-                        self._merge_usage(usage, getattr(event, "usage", None))
-                finished = True
-        except Exception as exc:
-            found = classify_stream_outage(exc)
-            if found is None:
-                raise
-            kind, reason = found
-            self._record_outage(exc, kind, reason)
-            if self._backup is None or sent:
-                raise
+        for attempt in (1, 2):
+            # Nothing of a failed first attempt is kept: no text of it was handed on.
+            blocks, usage = {}, {}
+            billed, stop, stop_details = target, None, None
+            try:
+                with self._client_for(left()).messages.create(stream=True, **request) as stream:
+                    for event in stream:
+                        etype = getattr(event, "type", None)
+                        if etype == "message_start":
+                            message = getattr(event, "message", None)
+                            billed = getattr(message, "model", None) or billed
+                            early = getattr(message, "usage", None)
+                            if early is not None:
+                                self._merge_usage(usage, early)
+                                yield self._usage_event(usage, billed, partial=True)
+                        elif etype == "content_block_start":
+                            block = event.content_block
+                            entry: dict[str, Any] = {"type": getattr(block, "type", None)}
+                            if entry["type"] == "tool_use":
+                                entry |= {"id": block.id, "name": block.name, "json": ""}
+                            elif entry["type"] == "text":
+                                entry["text"] = getattr(block, "text", "") or ""
+                            elif entry["type"] == "thinking":
+                                entry |= {
+                                    "thinking": getattr(block, "thinking", "") or "",
+                                    "signature": getattr(block, "signature", "") or "",
+                                }
+                            else:  # redacted thinking and anything newer: kept as received
+                                entry["raw"] = (
+                                    block.to_dict() if hasattr(block, "to_dict") else block
+                                )
+                            blocks[event.index] = entry
+                            yield Heartbeat()
+                        elif etype == "content_block_delta":
+                            entry = blocks.setdefault(event.index, {"type": "text", "text": ""})
+                            delta = event.delta
+                            dtype = getattr(delta, "type", None)
+                            if dtype == "text_delta":
+                                entry["text"] = entry.get("text", "") + delta.text
+                                if delta.text:
+                                    sent = True
+                                    yield TextDelta(delta.text)
+                            elif dtype == "input_json_delta":
+                                entry["json"] = entry.get("json", "") + (delta.partial_json or "")
+                            elif dtype == "thinking_delta":
+                                entry["thinking"] = entry.get("thinking", "") + (
+                                    delta.thinking or ""
+                                )
+                            elif dtype == "signature_delta":
+                                entry["signature"] = delta.signature
+                            if dtype != "text_delta":
+                                yield Heartbeat()
+                        elif etype == "message_delta":
+                            stop = getattr(event.delta, "stop_reason", None) or stop
+                            stop_details = (
+                                getattr(event.delta, "stop_details", None) or stop_details
+                            )
+                            self._merge_usage(usage, getattr(event, "usage", None))
+                    finished = True
+            except Exception as exc:
+                found = (
+                    None if self._callers_deadline(exc, timeout_s) else classify_stream_outage(exc)
+                )
+                if found is None:
+                    raise
+                kind, reason = found
+                wait = self._retry_wait(exc, kind, left()) if attempt == 1 and not sent else None
+                if wait is not None:  # once more on Anthropic before calling it an outage
+                    log.info("anthropic %s; one retry in %.1fs", reason, wait)
+                    self._sleep(wait)
+                    continue
+                self._record_outage(exc, kind, reason)
+                if self._backup is None or sent:
+                    raise
+            break
         if not finished:  # an outage before any text was sent: the backup answers
-            yield from self._stream_backup(messages, tools, target, max_tokens, reason, kind)
+            yield from self._stream_backup(
+                messages, tools, target, max_tokens, reason, kind, left()
+            )
             return
         self._record_success()
         if stop is None:

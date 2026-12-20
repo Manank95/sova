@@ -29,14 +29,19 @@ Writes, each one `audit_log` row whose id is kept on the note (`audit_ids`):
 The content rule (`sova.intelligence.memories.refusal`) runs on every write that puts a
 text in force (create, propose, edit, accept, restore): a 422 names what a note can never
 do. A note identical or near-identical to an active or proposed one of the same user and
-scope is not written twice: the existing note is returned (lessons/0022). Writes of one
-user are serialised by an advisory lock, so two racing requests cannot both pass that check.
+scope is not written twice (lessons/0022): the existing note is returned, except that a
+user writing what an agent has proposed and is still waiting gets a 409 (accept it: a
+proposal is not in force). An agent may not propose again, word for word, a note the user
+rejected in the last 28 days. An empty scope is refused, never read as a default, and
+anyone but the owner keeps `chat` notes only (the shared agents read the owner's). Writes
+of one user are serialised by an advisory lock, so two racing requests cannot both pass
+the duplicate check.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
@@ -73,6 +78,9 @@ ACTIONS = (PROPOSED, CREATED, ACCEPTED, REJECTED, EDITED, DELETED, RESTORED)
 MAX_EVIDENCE = 12
 LIST_MAX = 500
 OPEN = ("proposed", "active")  # the states a duplicate is looked for in
+# An agent may not propose again, word for word, a note the user rejected this recently
+# (lessons/0022): the user said no, and a model asked again next turn would ask for ever.
+REJECTED_REPEAT_WINDOW = timedelta(days=28)
 
 
 # --------------------------------------------------------------------------- access
@@ -112,16 +120,19 @@ def _mine(session: Session, p: Principal, raw_id: str, *, lock: bool = True) -> 
 
 
 # ----------------------------------------------------------------------------- rules
-def _checked(text_: str, scope: str) -> tuple[str, str]:
-    """(stored text, scope), or 422 with the reason the note is refused."""
-    scope = (scope or "all").strip()
-    refused = rules.scope_refusal(scope)
+def _checked(p: Principal, text_: str, scope: str | None) -> tuple[str, str]:
+    """(stored text, scope), or 422 with the reason the note is refused. An empty scope
+    is refused, never read as a default: who reads a note is always said (lessons/0031).
+    Anyone but the owner keeps `chat` notes only: the shared agents read the owner's."""
+    scope = (scope or "").strip()
+    refused = rules.scope_refusal(scope, shared=p.is_admin)
     if refused:
         raise HTTPException(status_code=422, detail=refused)
+    # The stored form (NFKC): its length is the length an agent is shown.
     clean = rules.clean_text(text_)
-    if len(clean) < 3:
+    if len(clean) < 3 or rules.visible_length(clean) < 3:
         raise HTTPException(
-            status_code=422, detail="memory_text: a note needs at least 3 characters"
+            status_code=422, detail="memory_text: a note needs at least 3 visible characters"
         )
     if len(clean) > 500:
         raise HTTPException(status_code=422, detail="memory_text: a note is at most 500 characters")
@@ -132,18 +143,44 @@ def _checked(text_: str, scope: str) -> tuple[str, str]:
 
 
 def _twin(
-    session: Session, p: Principal, text_: str, scope: str, *, besides: uuid.UUID | None = None
+    session: Session,
+    p: Principal,
+    text_: str,
+    scope: str,
+    *,
+    besides: uuid.UUID | None = None,
+    states: tuple[str, ...] = OPEN,
 ) -> Memory | None:
-    """An active or proposed note of the caller, same scope, that says the same thing."""
+    """A note of the caller in `states` (active or proposed), same scope, that says the
+    same thing. An active one is preferred to a proposed one."""
     stmt = select(Memory).where(
-        Memory.user_id == _uid(p), Memory.scope == scope, Memory.status.in_(OPEN)
+        Memory.user_id == _uid(p), Memory.scope == scope, Memory.status.in_(states)
     )
     if besides is not None:
         stmt = stmt.where(Memory.id != besides)
-    for row in session.execute(stmt.order_by(Memory.created_at)).scalars():
-        if rules.near_duplicate(row.text, text_):
-            return row
-    return None
+    found = [
+        row
+        for row in session.execute(stmt.order_by(Memory.created_at)).scalars()
+        if rules.near_duplicate(row.text, text_)
+    ]
+    return next((r for r in found if r.status == "active"), found[0] if found else None)
+
+
+def _rejected_before(session: Session, p: Principal, text_: str, now: datetime) -> Memory | None:
+    """An agent's note with these exact words (case, punctuation and spacing aside) that
+    the user rejected within REJECTED_REPEAT_WINDOW, in any scope."""
+    want = rules.fingerprint(text_)
+    rows = session.execute(
+        select(Memory)
+        .where(
+            Memory.user_id == _uid(p),
+            Memory.status == "rejected",
+            Memory.created_by_kind == "agent",
+            Memory.decided_at >= now - REJECTED_REPEAT_WINDOW,
+        )
+        .order_by(Memory.decided_at.desc())
+    ).scalars()
+    return next((r for r in rows if rules.fingerprint(r.text) == want), None)
 
 
 def _evidence(items: list[dict[str, Any]] | None) -> list[dict[str, str]]:
@@ -206,10 +243,14 @@ def scope_label(scope: str) -> str:
     return rules.READERS.get(scope, (scope, "", ""))[0]
 
 
-def scopes() -> list[MemoryScope]:
+def scopes(p: Principal | None = None) -> list[MemoryScope]:
+    """Who a note of this caller can be for. The owner: every reader. Anyone else: `chat`
+    only, since the shared agents read the owner's notes and nobody else's."""
+    shared = p is None or p.is_admin
     return [
         MemoryScope(key=key, label=label, kind=kind, description=what)  # type: ignore[arg-type]
         for key, (label, kind, what) in rules.READERS.items()
+        if rules.scope_refusal(key, shared=shared) is None
     ]
 
 
@@ -230,7 +271,9 @@ def _chat_sessions(session: Session, rows: list[Memory]) -> dict[str, str]:
 
 
 def out(row: Memory, chats: dict[str, str], successors: dict[uuid.UUID, uuid.UUID]) -> MemoryOut:
-    refused = rules.refusal(row.text) or rules.scope_refusal(row.scope) or ""
+    # Only where it is shown: the rule costs a millisecond or two a row.
+    flagged = row.status in (*OPEN, "deleted")
+    refused = (rules.refusal(row.text) or rules.scope_refusal(row.scope) or "") if flagged else ""
     return MemoryOut(
         id=str(row.id),
         kind=row.kind,  # type: ignore[arg-type]
@@ -252,7 +295,7 @@ def out(row: Memory, chats: dict[str, str], successors: dict[uuid.UUID, uuid.UUI
         supersedes_id=str(row.supersedes_id) if row.supersedes_id else None,
         superseded_by_id=str(successors[row.id]) if row.id in successors else None,
         # Deleted notes too: a restore is refused for the same reason, and says so first.
-        refused=refused if row.status in (*OPEN, "deleted") else "",
+        refused=refused,
         audit_ids=list(row.audit_ids or []),
     )
 
@@ -339,11 +382,18 @@ def create(
     session: Session, p: Principal, body: MemoryCreate, *, via: str = "api"
 ) -> MutationResult:
     """A note the user writes: active at once. `detail` is the note's id; an identical
-    note already active or proposed is returned instead (`after.duplicate_of`)."""
+    note already ACTIVE is returned instead (`after.duplicate_of`). One that an agent
+    proposed and that is still waiting is not the user's note in force: 409, accept it."""
     _writer(p)
-    clean, scope = _checked(body.text, body.scope)
+    clean, scope = _checked(p, body.text, body.scope)
     _lock_user(session, p)
     twin = _twin(session, p, clean, scope)
+    if twin is not None and twin.status != "active":
+        raise HTTPException(
+            status_code=409,
+            detail=f"memory_waiting: the same note is waiting in Review ({str(twin.id)[:8]}), "
+            "proposed by an agent and not in force; accept it there instead",
+        )
     if twin is not None:
         return MutationResult(
             audit_id=(twin.audit_ids or [0])[-1],
@@ -390,14 +440,23 @@ def propose(
     _writer(p)
     if kind not in rules.KINDS:
         raise HTTPException(status_code=422, detail=f"memory_kind: one of {', '.join(rules.KINDS)}")
-    clean, scope = _checked(text_, scope)
+    clean, scope = _checked(p, text_, scope)
     _lock_user(session, p)
     twin = _twin(session, p, clean, scope)
     if twin is not None:
         return twin, False
+    now = datetime.now(UTC)
+    said_no = _rejected_before(session, p, clean, now)
+    if said_no is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="memory_rejected: the user rejected this same note on "
+            f"{said_no.decided_at.date().isoformat()}; do not propose it again. If they "
+            "want it now, they write it themselves in Review, Owner notes",
+        )
     row = Memory(
         user_id=_uid(p),
-        created_at=datetime.now(UTC),
+        created_at=now,
         kind=kind,
         scope=scope,
         text=clean,
@@ -478,7 +537,7 @@ def edit(session: Session, p: Principal, raw_id: str, body: MemoryEdit) -> Mutat
             status_code=409, detail=f"this note is {old.status}; only an active note can be edited"
         )
     kind = body.kind or old.kind
-    clean, scope = _checked(body.text, body.scope or old.scope)
+    clean, scope = _checked(p, body.text, body.scope or old.scope)
     if clean == old.text and kind == old.kind and scope == old.scope:
         raise HTTPException(status_code=409, detail="the note already says that")
     twin = _twin(session, p, clean, scope, besides=old.id)
@@ -539,7 +598,7 @@ def restore(session: Session, p: Principal, raw_id: str, body: MemoryReason) -> 
             status_code=409,
             detail=f"this note is {row.status}; only a deleted note can be restored",
         )
-    _checked(row.text, row.scope)
+    _checked(p, row.text, row.scope)
     twin = _twin(session, p, row.text, row.scope, besides=row.id)
     if twin is not None:
         raise HTTPException(
@@ -564,7 +623,7 @@ def accept(session: Session, p: Principal, raw_id: str, body: MemoryAccept) -> M
         raise HTTPException(status_code=409, detail=f"this note was already {row.status}")
     kind = body.kind or row.kind
     clean, scope = _checked(
-        body.text if body.text is not None else row.text, body.scope or row.scope
+        p, body.text if body.text is not None else row.text, body.scope or row.scope
     )
     twin = _twin(session, p, clean, scope, besides=row.id)
     if twin is not None:

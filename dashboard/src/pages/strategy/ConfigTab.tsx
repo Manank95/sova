@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { explainError } from "../../api/errors";
-import { proposalsQuery, strategyConfigQuery } from "../../api/queries";
+import { openProposalsQuery, strategyConfigQuery } from "../../api/queries";
 import { formatStamp, humanize } from "../../lib/format";
 import { canControl } from "../../shell/controls";
 import { useMe } from "../../shell/MeContext";
@@ -13,7 +13,9 @@ import { ChangeDiff } from "../shared/ChangeDiff";
 function PendingParams({ strategy }: { strategy: string }) {
   const me = useMe();
   const owner = canControl(me);
-  const { data } = useQuery({ ...proposalsQuery, enabled: owner });
+  // The waiting proposals, asked for on their own: the newest-200 list of every state could
+  // have dropped an old open one.
+  const { data } = useQuery({ ...openProposalsQuery, enabled: owner });
   if (!owner || !data) return null;
   const waiting = data.items.filter((proposal) => proposal.kind === "param" && proposal.status === "proposed" && proposal.review?.strategy === strategy);
   if (waiting.length === 0) return null;

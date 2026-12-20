@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { explainError } from "../../api/errors";
 import { themeWatchQuery } from "../../api/intel";
 import type { ThemeDetail, WatchItemOut } from "../../api/types";
 import { formatDate, formatShortStamp } from "../../lib/format";
 import { useChainParam } from "../../shell/audit/chainRef";
-import { EmptyState, ErrorState, SkeletonRows, Untrusted } from "../../ui";
+import { Badge, EmptyState, ErrorState, SkeletonRows, Untrusted } from "../../ui";
 import { DelayNote } from "../intel/IntelFrame";
 import { InjectionFlag } from "../news/marks";
 import { groupWatch, WATCH_GROUPS, watchWords } from "../themes/words";
@@ -36,6 +37,26 @@ function Hit({ hit }: { hit: NonNullable<WatchItemOut["hits"]>[number] }) {
   );
 }
 
+/** The analysis that wrote this item was shown owner notes (M4). The ids reach an admin only,
+ * who is pointed at the notes; anyone else sees that it was steered. */
+function Steered({ item }: { item: WatchItemOut }) {
+  const ids = item.memory_ids ?? [];
+  const which = ids.length > 0 ? ` (${ids.map((id) => id.slice(0, 8)).join(", ")})` : "";
+  return (
+    <p data-steered className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-data text-muted">
+      <Badge title={`Written with owner notes in the prompt${which}`}>with notes</Badge>
+      {ids.length > 0 && (
+        <span>
+          {ids.length === 1 ? "note" : "notes"} <span className="font-data">{ids.map((id) => id.slice(0, 8)).join(", ")}</span>, listed under{" "}
+          <Link to="/review" search={{ tab: "notes" }} className="underline underline-offset-2 hover:text-text">
+            Review, Owner notes
+          </Link>
+        </span>
+      )}
+    </p>
+  );
+}
+
 function Item({ item }: { item: WatchItemOut }) {
   const hits = (item.hits ?? []).slice(0, HITS_SHOWN);
   return (
@@ -46,6 +67,7 @@ function Item({ item }: { item: WatchItemOut }) {
         Window {formatDate(item.issued_at)} to {formatDate(item.expires_at)}
         {item.by_when && `, expected by ${item.by_when}`}
       </p>
+      {item.steered && <Steered item={item} />}
       {item.status === "retired" && <p className="m-0 font-data text-data text-muted">{item.counts_as === "open" ? "Retired by a later analysis, still scoreable until its window ends." : "Retired by a later analysis."}</p>}
       {hits.length > 0 && (
         <ul aria-label="Matched headlines" className="m-0 flex list-none flex-col gap-1 border-l-2 border-line p-0 pl-2">
@@ -106,6 +128,11 @@ function Matched({ id }: { id: string }) {
         <p className="m-0 text-ui">
           <span className="font-semibold">{words.headline}</span>
           <span className="text-muted">, {words.open}. An open item is in neither side of the rate until its window ends.</span>
+        </p>
+      )}
+      {data.steered > 0 && (
+        <p data-steered-count className="m-0 text-ui">
+          {data.steered} of these watch items {data.steered === 1 ? "was" : "were"} written with owner notes in the prompt: the rate is the notes&apos; judgement as much as the analyst&apos;s.
         </p>
       )}
       <div className="grid gap-gap xl:grid-cols-3">

@@ -151,16 +151,19 @@ def chat_message(session_id: str, body: ChatMessageBody, p: ChatUser) -> Streami
     from sova.chat import loop
 
     turn = loop.begin_turn(p, session_id, body)  # every refusal happens here, as a status
-
-    def events():
-        for name, payload in loop.stream_turn(turn):
-            yield _sse(name, payload.model_dump_json())
-
-    return StreamingResponse(
-        events(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    # Not a generator function: one that is never started runs no cleanup. `TurnStream`
+    # closes the turn when it is dropped, started or not (the `map` holds the only
+    # reference to it).
+    stream = loop.TurnStream(turn)
+    try:
+        return StreamingResponse(
+            map(lambda item: _sse(item[0], item[1].model_dump_json()), stream),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    except Exception:
+        stream.close()
+        raise
 
 
 # ------------------------------------------------------------------------- proposals

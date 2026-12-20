@@ -172,11 +172,35 @@ def _scored(
     }
 
 
+MIN_SIDE = 10  # scored calls on each side before the trial line names a winner
+_T95 = (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812)
+
+
+def t95(df: float) -> float:
+    """The 0.95 quantile of Student's t (a two-sided 90 % interval): the table up to 10
+    degrees of freedom, then the Cornish-Fisher expansion around the normal 1.645 (within
+    0.001 of the table from 10 on). Few calls give a wide interval, as they should."""
+    if df <= 1:
+        return _T95[0]
+    if df < 10:
+        lo = int(df)
+        return _T95[lo - 1] + (_T95[lo] - _T95[lo - 1]) * (df - lo)
+    z = 1.6449
+    return (
+        z
+        + (z**3 + z) / (4 * df)
+        + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * df**2)
+        + (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / (384 * df**3)
+    )
+
+
 def difference(mine: dict[str, Any], theirs: dict[str, Any]) -> dict[str, Any]:
     """New-version Brier minus the previous version's, with a 90 % interval. Calls on the
     same instrument and horizon end pair (`forecast_eval.paired_summary`, as the M2
     scoreboard does) when at least MIN_PAIRS do; otherwise the two sets are from different
-    periods and the interval is mean difference +/- 1.645 standard errors of two means."""
+    periods and the interval is the mean difference +/- t standard errors of two means
+    (Welch: Student's t at the Welch-Satterthwaite degrees of freedom, so two or three
+    calls give a wide interval instead of a confident one)."""
     import math
 
     from sova.api.v1.calls import MIN_PAIRS
@@ -196,10 +220,15 @@ def difference(mine: dict[str, Any], theirs: dict[str, Any]) -> dict[str, Any]:
         return sum((x - m) ** 2 for x in xs) / (len(xs) - 1)
 
     diff = sum(a) / len(a) - sum(b) / len(b)
-    se = math.sqrt(var(a) / len(a) + var(b) / len(b))
+    va, vb = var(a) / len(a), var(b) / len(b)
+    se = math.sqrt(va + vb)
+    if se == 0:  # every call on a side scored alike: no spread to build an interval from
+        return {"diff": round(diff, 4), "ci90": None, "paired": False}
+    df = (va + vb) ** 2 / (va**2 / (len(a) - 1) + vb**2 / (len(b) - 1))
+    half = t95(df) * se
     return {
         "diff": round(diff, 4),
-        "ci90": [round(diff - 1.645 * se, 4), round(diff + 1.645 * se, 4)],
+        "ci90": [round(diff - half, 4), round(diff + half, 4)],
         "paired": False,
     }
 
@@ -239,11 +268,14 @@ def trial(session: Session, v: SkillVersion, skill_key: str) -> TrialFigures | N
         ci = cmp.get("ci90")
         if ci:
             line += f"; difference {cmp['diff']:+.3f}, 90% interval {ci[0]:+.3f} to {ci[1]:+.3f}"
-            # A verdict word only when the interval excludes zero (lower Brier is better).
-            if ci[1] < 0:
-                line += ": lower than the previous version's"
-            elif ci[0] > 0:
-                line += ": higher than the previous version's"
+            # A verdict word only once the trial can be judged (JUDGE_AFTER scored calls
+            # under this version, MIN_SIDE under the previous one) and the interval
+            # excludes zero (lower Brier is better).
+            if ready and theirs["n"] >= MIN_SIDE:
+                if ci[1] < 0:
+                    line += ": lower than the previous version's"
+                elif ci[0] > 0:
+                    line += ": higher than the previous version's"
         if mine["steered"]:
             line += f"; {mine['steered']} of the {n} made with owner notes"
     if not ready:

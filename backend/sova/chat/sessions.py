@@ -35,6 +35,7 @@ from sova.api.v1.schemas import (
     ChatToolCall,
     MutationResult,
 )
+from sova.chat.prompt import redact
 from sova.models import AgentRun, ChatMessage, ChatSession
 from sova.services import audit
 
@@ -81,6 +82,7 @@ def _pending(row: ChatSession) -> ChatPendingLaunch | None:
             summary=raw.get("summary") or "",
             event_id=(raw.get("args") or {}).get("event_id"),
             created_at=datetime.fromisoformat(raw["created_at"]),
+            flagged=raw["flagged"] if isinstance(raw.get("flagged"), bool) else None,
         )
     except (KeyError, ValueError, TypeError):
         return None
@@ -157,8 +159,10 @@ def _memory_ids(session: Session, rows: list[ChatMessage]) -> dict[uuid.UUID, li
 
 def list_sessions(session: Session, p: Principal, limit: int = 50) -> list[ChatSessionOut]:
     ensure_chat(p)
-    counts = (
+    counts = (  # of this user's sessions only, not an aggregate over every chat
         select(ChatMessage.session_id, func.count().label("n"))
+        .join(ChatSession, ChatSession.id == ChatMessage.session_id)
+        .where(ChatSession.user_id == uuid.UUID(p.user.id), ChatSession.deleted_at.is_(None))
         .group_by(ChatMessage.session_id)
         .subquery()
     )
@@ -176,7 +180,8 @@ def create_session(session: Session, p: Principal, body: ChatSessionCreate) -> C
     ensure_chat(p)
     row = ChatSession(
         user_id=uuid.UUID(p.user.id),
-        title=" ".join(body.title.split())[:200],
+        # Redacted like a message: a title is stored and listed.
+        title=" ".join(redact(body.title)[0].split())[:200],
         actions_enabled=bool(body.actions_enabled),
     )
     session.add(row)

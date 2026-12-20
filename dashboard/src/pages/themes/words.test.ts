@@ -10,6 +10,7 @@ const item = (id: string, status: WatchItemOut["status"], counts_as: WatchItemOu
   issued_at: "2026-12-10T00:00:00Z",
   expires_at: "2026-12-24T00:00:00Z",
   retired_at: null,
+  steered: false,
   status,
   counts_as,
   hits: [],

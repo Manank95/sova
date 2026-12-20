@@ -24,19 +24,19 @@
   --once-coral-700: #be392a;
   --once-red-400: #f0506e;
   --once-red-700: #c0263f;
-  /* graph communities (P5 M6): six categorical hues in a fixed order, validated with the dataviz checks (lightness, chroma, colour-blind separation, 3:1) on this palette's surfaces */
+  /* graph communities (P5 M6): six categorical hues in a fixed order, checked by scripts/check-contrast.mjs: 3:1 on this palette's surfaces, and every pair apart in OKLab for normal vision and for simulated deuteranopia and protanopia */
   --once-cat-blue-night: #338ced;
   --once-cat-orange-night: #e76624;
   --once-cat-aqua-night: #00a888;
-  --once-cat-violet-night: #9887ef;
-  --once-cat-magenta-night: #e24d8b;
-  --once-cat-green-night: #0aac23;
+  --once-cat-violet-night: #9ba2fb;
+  --once-cat-magenta-night: #c144a3;
+  --once-cat-green-night: #19c772;
   --once-cat-blue-day: #257de0;
   --once-cat-orange-day: #c9531c;
   --once-cat-aqua-day: #00806a;
-  --once-cat-violet-day: #6a4ce2;
-  --once-cat-magenta-day: #c4306f;
-  --once-cat-green-day: #007a14;
+  --once-cat-violet-day: #5d41cd;
+  --once-cat-magenta-day: #de2f73;
+  --once-cat-green-day: #215800;
 }
 
 [data-palette="once"][data-mode="night"] {

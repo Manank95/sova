@@ -23,9 +23,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """A FastAPI application with every route and the middleware the settings ask for.
     Raises `ValueError` (fail closed) when `SOVA_API_AUTH=token` has no token."""
     from fastapi.middleware.gzip import GZipMiddleware
+    from sqlalchemy.exc import OperationalError
 
     from sova.api.auth import BearerTokenMiddleware, validate_auth_settings
-    from sova.api.read_limits import ReadTimeoutMiddleware
+    from sova.api.read_limits import ReadTimeoutMiddleware, read_took_too_long
 
     s = settings or get_settings()
     validate_auth_settings(s)
@@ -42,6 +43,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # accepts it (a graph is ~900 KB of JSON). Starlette never compresses text/event-stream,
     # so the activity and chat streams are sent as they are.
     application.add_middleware(ReadTimeoutMiddleware, ms=s.api_statement_timeout_ms)
+    # A read the limit cancels: 503 with one sentence, never the statement.
+    application.add_exception_handler(OperationalError, read_took_too_long)
     application.add_middleware(GZipMiddleware, minimum_size=1024)
     application.include_router(router)
     return application

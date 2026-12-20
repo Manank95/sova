@@ -198,6 +198,8 @@ function explainMutation(status: number | null, detail: string): string {
     const moved = proposalDetail(detail);
     return `This proposal no longer matches ${what} and cannot be accepted${moved ? ` (${moved})` : ""}. Reject it and ask again.`;
   }
+  // A note that matches one waiting in Review, or one the owner rejected: the server's sentence.
+  if (status === 409 && /^memory_(waiting|rejected):/.test(detail)) return `Nothing was saved: ${sentence(detail.replace(/^memory_[a-z]+:\s*/, ""))}.`;
   if (status === 409 && detail.startsWith("this event is already waiting")) return `Nothing was queued: this event is already waiting for a research slot.${said}`;
   if (status === 429 && detail.startsWith("research_daily_cap")) return `Nothing was queued: today's owner-requested research launches are used up. More are possible after 00:00 UTC.${said}`;
   if (status === 429) return `Nothing was changed: a limit is reached.${said}`;

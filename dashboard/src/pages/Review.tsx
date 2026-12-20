@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { lazy, Suspense, type ReactNode } from "react";
-import { memoriesQuery, proposalsQuery, reviewInboxQuery } from "../api/queries";
+import { memoriesQuery, reviewInboxQuery } from "../api/queries";
 import { explainError } from "../api/errors";
 import type { ProposalOut } from "../api/types";
 import { useOpenRef } from "../shell/chat/refs";
 import type { ReviewTab } from "../router";
 import { canControl } from "../shell/controls";
 import { useMe } from "../shell/MeContext";
-import { ProposalItem } from "../shell/proposals/ProposalItem";
+import { ProposalItem, useProposalDialog } from "../shell/proposals/ProposalItem";
+import { useProposals } from "../shell/proposals/useOpenProposals";
 import { EmptyState, ErrorState, Icon, SkeletonRows, TabPanel, Tabs, Untrusted } from "../ui";
 
 const route = getRouteApi("/review");
@@ -35,17 +36,27 @@ function Queue({ title, note, children }: { title: string; note: string; childre
   );
 }
 
-function Proposals({ items, empty }: { items: readonly ProposalOut[]; empty: ReactNode }) {
+/** A queue's cards. The decision dialog is the queue's, checked against `all` (every proposal
+ * as the lists hold it now): one decided elsewhere leaves `items`, and its dialog stays open
+ * to say so. */
+function Proposals({ items, all, empty }: { items: readonly ProposalOut[]; all: readonly ProposalOut[]; empty: ReactNode }) {
   const openRef = useOpenRef();
-  if (items.length === 0) return <>{empty}</>;
+  const { start, dialog } = useProposalDialog((id) => all.find((proposal) => proposal.id === id) ?? null);
   return (
-    <ul className="m-0 flex max-w-3xl list-none flex-col gap-gap p-0">
-      {items.map((proposal) => (
-        <li key={proposal.id}>
-          <ProposalItem proposal={proposal} onOpenRef={openRef} rejectLabel="Reject" showChat />
-        </li>
-      ))}
-    </ul>
+    <>
+      {items.length === 0 ? (
+        empty
+      ) : (
+        <ul className="m-0 flex max-w-3xl list-none flex-col gap-gap p-0">
+          {items.map((proposal) => (
+            <li key={proposal.id}>
+              <ProposalItem proposal={proposal} onOpenRef={openRef} rejectLabel="Reject" showChat onDecide={start} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {dialog}
+    </>
   );
 }
 
@@ -72,7 +83,8 @@ export default function Review() {
   const owner = canControl(me);
   const memory = me.memory === true;
   const readOnly = Boolean(me.viewing_as);
-  const proposals = useQuery({ ...proposalsQuery, enabled: owner });
+  // Every state for History, and the waiting ones asked for on their own.
+  const { items: every, list: proposals } = useProposals();
   const notes = useQuery({ ...memoriesQuery, enabled: memory });
   // Per-queue counts (M5); when the inbox cannot be read the lists themselves are counted.
   const inbox = useQuery({ ...reviewInboxQuery, enabled: owner }).data;
@@ -84,7 +96,7 @@ export default function Review() {
     );
   }
   const pending = (owner && proposals.isPending) || (memory && notes.isPending);
-  const all = proposals.data?.items ?? [];
+  const all = every ?? [];
   // Action proposals are chat's; parameter and allocation proposals are the weekly review's
   // and have their own tab.
   const items = all.filter((proposal) => proposal.kind === "action");
@@ -141,6 +153,7 @@ export default function Review() {
               {owner && (
                 <Queue title="Action proposals" note="Drafted by the assistant in chat: pause, resume, flatten, a new allocation target, a theme merge. Risk limits and allocation bounds can never be proposed.">
                   <Proposals
+                    all={all}
                     items={waiting}
                     empty={
                       <EmptyState compact icon="check" title="Nothing is waiting for you">
@@ -188,6 +201,7 @@ export default function Review() {
               {owner && (
                 <Queue title="Action proposals" note="Accepted, rejected and expired drafts, newest first. An accepted one names the audit entry of the action it became.">
                   <Proposals
+                    all={all}
                     items={decided}
                     empty={
                       <EmptyState compact title="No proposal has been decided yet">

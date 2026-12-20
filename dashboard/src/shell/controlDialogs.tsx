@@ -85,7 +85,7 @@ export function QueueMoved({ now }: { now: Queue }) {
 
 /** What setting a target does, with the allocation the dialog opened on. */
 export function targetWords(current: number, lo: number, hi: number): string {
-  return `The owner target is ${formatPct(current, 1)} of equity. The new target must stay inside the stored bounds, ${formatPct(lo, 1)} to ${formatPct(hi, 1)}, and is in force at once: the next run sizes against it. The allocator's tilt on this strategy is dropped until its next review. The bounds themselves do not change.`;
+  return `The owner target is ${formatPct(current, 1)} of equity. The new target must stay inside the stored bounds, ${formatPct(lo, 1)} to ${formatPct(hi, 1)}, and is the base at once: each run sizes the bucket from it plus the allocator's tilt from realized results. The stored target shows the new base alone until the allocator's next review. The bounds themselves do not change.`;
 }
 
 function StatusDialog({ action, onClose }: { action: { kind: StatusKind; key: string }; onClose: () => void }) {

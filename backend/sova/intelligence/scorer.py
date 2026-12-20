@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import and_, not_, select
+from sqlalchemy import and_, func, not_, select
 from sqlalchemy.orm import Session, defer
 
 from sova.knowledge import calendar as mcal
@@ -223,13 +223,18 @@ STEERED_KEY = "memory_ids"  # in Prediction.attrs: the owner notes the call's mo
 
 def steered_clause(steered: str | None):
     """The SQL filter for `steered` (P5 M4): `only` the calls whose model call was shown
-    owner notes (`attrs.memory_ids` a non-empty list), `none` the others; None or `all`
+    owner notes (`attrs.memory_ids` a non-empty list), `none` the others (a missing key or
+    a JSON null included); None or `all`
     filters nothing (returns None). Raises ValueError for anything else."""
     if not steered or steered == "all":
         return None
     if steered not in ("only", "none"):
         raise ValueError("steered must be all, only or none")
-    has = and_(Prediction.attrs.has_key(STEERED_KEY), Prediction.attrs[STEERED_KEY].astext != "[]")
+    # A non-empty JSON array, as `is_steered` reads it. COALESCE: a missing key (SQL NULL)
+    # or a JSON null must be False, not NULL, or the row would be in neither `only` nor
+    # `none`.
+    ids = Prediction.attrs[STEERED_KEY]
+    has = func.coalesce(and_(func.jsonb_typeof(ids) == "array", ids.astext != "[]"), False)
     return has if steered == "only" else not_(has)
 
 

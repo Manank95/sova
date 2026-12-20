@@ -306,6 +306,15 @@ export const proposalsQuery = queryOptions({
   staleTime: 30_000,
 });
 
+/** The proposals still waiting, asked for on their own: the list above is the newest 200 of
+ * every state, so an old open one could fall off it while the inbox still counts it. Under
+ * the same key prefix, so whatever refetches the list refetches this. */
+export const openProposalsQuery = queryOptions({
+  queryKey: [...keys.proposals, "open"],
+  queryFn: ({ signal }) => getJson<ProposalsOut>(v1("/proposals?status=proposed&limit=200"), signal),
+  staleTime: 30_000,
+});
+
 /** The viewer's own owner notes, every state, newest first, with the counts. Read-only while
  * an admin previews someone (the previewed person's notes). */
 export const memoriesQuery = queryOptions({

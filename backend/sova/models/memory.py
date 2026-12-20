@@ -51,7 +51,9 @@ class Memory(Base):
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
-    scope: Mapped[str] = mapped_column(String(100), nullable=False, default="all")
+    # No wide default: a row written without a scope is for chat (lessons/0031). The
+    # column's server default is still 'all' (migration 0014); every writer names a scope.
+    scope: Mapped[str] = mapped_column(String(100), nullable=False, default="chat")
     text: Mapped[str] = mapped_column(String(MEMORY_TEXT_MAX), nullable=False)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="proposed")
     # Who wrote the text: 'user' (id = user id) or 'agent' (id = the chat message or the

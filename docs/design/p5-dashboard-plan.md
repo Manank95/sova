@@ -661,14 +661,20 @@ How chat behaves (decided while building; say if any should differ):
 - **Proposals describe their payload,** never the model's summary; a proposal that no longer
   matches the current state, or whose stored text disagrees with its payload, cannot be accepted.
 - **Limits:** one running reply per user; 8 tool calls, 6 model steps, 1,200 output tokens and
-  90 s per turn (`SOVA_CHAT_*`); owner-requested research launches capped at 6 per UTC day for the
+  90 s per turn (`SOVA_CHAT_*`; 1,200 is the answer budget: on the Anthropic API the cap sent
+  per model call is 2,584 with thinking included, and the 90 s is checked on every provider
+  event and passed to each model call as its timeout, so a silent stream ends at most one
+  call's remaining time late); owner-requested research launches capped at 6 per UTC day for the
   dashboard, chat and `sova mcp` together (`SOVA_RESEARCH_OWNER_DAILY_CAP`). Estimated worst case
-  about $0.05 per turn on Haiku 5.5 against the $3 daily budget.
-- **Secrets** pasted into a message are removed before it is stored or sent, and the message says so.
+  about $0.08-0.10 per turn on Haiku 5.5 at list prices (arithmetic, not a measurement; the
+  first estimate of $0.05 left out the reader's repair attempts) against the $3 daily budget.
+- **Secrets** pasted into a message, the page context or a session title are removed before
+  they are stored or sent, and the message says so (in the open tab too, once the turn settles).
 - **Transcripts** live in `chat_messages`; `agent_runs` holds ids, tokens and cost per turn, not the
   text (the plan said "transcript stored as agent runs"). Anyone with database access can read them.
 - `sova mcp` runs as the owner over stdio; read and propose by default, launch with
-  `--allow-launch`, and it refuses a launch once it has returned fetched text in that process.
+  `--allow-launch`, and it refuses a launch, an action proposal and a note proposal once it has
+  returned fetched text in that process (proposals were added to this rule at the re-review).
   `read_report` gives the external agent the raw report text, labelled untrusted.
 
 Live evidence: one smoke of four read-only turns on Haiku 5.5 ($0.0064): figures matched the
@@ -687,7 +693,7 @@ Decisions made while building (say if any should differ):
 - **Notes never configure anything.** No code reads note text to decide; notes only enter
   prompts, whose header says they cannot change limits, allocations, trading, the output format,
   the untrusted-data rule, injection flags or how confidence is set. A word guard refuses notes
-  that ask for such things (0 of 80 ordinary notes refused, 47 of 51 adversarial ones caught; it
+  that ask for such things (0 of 82 ordinary notes refused, 47 of 51 adversarial ones caught; it
   misses other languages and split requests) — defence in depth, not the boundary.
 - **Agents only propose.** Chat may propose a note only in a conversation that has read no fetched
   text, one proposal per turn; `sova mcp` at most 3 proposals per process. New notes default to
@@ -738,8 +744,10 @@ Decisions made while building (say if any should differ):
 - **Allocation:** the allocator's formula ask BEFORE its ±3 clamp (`risk.allocation.tilt_ask`).
   A candidate needs every realized input measured (10 closed trades, 20 days of P&L, 10 scored
   calls for a strategy that registers calls) and an ask beyond the cap; the base moves by the
-  excess only (base + (ask − 3), half points, inside the bounds), so once accepted the next tilt
-  lands the effective target at base + ask and no evidence counts twice. The proposal shows the
+  excess only (the excess cut to half points toward zero, less what accepted review proposals
+  already moved since the owner's last own change, inside the bounds; drawdown must be measured
+  too). The bucket is sized from base plus the live tilt on every run, so the share in force is
+  base + ask at once and no evidence counts twice. The proposal shows the
   effective target after the allocator's renormalisation to the budget. A code strategy's ask
   reaches −4 .. +2 (no Brier term): its whole positive ask is already given by the tilt, so it
   only ever gets a base decrease — the formula working, stated in the candidate's reason. On
@@ -756,20 +764,23 @@ Decisions made while building (say if any should differ):
   no audit row (ids skip; harmless). Event_crude is not replayable (its decision is a model
   call) and is marked `evaluated: false` with the reason. Skill versions are not measured in
   M5 (a retrodiction replay costs a model call per replayed call); activating one needs the
-  "no measured comparison" tick and starts a trial: the scoreboard's `by=skill_version` split and
-  the version page's line, counting only calls registered since it went into force, with the
+  "no measured comparison" tick and starts a trial: the scoreboard's `by=skill_version` split (every
+  call that records the version) and the version page's line, which counts only calls registered
+  since it went into force, with the
   Brier difference and a 90 % interval (paired on instrument and horizon when 10+ calls pair,
-  else two means from different periods), and a verdict word only when the interval excludes 0.
+  else two means from different periods, Student's t), and a verdict word only when the interval
+  excludes 0, 20 of its calls are scored and the previous version has 10.
 - **Repeat guard:** no draft for a target with an open one; a draft equal to one rejected in the
   last 28 days is refused (skill text compared with whitespace collapsed); a parameter changed
   in the last 56 days (accepted, or by hand: any `strategy.config_changed` naming the key) and a
   strategy whose allocation changed in the last 28 days (accepted, or the owner's own target or
   bounds change) are not even offered to the model; a version on trial is not offered again
   until 20 of its calls are scored; a second scheduled run in the same ISO week makes no model
-  call (the owner's `sova review weekly` is not limited).
+  call (the owner's `sova review weekly` is not limited); a Saturday run that was missed or found
+  the lock taken is retried hourly that day (`review.weekly.retry`).
 - **Seed vs the owner:** a version the owner activated (Review or `sova skills promote`) stays
   in force when a seed file changes; `sova seed` stages the new text beside it and says so;
-  `--force-skills` activates the seed text. `sova doctor` lists owner-chosen versions and seed
+  `--force-skills` activates the seed text, unless the owner rejected that version. `sova doctor` lists owner-chosen versions and seed
   text waiting behind them instead of warning.
 - **Owner actions:** `POST /skill-versions/{id}/activate` (and rollback) and `/reject`, and
   `POST /proposals/{id}/accept` for `param` (through `controls.set_strategy_param`, which
@@ -800,7 +811,7 @@ skill is offered to the reviewer until it has run.
 Built and checked, then reviewed by a fresh-context verifier (1 must-fix, 7 should-fixes, 12 nits;
 all fixed, below): the graph explorer (`/graph`) and the world map
 (`/map`), five read endpoints (`/graph/neighborhood`, `/graph/search`, `/map/events`,
-`/map/markets`, `/map/links`), migration 0017 (one partial index), the flow-source evaluation
+`/map/markets`, `/map/links`), migration 0017 (two indexes), the flow-source evaluation
 (`docs/research/flow-sources-2026-12.md`). Not committed.
 
 How it behaves (decided while building; say if any should differ):
@@ -834,8 +845,8 @@ How it behaves (decided while building; say if any should differ):
   drops the camera's inertia. Node shape by type (circle event, square entity, diamond theme,
   triangle call), size by importance and links in view, colour by community (six validated
   categorical tokens `--sv-cat-1..6` per palette and mode, now part of the contrast check; the
-  rest muted). Labels are isolated, capped at 60 characters on the canvas and marked when
-  flagged. The list view (two tables) and the side panel carry the same nodes and links for the
+  rest muted). Labels have format and control characters removed (the canvas draws code point by
+  code point, with no bidi or shaping), are capped at 60 code points and marked when flagged. The list view (two tables) and the side panel carry the same nodes and links for the
   keyboard. A browser without WebGL 2 never loads the canvas chunk and is told so.
 - **The map** is an SVG choropleth on Equal Earth from the bundled Natural Earth 110m TopoJSON
   (world-atlas 2.0.2, 177 shapes; N. Cyprus, Somaliland and Kosovo carry no ISO code and are
@@ -845,7 +856,7 @@ How it behaves (decided while building; say if any should differ):
   intelligence section**: it is market data like the Desk's benchmark, so no plan delay and no
   intelligence entitlement apply): one reference instrument per country in one table in
   `geo.py`, the change between two stored closes, dated; currencies against the dollar with
-  USD-per-unit pairs inverted. Theme overlay (themes): the countries its events happened in or
+  the pairs quoted per dollar (USDJPY, USDINR) inverted, weekend bars and the running day left out. Theme overlay (themes): the countries its events happened in or
   name, and stored edges joining two of them through one of its events or the research run on
   it, drawn as great-circle lines (dashed when inferred), no arrowheads, never called a flow.
   Countries without data are hatched and listed by name. A table view, and below the map on a
@@ -889,6 +900,56 @@ After the review (2026-12-20):
 Left for later: the canvas is checked by screenshot only (WebGL in headless Chromium renders
 through SwiftShader), the layout is not tested for readability beyond looking; a delayed viewer's
 graph and map are tested with canned identities only.
+
+## Re-review of M3 fixes through M6 (2026-12-20, on Fable 5.2)
+
+M3's review fixes through M6 were built while the session ran on another model. Seven
+fresh-context reviewers (chat and providers; tools, proposals, research and MCP; owner notes;
+the weekly review; graph and map backend; the two dashboard halves) read the code at an earlier commit
+and then fixed what they found, with tests. Findings: 5 must-fixes on the backend, one wrong
+legend on the map, about 40 should-fixes; lessons/0034. The as-built sections above are
+corrected in place where a sentence was wrong; what changed:
+
+- **M6 must-fixes.** `/map/links` gave a viewer with `themes` but not `news` the event ids and
+  model-written rationales of a theme's events; without `news` it now returns countries and
+  counts only. "Links not read" for stored edges ignored the walk's filters (Crude Oil with a
+  7-day window said 530; 381 could be shown): it now matches an uncapped read in six contexts.
+- **M5 must-fixes (allocation candidate; nothing was eligible on the live book).** An off-grid
+  base could flip the direction (10.2 with an ask to increase proposed a decrease); an unmeasured
+  drawdown dropped the only always-negative term and made a strategy eligible; the same
+  cumulative evidence was granted again every 28 days. Accept now recomputes the candidate.
+- **Chat.** The redaction pattern was cubic (2,000 characters took 10 s; 8,000 are now under
+  1 ms); more credential shapes are caught; a stream that is never read no longer loses a
+  confirmed launch; a late "Queue research" press says expired or refused; one overloaded reply
+  is retried once on the primary before the backup takes over.
+- **Tools and proposals.** The daily launch cap is taken under a lock; a proposal the control
+  would refuse is not drafted and a stored one reads stale with the control's reason; an owner
+  launch on an event triage already queued raises that entry; every read tool is now tested
+  inside a read-only transaction; `sova mcp` refuses proposals after fetched text.
+- **Owner notes.** An empty scope was read as "every agent"; theme watch items written under
+  notes are marked (`watch_steered`); one note with expanding characters no longer hides the
+  rest; anyone but the owner keeps chat-scope notes only; a note rejected in the last 28 days
+  cannot be re-proposed verbatim.
+- **Graph and map.** A copy of a copy opens on its root; a read cancelled by the 5 s limit
+  answers 503 "the read took too long"; a folded copy carries its canonical event's flag, and
+  edges and map links carry `flagged`; `hop` is the shortest distance over the returned links
+  (United States, three hops: 107 / 151 / 41); the market legend names each class by its real
+  ends; theme countries with no 110m shape are listed; three of the six cluster colours per mode
+  were re-picked and `check-contrast` now checks every pair for normal, deuteranope and
+  protanope vision (OKLab 0.10 / 0.08). Timings after the fixes: two hops from United States
+  251-353 ms, three 411-515 ms.
+- **Dashboard.** The allocation card and the target dialog said the tilt is dropped until the
+  allocator's next review; the bucket is sized from the new base plus the live tilt on every
+  run, and both now say so. The parameter dialog is built from the request that will run. A
+  decision dialog stays open when the proposal is decided elsewhere.
+
+Not fixed, by decision: under a plan delay or with folded copies shown a busy entity's events
+are ranked without `ix_events_graph_rank` (about 600 ms against 480 ms for three hops); the
+graph shows the 159 events Sova's own strategies wrote, as the event page does (the news stream
+and the map's heat leave them out); canvas text is not shaped for right-to-left or Indic
+scripts; the full-screen chat dock under 1024 px is not modal (M7 phone pass); a turn that sits
+over 150 s inside one tool can be marked abandoned (its late finish is harmless; a real fix
+needs a heartbeat column). Open items are in the ledger as B71-B73.
 
 ## 14. Still open for the owner
 

@@ -47,14 +47,22 @@ export interface EdgeAttributes {
   [key: string]: unknown;
 }
 
-/** A label as the canvas draws it: the untrusted text isolated in its own direction run (a
- * right-to-left override cannot reorder what is around it), a flagged headline marked. */
+/** A label as the canvas draws it. sigma draws a label one code point at a time, left to
+ * right, with no bidirectional algorithm: an override or an isolate would not act, it would be
+ * drawn as a glyph of its own (a box, in most fonts). So format characters (Unicode Cf: the
+ * direction overrides and isolates, zero-width joiners, soft hyphens) and unpaired surrogates
+ * are removed, control characters and line separators become a space, and the text is cut by
+ * code point, never through a surrogate pair. A flagged headline is marked. */
 export const CANVAS_LABEL = 60;
 
 export function canvasLabel(node: GraphNode): string {
+  const clean = node.label
+    .replace(/[\p{Cf}\p{Cs}]/gu, "")
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+    .trim();
   // Short on the canvas, where labels compete for room; the panel and the list hold it whole.
-  const short = node.label.length > CANVAS_LABEL ? `${node.label.slice(0, CANVAS_LABEL - 1)}\u2026` : node.label;
-  const text = `\u2068${short}\u2069`;
+  const points = Array.from(clean);
+  const text = points.length > CANVAS_LABEL ? `${points.slice(0, CANVAS_LABEL - 1).join("")}\u2026` : clean;
   return node.needs_human_review ? `\u2691 flagged: ${text}` : text;
 }
 

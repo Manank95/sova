@@ -10,6 +10,25 @@ import { actionWords, blocked, drafter, proposedAction } from "./words";
 
 const ProposalDialog = lazy(() => import("./ProposalDialogs"));
 
+export type StartProposalDecision = (decision: ProposalDecision["decision"], proposal: ProposalOut) => void;
+
+/**
+ * Opens one decision dialog on a snapshot of the proposal, and renders it while open.
+ * `liveOf` finds the same proposal as the lists hold it now. Held by the list rather than the
+ * card: a proposal decided elsewhere leaves the waiting list, and the open dialog must stay
+ * to say so, with the reason already typed.
+ */
+export function useProposalDialog(liveOf: (id: string) => ProposalOut | null) {
+  const [open, setOpen] = useState<ProposalDecision | null>(null);
+  const dialog = open && (
+    <Suspense fallback={null}>
+      <ProposalDialog {...open} live={liveOf(open.proposal.id)} onClose={() => setOpen(null)} />
+    </Suspense>
+  );
+  const start: StartProposalDecision = (decision, proposal) => setOpen({ decision, proposal });
+  return { start, dialog };
+}
+
 const STATE: Record<ProposalOut["status"], string> = { proposed: "Waiting for you", accepted: "Accepted", rejected: "Rejected", expired: "Expired" };
 
 interface ProposalItemProps {
@@ -21,6 +40,8 @@ interface ProposalItemProps {
   showChat?: boolean;
   /** More about it, after the reason: the weekly review's figures for an allocation (M5). */
   extra?: ReactNode;
+  /** Opens a decision dialog (the list's); without it the card holds its own. */
+  onDecide?: StartProposalDecision;
 }
 
 /**
@@ -29,8 +50,9 @@ interface ProposalItemProps {
  * owner's own reason. The dialog works from the proposal as it was when the button was
  * pressed (lessons/0028); a change since then is said and blocks the submit.
  */
-export function ProposalItem({ proposal, onOpenRef, rejectLabel, showChat = false, extra }: ProposalItemProps) {
-  const [deciding, setDeciding] = useState<ProposalDecision | null>(null);
+export function ProposalItem({ proposal, onOpenRef, rejectLabel, showChat = false, extra, onDecide }: ProposalItemProps) {
+  const own = useProposalDialog(() => proposal);
+  const start = onDecide ?? own.start;
   const action = proposedAction(proposal);
   const open = proposal.status === "proposed";
   const why = blocked(proposal);
@@ -94,18 +116,14 @@ export function ProposalItem({ proposal, onOpenRef, rejectLabel, showChat = fals
       {(open || proposal.status === "expired") && (
         <div className="flex flex-wrap gap-2">
           {open && (
-            <Button variant="primary" disabled={why !== null || action.kind === "unknown"} onClick={() => setDeciding({ decision: "accept", proposal })}>
+            <Button variant="primary" disabled={why !== null || action.kind === "unknown"} onClick={() => start("accept", proposal)}>
               Review and confirm
             </Button>
           )}
-          <Button onClick={() => setDeciding({ decision: "reject", proposal })}>{rejectLabel}</Button>
+          <Button onClick={() => start("reject", proposal)}>{rejectLabel}</Button>
         </div>
       )}
-      {deciding && (
-        <Suspense fallback={null}>
-          <ProposalDialog {...deciding} live={proposal} onClose={() => setDeciding(null)} />
-        </Suspense>
-      )}
+      {!onDecide && own.dialog}
     </article>
   );
 }
