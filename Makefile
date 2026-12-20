@@ -240,3 +240,11 @@ dashboard-shots:     ## screenshots of a running dashboard into /tmp/sova-shots 
 .PHONY: dash-check
 dash-check:     ## every dashboard gate: types + build, tests, contrast of all palettes, token lint, first-load size budget
 	cd dashboard && pnpm build && pnpm test && pnpm check:contrast && pnpm check:tokens && pnpm size
+
+.PHONY: dashboard-shots-image dashboard-shots-offline
+dashboard-shots-image:   ## build the screenshot image once (docker/playwright: Playwright 1.49.1 with its npm package baked in); later shot runs need no registry
+	docker build -t sova-shots:1.49.1 docker/playwright
+
+dashboard-shots-offline: ## dashboard-shots from the local image (make dashboard-shots-image first), no registry access: BASE=http://127.0.0.1:8000 [ONLY=m6-]
+	mkdir -p /tmp/sova-shots
+	docker run --rm --network host --ipc=host -v /tmp/sova-shots:/out -v $(CURDIR)/dashboard/scripts/shots.mjs:/work/shots.mjs:ro sova-shots:1.49.1 node /work/shots.mjs $(or $(BASE),http://127.0.0.1:8000) /out $(ONLY)

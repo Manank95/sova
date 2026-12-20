@@ -23,9 +23,13 @@ interface IntelFrameProps {
  */
 export function IntelFrame({ page, title, lead, bare = false, children }: IntelFrameProps) {
   const me = useMe();
-  const pages = intelPagesFor(me);
+  const open = intelPagesFor(me);
   const current = INTEL_PAGES.find((entry) => entry.id === page)!;
-  const allowed = pages.includes(current);
+  const allowed = open.includes(current);
+  // Without intelligence in the plan nothing of the engine is in the navigation (M2). The map's
+  // market layer is market data, not the engine's (M6): /map still opens, from the palette or
+  // a link, with that layer alone.
+  const pages = hasIntelligence(me) ? open : [];
   return (
     <div className="flex flex-col gap-gap p-pad">
       {(!bare || !allowed) && (
@@ -55,11 +59,16 @@ export function IntelFrame({ page, title, lead, bare = false, children }: IntelF
         children
       ) : (
         <EmptyState icon="lock" title={hasIntelligence(me) ? `${current.label} is not part of your access` : "Your plan does not include intelligence"}>
-          {hasIntelligence(me) ? `The owner can grant the ${current.section} section in Settings, Access.` : "Calls, themes and news are the engine's output and are switched off for this plan. The owner can change the plan in Settings, Access."}
+          {hasIntelligence(me) ? `The owner can grant ${sectionWords(current.sections)} in Settings, Access.` : "Calls, themes and news are the engine's output and are switched off for this plan. The owner can change the plan in Settings, Access."}
         </EmptyState>
       )}
     </div>
   );
+}
+
+/** "the news section", "the news or themes section". */
+function sectionWords(sections: readonly string[]): string {
+  return `the ${sections.length > 1 ? `${sections.slice(0, -1).join(", ")} or ${sections[sections.length - 1]}` : sections[0]} section`;
 }
 
 /** Says that a plan delay applies: the view is as it stood at `until`, not now. */

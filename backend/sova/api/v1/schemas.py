@@ -2375,3 +2375,222 @@ class ReviewRunsOut(BaseModel):
 
 # ProposalOut names ReviewProposalDetail, which is defined after it.
 ProposalOut.model_rebuild()
+
+
+# ------------------------------------------------------------- graph and map (P5 M6)
+GraphNodeType = Literal["event", "entity", "theme", "prediction"]
+
+
+class GraphNode(BaseModel):
+    """One node of an ego network. `label` is fetched text for an event (its headline) and
+    model-written for a theme (its title): plain text, never markup. A prediction's label
+    is built here from its symbol, direction and confidence, not its claim."""
+
+    key: str  # "<type>:<id>", unique in the response; edges name nodes by it
+    type: GraphNodeType
+    id: str
+    label: str
+    label_truncated: bool = False
+    hop: int  # 0 is the start node
+    importance: float | None = None  # triage's, for an event the caller may see triaged
+    time: datetime | None = (
+        None  # event: occurred (else found); theme: first seen; call: registered
+    )
+    country: str | None = None  # ISO alpha-2: where an event happened; a country entity's code
+    kind: str | None = None  # event type, entity kind, theme status, call direction
+    status: str | None = None  # a call's status as the caller may read it; a theme's stage
+    symbols: list[str] = Field(default_factory=list)  # an entity's tickers; a call's instrument
+    detail: str = ""  # one line of facts, ours
+    degree: int = 0  # edges of this node in this response
+    duplicates: int = 0  # near-identical events folded into this one (hidden unless asked)
+    duplicate_of: str | None = None  # this event is a folded copy of that one
+    needs_human_review: bool = False  # triage flagged the event's text (lessons/0029)
+
+
+class GraphEdge(BaseModel):
+    """A stored `edges` row, or a link derived from another table (`origin`). `system`
+    edges were computed by code; any other `created_by_kind` was inferred by a model."""
+
+    id: str
+    source: str  # node key
+    target: str  # node key
+    relation: str
+    origin: str  # "edges", or the table a derived link comes from
+    weight: float | None = None  # stored edges only; a derived link has none
+    created_by_kind: str
+    created_by_id: str | None = None
+    inferred: bool  # created_by_kind != "system"
+    rationale: str = ""  # model-written: untrusted, capped
+    rationale_truncated: bool = False
+    provenance: str | None = None  # the edge's own label: INFERRED, EXTRACTED, AMBIGUOUS
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    created_at: datetime | None = None
+
+
+class GraphRelationOut(BaseModel):
+    key: str
+    label: str  # how the relation reads between two nodes
+    origin: str  # "edges" or the table it is derived from
+    computed: bool | None = None  # derived links have one maker; stored relations have both
+    count: int = 0  # edges of this relation in this response
+
+
+class GraphTruncation(BaseModel):
+    nodes: int = 0  # nodes that matched and were read but did not fit the node cap
+    edges: int = 0  # edges that matched and were read but did not fit
+    unread: int = 0  # more links of the busiest nodes that were not read at all (upper bound)
+
+
+class GraphWithheld(BaseModel):
+    """Links to nodes of a kind the caller's sections do not cover: dropped, counted."""
+
+    nodes: dict[str, int] = Field(default_factory=dict)  # by node type
+    edges: int = 0
+    sections: list[str] = Field(default_factory=list)  # what would show them
+
+
+class GraphNeighborhood(BaseModel):
+    start: str  # node key of the start node
+    start_resolved_from: str | None = None  # a folded copy was asked for: its canonical event
+    hops: int
+    relations: list[str]  # the relations that were followed
+    since: datetime | None = None
+    until: datetime | None = None
+    include_duplicates: bool = False
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+    relation_catalog: list[GraphRelationOut]
+    node_cap: int
+    edge_cap: int
+    truncated: GraphTruncation
+    withheld: GraphWithheld
+    delayed_until: datetime | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class GraphSearchGroup(BaseModel):
+    kind: GraphNodeType
+    hits: list[SearchHit]
+
+
+class GraphSearchOut(BaseModel):
+    q: str
+    groups: list[GraphSearchGroup]
+    searched: list[GraphNodeType]  # the node types this caller's sections allowed
+    notes: list[str] = Field(default_factory=list)
+
+
+class CountryRef(BaseModel):
+    """A country as the map joins it: ISO alpha-2 (what events store), alpha-3 and the
+    numeric code (the bundled TopoJSON's feature id)."""
+
+    code: str
+    iso3: str
+    numeric: str
+    name: str
+
+
+class MapCountryEvents(CountryRef):
+    events: int  # events located there in the window
+    triaged: int  # of them, triaged (with an importance the caller may see)
+    score: float  # sum of those importances: the heat
+    share: float  # events / every event with a country in the window
+    top: list[EventRef]  # up to three, most important first; titles untrusted
+
+
+class MapUnmapped(BaseModel):
+    code: str
+    events: int
+    why: str
+
+
+class MapCoverage(BaseModel):
+    events: int  # every event in the window and filters
+    with_country: int
+    without_country: int
+    share_with_country: float
+    unmapped: list[MapUnmapped] = Field(default_factory=list)  # codes no map country has
+    note: str
+
+
+class MapEventsOut(BaseModel):
+    since: datetime
+    until: datetime
+    countries: list[MapCountryEvents]
+    coverage: MapCoverage
+    max_score: float
+    delayed_until: datetime | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class MarketReference(BaseModel):
+    symbol: str
+    name: str | None = None
+    basis: str  # what the return is measured in
+    source: str  # why this instrument stands for the country
+
+
+class MapCountryMarket(CountryRef):
+    reference: MarketReference
+    return_pct: float | None = None  # None: not enough stored bars
+    as_of: datetime | None = None  # the last bar used
+    from_bar: datetime | None = None  # the bar `window` sessions earlier
+    sessions: int = 0
+    stale: bool = False  # the last bar is older than the staleness bound
+    missing: str | None = None  # why there is no value
+
+
+class MapCurrencyMove(BaseModel):
+    currency: str
+    name: str
+    symbol: str  # the stored pair
+    countries: list[str]  # ISO alpha-2 that use it (euro: the euro area)
+    return_pct: float | None = None  # the currency's change against USD (USD: its index)
+    as_of: datetime | None = None
+    from_bar: datetime | None = None
+    stale: bool = False
+    missing: str | None = None
+    note: str = ""
+
+
+class MapMarketsOut(BaseModel):
+    window: Literal["1d", "5d", "20d"]
+    sessions: int
+    countries: list[MapCountryMarket]  # every country in the reference table, measured or not
+    currencies: list[MapCurrencyMove]
+    without_reference: list[CountryRef]  # countries with events but no reference instrument
+    notes: list[str] = Field(default_factory=list)
+
+
+class MapCountryTouch(CountryRef):
+    located: int  # the theme's events that happened there
+    mentioned: int  # the theme's events that name the country (links or inferred edges)
+
+
+class MapLink(BaseModel):
+    """A stored link between two countries that the theme's events or their research
+    carry. Influence, as a model or code read it; never a measured flow of money."""
+
+    id: str  # the edges row
+    source: str  # ISO alpha-2
+    target: str
+    relation: str
+    kind: Literal["inferred", "computed"]
+    created_by_kind: str
+    created_by_id: str | None = None
+    via: Literal["event", "entity"]  # an event located in `source`, or a country entity
+    event_id: str | None = None  # the theme's event behind it
+    weight: float | None = None
+    rationale: str = ""  # model-written: untrusted, capped
+    rationale_truncated: bool = False
+    created_at: datetime | None = None
+
+
+class MapLinksOut(BaseModel):
+    theme: ThemeRef
+    countries: list[MapCountryTouch]
+    links: list[MapLink]
+    unmapped: list[MapUnmapped] = Field(default_factory=list)
+    delayed_until: datetime | None = None
+    notes: list[str] = Field(default_factory=list)

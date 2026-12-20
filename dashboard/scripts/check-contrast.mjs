@@ -3,6 +3,7 @@
 // Reads the palette CSS itself, so the numbers checked are the numbers shipped.
 //   text, muted, gain, loss, accent : body-size text            -> 4.5 on bg, surface, raised
 //   signal, info, fault             : rings, dots, icons, fills -> 3.0 on bg, surface, raised
+//   cat-1 .. cat-6                  : graph community fills (M6)  -> 3.0 on bg, surface, raised
 //   signal-ink on signal, accent-ink on accent : label on a filled badge or button -> 4.5
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const dir = join(dirname(fileURLToPath(import.meta.url)), "../src/styles/palettes");
 const SURFACES = ["bg", "surface", "raised"];
 const TEXT = ["text", "muted", "gain", "loss", "accent"];
-const GRAPHIC = ["signal", "info", "fault"];
+const GRAPHIC = ["signal", "info", "fault", "cat-1", "cat-2", "cat-3", "cat-4", "cat-5", "cat-6"];
 const ON_FILL = [
   ["signal-ink", "signal"],
   ["accent-ink", "accent"],
@@ -38,7 +39,7 @@ function parsePalette(css) {
   const block = /\[data-palette="([a-z]+)"\]\[data-mode="([a-z]+)"\]\s*\{([^}]*)\}/g;
   for (const m of css.matchAll(block)) {
     const tokens = {};
-    for (const d of m[3].matchAll(/--sv-([a-z-]+):\s*var\((--[a-z0-9-]+)\)\s*;/g)) {
+    for (const d of m[3].matchAll(/--sv-([a-z0-9-]+):\s*var\((--[a-z0-9-]+)\)\s*;/g)) {
       const hex = primitives.get(d[2]);
       if (!hex) throw new Error(`${m[1]}/${m[2]}: --sv-${d[1]} points at unknown ${d[2]}`);
       tokens[d[1]] = hex;

@@ -214,9 +214,75 @@ const news = createRoute({
   component: lazyRouteComponent(() => import("./pages/News")),
 });
 
-const IntelPendingPage = lazyRouteComponent(() => import("./pages/IntelPending"));
-const graph = createRoute({ getParentRoute: () => root, path: "/graph", component: () => createElement(IntelPendingPage, { page: "graph" }) });
-const map = createRoute({ getParentRoute: () => root, path: "/map", component: () => createElement(IntelPendingPage, { page: "map" }) });
+// ---- graph and map (M6): every choice is in the address, so a view is a link. Each page is
+// its own chunk, and sigma / d3-geo load only with them.
+export const GRAPH_TYPES = ["event", "entity", "theme", "prediction"] as const;
+export type GraphType = (typeof GRAPH_TYPES)[number];
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const day = (value: unknown): string | undefined => (typeof value === "string" && DAY.test(value) ? value : undefined);
+export interface GraphSearch {
+  type?: GraphType;
+  id?: string;
+  /** 1 to 3; absent: 2. */
+  hops?: number;
+  /** Comma list of relation keys; absent: every relation. */
+  relations?: string;
+  /** YYYY-MM-DD, inclusive: limits events and calls. */
+  since?: string;
+  until?: string;
+  /** "1": show folded near-duplicate events. */
+  dups?: "1";
+  /** "list": the table view instead of the canvas. */
+  view?: "list";
+  /** The selected node's key ("event:<id>"). */
+  node?: string;
+}
+const graph = createRoute({
+  getParentRoute: () => root,
+  path: "/graph",
+  validateSearch: (search: Record<string, unknown>): GraphSearch => ({
+    type: oneOf(search.type, GRAPH_TYPES),
+    id: text(search.id),
+    hops: within(search.hops, 1, 3),
+    relations: text(search.relations),
+    since: day(search.since),
+    until: day(search.until),
+    dups: search.dups === "1" || search.dups === 1 ? "1" : undefined,
+    view: search.view === "list" ? "list" : undefined,
+    node: text(search.node),
+  }),
+  component: lazyRouteComponent(() => import("./pages/Graph")),
+});
+
+export const MAP_LAYERS = ["events", "markets", "themes"] as const;
+export const MAP_RANGES = ["24h", "7d", "30d", "90d"] as const;
+export const MARKET_WINDOWS = ["1d", "5d", "20d"] as const;
+export interface MapSearch {
+  /** Absent: event heat. */
+  layer?: (typeof MAP_LAYERS)[number];
+  /** Event heat window; absent: 7 days. */
+  range?: (typeof MAP_RANGES)[number];
+  /** Market move window; absent: 5 sessions. */
+  window?: (typeof MARKET_WINDOWS)[number];
+  theme?: string;
+  /** The selected country, ISO alpha-2. */
+  country?: string;
+  /** "table": the table view instead of the map. */
+  view?: "table";
+}
+const map = createRoute({
+  getParentRoute: () => root,
+  path: "/map",
+  validateSearch: (search: Record<string, unknown>): MapSearch => ({
+    layer: oneOf(search.layer, MAP_LAYERS),
+    range: oneOf(search.range, MAP_RANGES),
+    window: oneOf(search.window, MARKET_WINDOWS),
+    theme: text(search.theme),
+    country: typeof search.country === "string" && /^[A-Za-z]{2}$/.test(search.country) ? search.country.toUpperCase() : undefined,
+    view: search.view === "table" ? "table" : undefined,
+  }),
+  component: lazyRouteComponent(() => import("./pages/Map")),
+});
 
 const reports = createRoute({
   getParentRoute: () => root,

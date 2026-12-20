@@ -5,6 +5,7 @@ import { formatStamp, humanize } from "../../lib/format";
 import { ImportanceBar, InjectionFlag, SymbolChip, ThemeChip } from "../../pages/news/marks";
 import { carriedBy, swarmWords } from "../../pages/news/words";
 import { ErrorState, SkeletonRows } from "../../ui";
+import { OpenInGraph } from "../../pages/shared/OpenInGraph";
 import { QueueResearch } from "../research/QueueResearch";
 
 const LABEL = "m-0 text-data text-muted";
@@ -61,7 +62,14 @@ export function EventMore({ id }: { id: string }) {
       {entities.length > 0 && (
         <div>
           <p className={LABEL}>Entities linked in the graph</p>
-          <p className="m-0 text-ui break-words">{entities.map((entity) => `${entity.name} (${humanize(entity.kind)}, ${humanize(entity.role)})`).join(", ")}</p>
+          <p className="m-0 flex flex-wrap gap-x-3 gap-y-0.5 text-ui break-words">
+            {entities.map((entity) => (
+              <span key={`${entity.id}-${entity.role}`} className="inline-flex flex-wrap items-baseline gap-1">
+                {entity.name} <span className="text-data text-muted">({humanize(entity.kind)}, {humanize(entity.role)})</span>
+                <OpenInGraph type="entity" id={entity.id} compact />
+              </span>
+            ))}
+          </p>
         </div>
       )}
       <p className={LABEL}>
@@ -73,6 +81,7 @@ export function EventMore({ id }: { id: string }) {
           {note}
         </p>
       ))}
+      <OpenInGraph type="event" id={id} className="self-start" />
       <QueueResearch eventId={id} />
     </div>
   );

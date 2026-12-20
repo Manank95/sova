@@ -13,6 +13,7 @@ import { useMe } from "../shell/MeContext";
 import { DataTable, EmptyState, ErrorState, Icon, Panel, SkeletonRows, TabPanel, Tabs, Untrusted } from "../ui";
 import { THEME_LEDGER_COLUMNS } from "./calls/ledgerColumns";
 import { IntelFrame, Notes } from "./intel/IntelFrame";
+import { OpenInGraph } from "./shared/OpenInGraph";
 import { AttentionPanel } from "./theme/AttentionPanel";
 import { CausalChain } from "./theme/CausalChain";
 import { EventsTab } from "./theme/EventsTab";
@@ -214,7 +215,13 @@ function Page() {
           <h1 className="m-0 min-w-0 flex-1 basis-60 text-title font-semibold [overflow-wrap:anywhere]">
             <Untrusted>{data.title}</Untrusted>
           </h1>
-          <AskButton refs={[{ kind: "theme", id: data.id }]} />
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <OpenInGraph type="theme" id={data.id} />
+            <Link to="/map" search={{ layer: "themes", theme: data.id }} className="inline-flex items-center gap-1 text-ui text-accent underline underline-offset-2">
+              Show on the map
+            </Link>
+            <AskButton refs={[{ kind: "theme", id: data.id }]} />
+          </span>
         </div>
         <Facts theme={data} />
       </div>

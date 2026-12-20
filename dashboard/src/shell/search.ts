@@ -47,6 +47,7 @@ export type HitTarget =
   | { type: "report"; ref: ReportRef | null }
   | { type: "sources"; source: string }
   | { type: "agent"; key: string }
+  | { type: "graph"; nodeType: "entity"; id: string }
   | { type: "later"; milestone: string };
 
 export function hitTarget(kind: SearchKind, hit: SearchHit): HitTarget {
@@ -70,7 +71,8 @@ export function hitTarget(kind: SearchKind, hit: SearchHit): HitTarget {
       return { type: "report", ref: parseReportId(hit.ref.id) };
     }
     case "entity":
-      return { type: "later", milestone: "M6" };
+      // An entity has no page of its own: the graph centred on it (plan §6.8).
+      return { type: "graph", nodeType: "entity", id: hit.ref.id };
     case "job":
       return { type: "later", milestone: "M7" };
   }

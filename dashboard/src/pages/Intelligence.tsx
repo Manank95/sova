@@ -7,7 +7,8 @@ import { intelPagesFor } from "./intel/sections";
 /** `/intelligence`: the first sub-page the viewer's sections allow. */
 export default function Intelligence() {
   const me = useMe();
-  const first = intelPagesFor(me)[0];
+  // Without intelligence there is no Intelligence area to land in (the map stays a link away).
+  const first = hasIntelligence(me) ? intelPagesFor(me)[0] : undefined;
   if (first) return <Navigate to={first.to} replace />;
   return (
     <EmptyState icon="lock" title={hasIntelligence(me) ? "Intelligence is not part of your access" : "Your plan does not include intelligence"}>

@@ -179,6 +179,16 @@ class Event(Base):
             text("((attrs -> 'triage') -> 'affected_symbols')"),
             postgresql_using="gin",
         ),
+        # The graph explorer (migration 0017): canonical events in the walk's rank order,
+        # so the top events of an entity named by thousands are found by reading a few
+        # hundred index rows (sova/api/v1/graph.py, `_mention_walk`).
+        Index(
+            "ix_events_graph_rank",
+            text("COALESCE(importance, 0.25) DESC"),
+            text("COALESCE(occurred_at, discovered_at) DESC"),
+            "id",
+            postgresql_where=text("NOT (attrs ? 'duplicate_of')"),
+        ),
     )
 
 
@@ -218,6 +228,10 @@ class EventEntity(Base):
         UUID(as_uuid=True), ForeignKey("entities.id"), primary_key=True, index=True
     )
     role: Mapped[str] = mapped_column(String(50), primary_key=True, default="subject")
+
+    # The graph explorer counts the distinct events naming a busy entity from this alone
+    # (migration 0017, sova/api/v1/graph.py `_mention_totals`).
+    __table_args__ = (Index("ix_event_entities_entity_id_event_id", "entity_id", "event_id"),)
 
 
 class Edge(Base):

@@ -385,6 +385,11 @@ class Settings(BaseSettings):
     # One call's reply: 2 skill drafts of 3 edits (<= 1,500 + 600 characters each) plus 4
     # parameter and 3 allocation drafts is about 5,500 tokens; the cap sits above it.
     review_max_tokens: int = 8000
+    # P5 M6: a statement limit on the API's reads (GET and HEAD requests only, set by
+    # `sova.api.read_limits`), so one slow query cannot hold a connection the dashboard needs.
+    # Mutations, the chat stream (a POST), the worker, the CLI and migrations are not limited.
+    # 0 switches it off.
+    api_statement_timeout_ms: int = 5000
 
     @field_validator("paper_deferred_fill")
     @classmethod

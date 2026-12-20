@@ -877,3 +877,8 @@ router.include_router(_memory_router)
 from sova.api.v1.review_routes import router as _review_router  # noqa: E402
 
 router.include_router(_review_router)
+
+# ------------------------------------------------------------- graph and map (P5 M6)
+from sova.api.v1.graph_routes import router as _graph_router  # noqa: E402
+
+router.include_router(_graph_router)

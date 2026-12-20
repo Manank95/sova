@@ -218,3 +218,23 @@ export type ParamEvaluation = Schemas["ParamEvaluation"];
 export type ParamBounds = Schemas["ParamBounds"];
 export type ReviewProposalDetail = Schemas["ReviewProposalDetail"];
 export type ProposalAccept = Schemas["ProposalAccept"];
+
+// ---- graph and map (M6). Labels and rationales are fetched or model-written text: render
+// as text only. `needs_human_review` travels with an event's headline wherever it appears.
+export type GraphNode = Schemas["GraphNode"];
+export type GraphNodeType = GraphNode["type"];
+export type GraphEdge = Schemas["GraphEdge"];
+export type GraphRelationOut = Schemas["GraphRelationOut"];
+export type GraphNeighborhood = Schemas["GraphNeighborhood"];
+export type GraphSearchOut = Schemas["GraphSearchOut"];
+export type CountryRef = Schemas["CountryRef"];
+export type MapCountryEvents = Schemas["MapCountryEvents"];
+export type MapCoverage = Schemas["MapCoverage"];
+export type MapEventsOut = Schemas["MapEventsOut"];
+export type MapCountryMarket = Schemas["MapCountryMarket"];
+export type MapCurrencyMove = Schemas["MapCurrencyMove"];
+export type MapMarketsOut = Schemas["MapMarketsOut"];
+export type MarketWindow = MapMarketsOut["window"];
+export type MapCountryTouch = Schemas["MapCountryTouch"];
+export type MapLink = Schemas["MapLink"];
+export type MapLinksOut = Schemas["MapLinksOut"];

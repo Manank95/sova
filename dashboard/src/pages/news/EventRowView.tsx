@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { EventRow } from "../../api/types";
 import { formatShortStamp, formatStamp, humanize } from "../../lib/format";
 import { Badge, cx, Untrusted } from "../../ui";
+import { OpenInGraph } from "../shared/OpenInGraph";
 import { ImportanceBar, InjectionFlag, SymbolChip, ThemeChip } from "./marks";
 import { carriedBy, swarmWords } from "./words";
 
@@ -65,6 +66,7 @@ export function EventRowView({ row, onOpen }: EventRowViewProps) {
           <span>{humanize(row.event_type)}</span>
           {row.country && <span>{row.country}</span>}
           {(row.duplicates ?? 0) > 0 && <span>{row.duplicates} near-identical folded in</span>}
+          <OpenInGraph type="event" id={row.id} compact />
         </div>
       </div>
     </li>

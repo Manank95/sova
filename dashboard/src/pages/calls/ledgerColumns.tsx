@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { LedgerRow } from "../../api/types";
 import { formatPct, formatShortStamp, formatStamp } from "../../lib/format";
 import { Badge, Pct, type Column } from "../../ui";
+import { OpenInGraph } from "../shared/OpenInGraph";
 import { Horizon } from "./horizon";
 
 const STATUS_WORDS: Record<string, string> = {
@@ -91,8 +92,11 @@ const theme: Column<LedgerRow> = {
 // Model-written: text only.
 const claim: Column<LedgerRow> = { id: "claim", header: "Claim", cell: (row) => <span className="line-clamp-2 max-w-[28rem] min-w-48 [overflow-wrap:anywhere]">{row.claim}</span> };
 
+// The call's ego network (M6): its evidence, its theme, the entities it is about.
+const graph: Column<LedgerRow> = { id: "graph", header: "Graph", cell: (row) => <OpenInGraph type="prediction" id={row.id} compact /> };
+
 /** The full ledger. */
-export const LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, agent, stated, horizon, outcome, theme, claim];
+export const LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, agent, stated, horizon, outcome, theme, claim, graph];
 /** A ledger that already belongs to one agent or one theme: no need to repeat it per row. */
-export const AGENT_LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, stated, horizon, outcome, claim];
-export const THEME_LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, agent, stated, horizon, outcome, claim];
+export const AGENT_LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, stated, horizon, outcome, claim, graph];
+export const THEME_LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, agent, stated, horizon, outcome, claim, graph];

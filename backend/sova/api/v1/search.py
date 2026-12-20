@@ -11,7 +11,7 @@ searched at all, so the result never confirms that something exists there.
 | strategy    | key or name                               | performance        |
 | agent, job  | agent key / name; scheduled job key       | admin              |
 | theme       | title, then summary                       | themes             |
-| entity      | name, or a canonical identifier (ticker)  | themes             |
+| entity      | name, or a canonical identifier (ticker)  | news               |
 | prediction  | instrument symbol prefix or agent key     | calls              |
 | event       | title substring (trigram index, 0011)     | news               |
 | source      | feed name or kind                         | news               |
@@ -57,7 +57,9 @@ SECTION = {
     "instrument": "positions",
     "strategy": "performance",
     "theme": "themes",
-    "entity": "themes",
+    # Entities are what headlines name (the event detail lists them under `news`), and the
+    # graph starts from one with `news` (P5 M6): one rule everywhere.
+    "entity": "news",
     "prediction": "calls",
     "event": "news",
     "source": "news",

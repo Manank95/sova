@@ -1,7 +1,8 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 
-from sqlalchemy import MetaData, create_engine
+from sqlalchemy import MetaData, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from sova.config import get_settings
@@ -38,9 +39,34 @@ def get_session_factory() -> sessionmaker[Session]:
     return _session_factory
 
 
+# A statement limit for the sessions opened in this context, in milliseconds; None: none.
+# Only the API sets it, for its reads (sova.api.read_limits); everything else runs unlimited.
+STATEMENT_TIMEOUT_MS: ContextVar[int | None] = ContextVar("sova_statement_timeout_ms", default=None)
+
+
+@contextmanager
+def statement_timeout(ms: int | None) -> Iterator[None]:
+    """Sessions opened inside this block run each transaction with `SET LOCAL
+    statement_timeout` (so the pooled connection is clean again after it)."""
+    token = STATEMENT_TIMEOUT_MS.set(ms)
+    try:
+        yield
+    finally:
+        STATEMENT_TIMEOUT_MS.reset(token)
+
+
+def _limit_statements(session: Session, ms: int) -> None:
+    @event.listens_for(session, "after_begin")
+    def _set_local(_session, _transaction, connection) -> None:
+        connection.exec_driver_sql(f"SET LOCAL statement_timeout = {int(ms)}")
+
+
 @contextmanager
 def session_scope() -> Iterator[Session]:
     session = get_session_factory()()
+    limit = STATEMENT_TIMEOUT_MS.get()
+    if limit:
+        _limit_statements(session, limit)
     try:
         yield session
         session.commit()

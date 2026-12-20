@@ -23,6 +23,19 @@
   --sova-blue-700: #2b68c6; /* link and button text on day surfaces; info stays blue-600 */
   --sova-red-500: #e5484d;
   --sova-red-700: #c62a2f;
+  /* graph communities (P5 M6): six categorical hues in a fixed order, validated with the dataviz checks (lightness, chroma, colour-blind separation, 3:1) on this palette's surfaces */
+  --sova-cat-blue-night: #338ced;
+  --sova-cat-orange-night: #e76624;
+  --sova-cat-aqua-night: #00a888;
+  --sova-cat-violet-night: #9887ef;
+  --sova-cat-magenta-night: #e24d8b;
+  --sova-cat-green-night: #0aac23;
+  --sova-cat-blue-day: #257de0;
+  --sova-cat-orange-day: #c9531c;
+  --sova-cat-aqua-day: #00806a;
+  --sova-cat-violet-day: #6a4ce2;
+  --sova-cat-magenta-day: #c4306f;
+  --sova-cat-green-day: #007a14;
 }
 
 :root,
@@ -41,6 +54,12 @@
   --sv-fault: var(--sova-red-500);
   --sv-accent: var(--sova-blue-400);
   --sv-accent-ink: var(--sova-ink-900);
+  --sv-cat-1: var(--sova-cat-blue-night);
+  --sv-cat-2: var(--sova-cat-orange-night);
+  --sv-cat-3: var(--sova-cat-aqua-night);
+  --sv-cat-4: var(--sova-cat-violet-night);
+  --sv-cat-5: var(--sova-cat-magenta-night);
+  --sv-cat-6: var(--sova-cat-green-night);
 }
 
 [data-palette="sova"][data-mode="day"] {
@@ -58,4 +77,10 @@
   --sv-fault: var(--sova-red-700);
   --sv-accent: var(--sova-blue-700);
   --sv-accent-ink: var(--sova-paper-50);
+  --sv-cat-1: var(--sova-cat-blue-day);
+  --sv-cat-2: var(--sova-cat-orange-day);
+  --sv-cat-3: var(--sova-cat-aqua-day);
+  --sv-cat-4: var(--sova-cat-violet-day);
+  --sv-cat-5: var(--sova-cat-magenta-day);
+  --sv-cat-6: var(--sova-cat-green-day);
 }

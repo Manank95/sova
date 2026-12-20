@@ -23,6 +23,19 @@
   --geist-red-700: #c2292e;
   --geist-fault-400: #f13342;
   --geist-fault-800: #a8191e;
+  /* graph communities (P5 M6): six categorical hues in a fixed order, validated with the dataviz checks (lightness, chroma, colour-blind separation, 3:1) on this palette's surfaces */
+  --geist-cat-blue-night: #338ced;
+  --geist-cat-orange-night: #e76624;
+  --geist-cat-aqua-night: #00a888;
+  --geist-cat-violet-night: #9887ef;
+  --geist-cat-magenta-night: #e24d8b;
+  --geist-cat-green-night: #0aac23;
+  --geist-cat-blue-day: #257de0;
+  --geist-cat-orange-day: #c9531c;
+  --geist-cat-aqua-day: #00806a;
+  --geist-cat-violet-day: #6a4ce2;
+  --geist-cat-magenta-day: #c4306f;
+  --geist-cat-green-day: #007a14;
 }
 
 [data-palette="geist"][data-mode="night"] {
@@ -40,6 +53,12 @@
   --sv-fault: var(--geist-fault-400);
   --sv-accent: var(--geist-blue-400);
   --sv-accent-ink: var(--geist-grey-950);
+  --sv-cat-1: var(--geist-cat-blue-night);
+  --sv-cat-2: var(--geist-cat-orange-night);
+  --sv-cat-3: var(--geist-cat-aqua-night);
+  --sv-cat-4: var(--geist-cat-violet-night);
+  --sv-cat-5: var(--geist-cat-magenta-night);
+  --sv-cat-6: var(--geist-cat-green-night);
 }
 
 [data-palette="geist"][data-mode="day"] {
@@ -57,4 +76,10 @@
   --sv-fault: var(--geist-fault-800);
   --sv-accent: var(--geist-blue-700);
   --sv-accent-ink: var(--geist-grey-50);
+  --sv-cat-1: var(--geist-cat-blue-day);
+  --sv-cat-2: var(--geist-cat-orange-day);
+  --sv-cat-3: var(--geist-cat-aqua-day);
+  --sv-cat-4: var(--geist-cat-violet-day);
+  --sv-cat-5: var(--geist-cat-magenta-day);
+  --sv-cat-6: var(--geist-cat-green-day);
 }

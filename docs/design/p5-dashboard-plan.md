@@ -795,9 +795,108 @@ and creates and activates a new version of each of the six reviewable skills (th
 carry the region markers; with the markers stripped the text agents read is unchanged), and no
 skill is offered to the reviewer until it has run.
 
+## M6 as built (2026-12-20)
+
+Built and checked, then reviewed by a fresh-context verifier (1 must-fix, 7 should-fixes, 12 nits;
+all fixed, below): the graph explorer (`/graph`) and the world map
+(`/map`), five read endpoints (`/graph/neighborhood`, `/graph/search`, `/map/events`,
+`/map/markets`, `/map/links`), migration 0017 (one partial index), the flow-source evaluation
+(`docs/research/flow-sources-2026-12.md`). Not committed.
+
+How it behaves (decided while building; say if any should differ):
+- **What a link is.** Stored `edges` plus five links derived from other tables, so themes and
+  "this headline names that entity" take part: `mentions` (event → entity, `event_entities`,
+  code), `in_theme` and `antecedent` (event → theme, `theme_events`, a model's theme map and
+  analysis), `from_theme` and `about` (call → theme / entity, recorded at registration). System
+  edges are drawn solid, anything a model inferred is dashed; hover brings a node's own links
+  forward. `prediction_evidence` is not read: every row is also a stored `derived_from` edge.
+- **Who sees what.** Events and entities need `news`, themes `themes`, calls `calls`; the start
+  node's section is required, other types are dropped and counted ("2 themes linked here are not
+  part of your access"). Under a plan delay newer rows are left out and not counted (a count
+  would confirm they exist). The injection flag travels with every headline label.
+- **Bounds.** 300 nodes and four links per node (1,200 at most). Each hop may add an equal share
+  of the node budget still left, so a hub at hop 1 cannot use it all. Order: edge weight (0.5 for
+  a derived link) × the far node's rank (event importance, 0.25 untriaged; 0.5 for entities,
+  themes and calls), then newest, then id: the same request gives the same graph. Busy nodes are
+  read only up to a per-node cap in SQL; the page says how many links were read and cut and how
+  many more the busiest nodes have unread. Folded near-duplicate events are hidden (their
+  canonical event says how many) unless "Folded copies" is on; asking for a copy re-centres.
+- **Timings** (live book, 128k events, 58k mentions, 18.8k edges; function level, warm; after
+  the review's fixes): hops=2 from United States 230–310 ms (about 100 ms of it SQL), Crude Oil
+  260–340 ms, a theme 145–220 ms, a call 75 ms; hops=3 from United States 400–480 ms. Before the index and the query changes the
+  same walk was 620 ms. What it took (lessons/0033): one array parameter instead of thousands of
+  `IN` parameters, column reads instead of ORM objects, rationale read only for kept edges, and
+  for an entity named by 1,000+ events one query per entity with its id inline, walking the new
+  partial index `ix_events_graph_rank` (rank order) until the cap: 10 hubs, 12 events each,
+  169 ms → 15 ms (EXPLAIN ANALYZE).
+- **The canvas** is sigma 4 (WebGL 2), with the layout (ForceAtlas2) and the communities
+  (Louvain, seeded) computed in a worker and drawn once, so nothing animates; reduced motion also
+  drops the camera's inertia. Node shape by type (circle event, square entity, diamond theme,
+  triangle call), size by importance and links in view, colour by community (six validated
+  categorical tokens `--sv-cat-1..6` per palette and mode, now part of the contrast check; the
+  rest muted). Labels are isolated, capped at 60 characters on the canvas and marked when
+  flagged. The list view (two tables) and the side panel carry the same nodes and links for the
+  keyboard. A browser without WebGL 2 never loads the canvas chunk and is told so.
+- **The map** is an SVG choropleth on Equal Earth from the bundled Natural Earth 110m TopoJSON
+  (world-atlas 2.0.2, 177 shapes; N. Cyprus, Somaliland and Kosovo carry no ISO code and are
+  never joined). Event heat (news): sum of triage importance, square-root classes, the coverage
+  sentence in bold ("27 % of the 10,609 events in this window carry a country; the other 73 %
+  are not on the map", EU counted and named, not drawn). Market move (**`performance`, not an
+  intelligence section**: it is market data like the Desk's benchmark, so no plan delay and no
+  intelligence entitlement apply): one reference instrument per country in one table in
+  `geo.py`, the change between two stored closes, dated; currencies against the dollar with
+  USD-per-unit pairs inverted. Theme overlay (themes): the countries its events happened in or
+  name, and stored edges joining two of them through one of its events or the research run on
+  it, drawn as great-circle lines (dashed when inferred), no arrowheads, never called a flow.
+  Countries without data are hatched and listed by name. A table view, and below the map on a
+  phone.
+- **Intelligence switched off.** The sub-navigation stays hidden (M2's rule); `/map` still opens
+  from the palette or a link with its market layer alone, since that is not the engine's output.
+- **Entry points.** "Open in graph" on the audit drawer's event and call steps, each entity the
+  event names, the theme page (with "Show on the map"), every news row and ledger row; the
+  palette's entity hits open the graph, and "Open graph" / "Open map" are palette pages.
+
+Limits of the stored data, shown on screen: only 4 of 23 listed countries have a reference
+instrument with bars (US SPY, India ^NSEI, Japan EWJ, China FXI); USD/CNY is not stored; five
+countries have no reference chosen (Russia, Iran, Iraq, Ukraine, Venezuela); about 70 % of events
+carry no country; country-to-country links are all model-inferred (45 stored).
+
+After the review (2026-12-20):
+- **"Links not read" is counted over what could be shown.** It had counted every mention of a
+  busy entity, folded copies and events inside a plan delay included, so it grew with events a
+  delayed viewer may not know of. It now uses the walk's own filters (copies, delay, dates); a
+  test compares it with an uncapped read on the live book. Migration 0017 gained
+  `ix_event_entities_entity_id_event_id` for that count.
+- **A hop takes only the link that brings each new node in**; links among the chosen nodes
+  come in the closing pass. Three hops now reach hop 3 (United States: 100 / 100 / 99 nodes).
+  Folded copies limit the walk to two hops. Canvas labels at the first zoom: the 24 biggest
+  nodes; the rest appear as you zoom.
+- **The map's window is a length** (`/map/events?hours=`), ending where the viewer's plan lets
+  them read: a 48-hour delay with "24 hours" shows the day before the cutoff, never an error.
+- **Entities are searched with `news`** in the top search too (one rule with the graph).
+- `/map/markets` names countries with events but no reference only for a viewer with `news`,
+  as of their delay.
+- The injection flag now also travels with a flagged label in a node's link list, the list
+  view's link table and the legend's cluster names. The list view shows each node's cluster
+  colour (the page lays the graph out once, in a worker, for the canvas, legend and list).
+- Theme overlay: one curve per pair of countries and kind, its link count in the stroke and
+  tooltip, drawn on the flat map so it never wraps (United States to China is one line).
+- API answers over 1 KB are gzip-compressed (a graph was 908 KB of JSON); event streams never
+  are. API reads run under a 5 s statement limit (`SOVA_API_STATEMENT_TIMEOUT_MS`, GET and HEAD
+  only; mutations, the chat stream, the worker, the CLI and migrations are not limited).
+- The flow-source note no longer reproduces issuer data (their terms forbid it).
+
+Left for later: the canvas is checked by screenshot only (WebGL in headless Chromium renders
+through SwiftShader), the layout is not tested for readability beyond looking; a delayed viewer's
+graph and map are tested with canned identities only.
+
 ## 14. Still open for the owner
 
-1. Which flow sources (§9) are worth an adapter — asked again at M6 with samples of each feed.
+1. Which flow sources (§9) are worth an adapter. Evaluated at M6
+   (`docs/research/flow-sources-2026-12.md`): US Treasury TIC is public domain and fetchable
+   (monthly, ~45 days late, by country, US securities only; recommended); India FPI/DII refused
+   an honest client at NSE and NSDL; ETF creations from issuer sites are barred by their terms
+   (SEC N-PORT is the clean route, 2–5 months old, unverified). Ledger B70.
 
 Answered 2026-12-20: P5 go given; Postgres 19 after the 19.2 minor (B67); the design skills
 help only once there is a UI, so none is installed now — the `unslop` audit is offered again at

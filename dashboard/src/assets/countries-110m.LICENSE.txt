@@ -1,0 +1,23 @@
+countries-110m.json
+
+Country shapes: Natural Earth 1:110m Cultural Vectors, Admin 0 - Countries (naturalearthdata.com),
+public domain ("All versions of Natural Earth raster + vector map data found on this
+website are in the public domain").
+
+Converted to TopoJSON by the world-atlas package, version 2.0.2 (github.com/topojson/world-atlas),
+copied here unchanged from its npm tarball (file countries-110m.json). world-atlas is
+released under the ISC licence:
+
+Copyright 2013-2019 Michael Bostock
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.

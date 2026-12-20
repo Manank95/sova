@@ -8,6 +8,7 @@ import { horizonText } from "../../pages/calls/horizon";
 import { InjectionFlag, ThemeChip } from "../../pages/news/marks";
 import { useNow } from "../../lib/useNow";
 import { ErrorState, SkeletonRows, Untrusted } from "../../ui";
+import { OpenInGraph } from "../../pages/shared/OpenInGraph";
 import { useChainParam } from "./chainRef";
 
 const LABEL = "m-0 text-data text-muted";
@@ -94,6 +95,7 @@ export function PredictionMore({ id }: { id: string }) {
         </div>
       )}
       {(data.withheld ?? []).length > 0 && <p className={LABEL}>Not part of your access: {(data.withheld ?? []).map(humanize).join(", ")}.</p>}
+      <OpenInGraph type="prediction" id={id} className="self-start" />
     </div>
   );
 }

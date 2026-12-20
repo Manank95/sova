@@ -76,6 +76,9 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
       icon: destination.icon,
     }));
     if (me.sections.includes("portfolio")) pages.push({ value: "goto:allocation", label: "Allocation", keywords: ["target", "bounds", "capital", "portfolio"], icon: "portfolio" });
+    // M6: the graph and the map, each with the sections that unlock it (intel/sections.ts).
+    if (["news", "themes", "calls"].some((section) => me.sections.includes(section))) pages.push({ value: "goto:graph", label: "Open graph", keywords: ["network", "entities", "links", "relations"], icon: "intelligence" });
+    if (["news", "themes", "performance"].some((section) => me.sections.includes(section))) pages.push({ value: "goto:map", label: "Open map", keywords: ["world", "countries", "heat", "geography"], icon: "intelligence" });
     if (chat.available) pages.push({ value: "goto:chat", label: "Chat history", keywords: ["conversations", "assistant", "ask"], icon: "chat" });
     const actions: PaletteItem[] = [
       { value: "action:mode", label: `Switch to ${nextMode}`, keywords: ["theme", "dark", "light", "night", "day"], icon: nextMode === "day" ? "sun" : "moon" },
@@ -133,6 +136,9 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
     else if (target?.type === "report") void navigate({ to: "/reports", search: {} });
     else if (target?.type === "sources") void navigate({ to: "/news", search: { tab: "sources" } });
     else if (target?.type === "agent") void navigate({ to: "/calls", search: { row: target.key } });
+    else if (target?.type === "graph") void navigate({ to: "/graph", search: { type: target.nodeType, id: target.id } });
+    else if (value === "goto:graph") void navigate({ to: "/graph", search: {} });
+    else if (value === "goto:map") void navigate({ to: "/map", search: {} });
     else if (value === "action:mode") setTheme({ mode: nextMode });
     else if (value === "action:exit-preview") viewAs(null);
     else if (value === "action:chat") chat.toggle();

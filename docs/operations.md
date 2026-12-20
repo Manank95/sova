@@ -915,3 +915,35 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
   text anyway. `sova doctor` no longer warns about an owner-chosen version; it still warns when a
   file's text is in no version at all.
 - **Migration** `0016_skill_review` (`skill_versions.promoted_by`, `decided_*`, status `rejected`).
+
+## P5 dashboard, milestone M6: graph and map (2026-12-20)
+
+- **Pages.** `/graph` (start from an event, entity, theme or call; `?type=&id=&hops=&relations=&since=&until=&dups=1&view=list&node=`)
+  and `/map` (`?layer=events|markets|themes&range=&window=&theme=&country=&view=table`). These
+  replace the M2 placeholders. "Open in graph" sits on the audit drawer's event and call steps,
+  the theme page, news rows and ledger rows; entity hits in the palette open the graph.
+- **API** (reads only): `GET /api/v1/graph/neighborhood`, `/graph/search` (sections per node type:
+  events and entities `news`, themes `themes`, calls `calls`), `/map/events` (`news`),
+  `/map/markets` (`performance`: market data, no plan delay), `/map/links?theme=` (`themes`).
+- **Migration** `0017_graph_rank_index`: one partial index on `events` in the graph's rank order,
+  built CONCURRENTLY (the worker keeps writing). `make migrate` applies it.
+- **Market move reference table** lives in one place, `MARKET_REFERENCES` in
+  `backend/sova/api/v1/geo.py`. A country gets a value only when its instrument has stored daily
+  bars; on 2026-12-20 that is US (SPY), India (^NSEI), Japan (EWJ) and China (FXI). Adding a
+  country is adding its instrument to the seed pack and its daily bars to the bar jobs; nothing on
+  the map fetches anything.
+- **Country codes** are `backend/sova/api/v1/geo_codes.py` (ISO 3166-1, checked in). A
+  `geo.country` value that is no ISO code (today only `EU`) is counted and named on the map, never
+  drawn; `tests/test_graph_map.py` fails if a new one appears without an entry in `NOT_COUNTRIES`.
+- **The canvas needs WebGL 2.** Without it the page says so and the list view carries the graph.
+  Screenshots render it in the Playwright image (SwiftShader).
+- **Flow sources** are evaluated, not built: docs/research/flow-sources-2026-12.md, ledger B70.
+- **Screenshots without a registry.** `make dashboard-shots` installs Playwright from npm inside
+  the container on every run. `make dashboard-shots-image` builds `sova-shots:1.49.1` once
+  (docker/playwright/Dockerfile, the package baked in); after that `make dashboard-shots-offline
+  BASE=http://127.0.0.1:8010 [ONLY=m6-]` takes the same pictures into /tmp/sova-shots with no
+  network access beyond the gateway. Every non-GET request a shot makes is aborted by the script.
+- **Read limit and compression.** API reads (GET, HEAD) run under `SOVA_API_STATEMENT_TIMEOUT_MS`
+  (default 5000; 0 is off) through `SET LOCAL statement_timeout`; mutations, the chat stream,
+  the worker, the CLI and migrations are not limited. Answers over 1 KB are gzip-compressed for
+  clients that accept it (a graph is about 900 KB of JSON); event streams never are.
