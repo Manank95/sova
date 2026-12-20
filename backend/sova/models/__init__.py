@@ -22,7 +22,7 @@ from sova.models.knowledge import (
     Source,
 )
 from sova.models.markets import Bar, CorporateAction, Instrument
-from sova.models.tenancy import Portfolio, PortfolioGrant, User
+from sova.models.tenancy import Plan, Portfolio, PortfolioGrant, User, UserAccess
 from sova.models.themes import Theme, ThemeEvent
 from sova.models.trading import (
     Allocation,
@@ -62,6 +62,7 @@ __all__ = [
     "Instrument",
     "Lot",
     "Order",
+    "Plan",
     "Portfolio",
     "PortfolioGrant",
     "PortfolioSnapshot",
@@ -75,4 +76,19 @@ __all__ = [
     "Source",
     "Strategy",
     "User",
+    "UserAccess",
 ]
+
+from sqlalchemy import Index as _Index  # noqa: E402
+
+for _name, _column in (
+    ("ix_agent_runs_started_at", AgentRun.started_at),
+    ("ix_agent_runs_finished_at", AgentRun.finished_at),
+    ("ix_decisions_created_at", Decision.created_at),
+    ("ix_orders_placed_at", Order.placed_at),
+    ("ix_fills_filled_at", Fill.filled_at),
+    ("ix_predictions_registered_at", Prediction.registered_at),
+    ("ix_predictions_scored_at", Prediction.scored_at),
+    ("ix_audit_log_ts", AuditLog.ts),
+):
+    _Index(_name, _column)

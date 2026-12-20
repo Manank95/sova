@@ -1,0 +1,60 @@
+/* Palette "geist": neutral greys with a blue accent, after Geist's scale. Gain, loss and the
+   amber signal keep their meaning. */
+:root {
+  --geist-grey-950: #0a0a0a;
+  --geist-grey-900: #141414;
+  --geist-grey-850: #1f1f1f;
+  --geist-grey-800: #2e2e2e;
+  --geist-grey-500: #666666;
+  --geist-grey-400: #a1a1a1;
+  --geist-grey-300: #e0e0e0;
+  --geist-grey-200: #f2f2f2;
+  --geist-grey-100: #fafafa;
+  --geist-grey-50: #ffffff;
+  --geist-grey-0: #ededed;
+  --geist-ink: #171717;
+  --geist-blue-400: #52a8ff;
+  --geist-blue-700: #0068d6;
+  --geist-amber-400: #f5a623;
+  --geist-amber-800: #a35200;
+  --geist-green-400: #62c073;
+  --geist-green-800: #297a3a;
+  --geist-red-400: #ff6166;
+  --geist-red-700: #c2292e;
+  --geist-fault-400: #f13342;
+  --geist-fault-800: #a8191e;
+}
+
+[data-palette="geist"][data-mode="night"] {
+  --sv-bg: var(--geist-grey-950);
+  --sv-surface: var(--geist-grey-900);
+  --sv-raised: var(--geist-grey-850);
+  --sv-line: var(--geist-grey-800);
+  --sv-text: var(--geist-grey-0);
+  --sv-muted: var(--geist-grey-400);
+  --sv-signal: var(--geist-amber-400);
+  --sv-signal-ink: var(--geist-grey-950);
+  --sv-gain: var(--geist-green-400);
+  --sv-loss: var(--geist-red-400);
+  --sv-info: var(--geist-blue-400);
+  --sv-fault: var(--geist-fault-400);
+  --sv-accent: var(--geist-blue-400);
+  --sv-accent-ink: var(--geist-grey-950);
+}
+
+[data-palette="geist"][data-mode="day"] {
+  --sv-bg: var(--geist-grey-100);
+  --sv-surface: var(--geist-grey-50);
+  --sv-raised: var(--geist-grey-200);
+  --sv-line: var(--geist-grey-300);
+  --sv-text: var(--geist-ink);
+  --sv-muted: var(--geist-grey-500);
+  --sv-signal: var(--geist-amber-800);
+  --sv-signal-ink: var(--geist-grey-50);
+  --sv-gain: var(--geist-green-800);
+  --sv-loss: var(--geist-red-700);
+  --sv-info: var(--geist-blue-700);
+  --sv-fault: var(--geist-fault-800);
+  --sv-accent: var(--geist-blue-700);
+  --sv-accent-ink: var(--geist-grey-50);
+}

@@ -238,4 +238,9 @@ app = create_app()
 from sova.api.forecast import router as _forecast_router  # noqa: E402
 
 router.include_router(_forecast_router)
-app.include_router(_forecast_router)
+
+from sova.api.v1 import router as _v1_router  # noqa: E402
+
+# `app` includes `router` by reference, so one include serves both the module-level app and
+# every later create_app(); a second include on `app` would register each route twice.
+router.include_router(_v1_router)

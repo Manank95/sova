@@ -1,0 +1,55 @@
+/* Layer 2, non-colour: each root attribute value is one small block that reassigns variables
+   (plan §7.4). Adding a set = one block here (or one palette file) + one entry in
+   src/theme/sets.ts. */
+
+/* Radius: every corner derives from the single --sv-radius step.
+   sharp 2 / 4 / 6, soft 4 / 8 / 12, round 8 / 12 / 20. */
+:root {
+  --sv-radius: 2px;
+  --sv-radius-cell: var(--sv-radius);
+  --sv-radius-control: min(calc(var(--sv-radius) * 2), calc(var(--sv-radius) + 4px));
+  --sv-radius-panel: min(calc(var(--sv-radius) * 3), calc(var(--sv-radius) * 2 + 4px));
+}
+[data-radius="sharp"] {
+  --sv-radius: 2px;
+}
+[data-radius="soft"] {
+  --sv-radius: 4px;
+}
+[data-radius="round"] {
+  --sv-radius: 8px;
+}
+
+/* Density */
+:root,
+[data-density="compact"] {
+  --sv-row-h: 28px;
+  --sv-control-h: 28px;
+  --sv-pad: var(--step-3);
+  --sv-gap: var(--step-3);
+}
+[data-density="comfortable"] {
+  --sv-row-h: 36px;
+  --sv-control-h: 34px;
+  --sv-pad: var(--step-4);
+  --sv-gap: var(--step-4);
+}
+
+/* Font sets. The geist files are fetched only when that set is chosen (src/theme/fonts.ts);
+   the system set downloads nothing. */
+:root,
+[data-font="plex"] {
+  --sv-font-ui: var(--stack-plex-sans);
+  --sv-font-data: var(--stack-plex-condensed);
+  --sv-font-prose: var(--stack-source-serif);
+}
+[data-font="geist"] {
+  --sv-font-ui: var(--stack-geist-sans);
+  --sv-font-data: var(--stack-geist-mono);
+  --sv-font-prose: var(--stack-system-serif);
+}
+[data-font="system"] {
+  --sv-font-ui: var(--stack-system-sans);
+  --sv-font-data: var(--stack-system-sans);
+  --sv-font-prose: var(--stack-system-serif);
+}

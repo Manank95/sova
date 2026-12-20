@@ -1,0 +1,578 @@
+# P5 — dashboard, chat, memory, self-improvement: detailed plan
+
+## 1. What P5 is for
+
+P5 turns that into one screen a fund manager opens each morning and answers, in this order and
+without clicking: **is anything broken or halted → what did the book do and why → where is the
+risk → what is the intelligence saying → are the sources of calls any good → what is waiting on
+me.** Then it adds the three things that make the system improve: a conversational agent over
+the ledger, owner memory, and the staged self-improvement loop.
+
+End state after P5: the owner runs Sova from the dashboard and chat; the CLI stays for setup,
+promotion and anything hard-gated. Family members exist as users with per-person section
+toggles, previewable by the owner; their actual logins arrive in P6 with hosting.
+
+## 2. Owner decisions (2026-12-13)
+
+| Topic | Decision |
+|---|---|
+| Family access | Roles and the identity-scoped API are built in P5; real logins and hosting in P6. Loopback and $0 stay. |
+| Visibility | Per-person section toggles plus a "hide amounts, show % only" switch. 2026-12-20: the long-term restriction is on what costs money — chat, agents / skills, intelligence — so those are plan entitlements with quotas (§4); controls, operations, review and access admin stay admin-only. |
+| UI actions | Review actions (memories, skill versions, theme merges) and fund controls (pause / resume, flatten, allocation target within bounds), each with a confirm dialog and a recorded reason. 2026-12-20: risk limits and allocation min/max bounds are also editable through the API by an admin (§5, guarded). Promotion and order entry are never in the API. |
+| Device | Desktop first, dense; phone gets a stacked monitoring digest of the same pages. |
+| Theme | Dark "night desk" default, light "day" variant on the same tokens. |
+| World map | Heat map plus flows **only where the data is accurate**; see §9 for what the stored data supports. |
+| Chat | Does everything (read, propose, launch research) and answers general questions too. 2026-12-20: ACP skipped; native chat is the default and an MCP server exposes the same tools (§8). |
+| Look | 2026-12-20: IBM Plex and the night-desk tokens approved; a switcher for font and colour sets (Geist, Once UI-style and others) stays in the product; a theme change such as rounder corners must be a few CSS variables (§7.4). |
+| Weight | 2026-12-20: the UI must be fast and light; budgets in §3. |
+| Time and money | Local browser time, USD base, native currency per position; §7.3 shows how NSE / BSE paper trades read. |
+
+## 3. Tech stack
+
+Existing and kept: React 19, Vite 7, TypeScript 5.9, Tailwind 4, pnpm; FastAPI, SQLAlchemy 2,
+Postgres 17 + pgvector; `sova gateway` serves API and static bundle on one loopback port.
+Everything added is open source, bundled, and makes no third-party network request at runtime
+(no font CDN, no map tiles, no analytics). Versions are pinned from the registry at install.
+
+| Concern | Choice | Why, and what was not chosen |
+|---|---|---|
+| Routing | TanStack Router | Typed routes and typed search params: every filter, tab and open drawer lives in the URL, so any view is a link. Not React Router: weaker search-param typing. |
+| Server state | TanStack Query | Polling with per-query intervals, cache, background refetch, request dedup. No global store; UI state is URL + component state. |
+| API types | `openapi-typescript` generated from FastAPI's schema | One source of truth; a backend field rename fails `tsc`. |
+| Components | **Both**: a headless behaviour library under our own styled components in `dashboard/src/ui/`; pages import only from `ui/`. Radix primitives to start; UI SDK re-checked at its general release (§3.1) | Accessibility and focus handling are the part worth not writing; the look is the part worth owning, and owning it is what makes a theme change a CSS change. Not shadcn/MUI/Mantine/Ant/Once UI: their look and weight come with them. |
+| Tables | TanStack Table + TanStack Virtual | Headless; sorting, grouping, column pinning, virtual rows for the ledger and audit log. Not AG Grid: licence tiers and its own look. |
+| Time-series charts | TradingView lightweight-charts (attribution on, as the plan says) | Equity curves, price with fill markers, drawdown. |
+| Other charts | Own SVG components on `d3-scale`, `d3-shape`, `d3-hierarchy` | Sparkline, allocation bar, exposure bars, reliability diagram, treemap, countdown. About eight small components; a chart library would be restyled anyway. |
+| Graph explorer | sigma.js 4 + graphology (MIT), ForceAtlas2 in a web worker, Louvain communities for colour | The Obsidian-style look out of the box: WebGL, smooth zoom, labels that appear by importance, hover highlights the neighbourhood. graphology also gives the metrics. Not Cytoscape: dated default look. Not cosmos.gl: built for 100k+ points, weak labels and no per-type edge styling; our views are labelled neighbourhoods and theme clusters of hundreds to a few thousand nodes. |
+| Map | `d3-geo` + bundled Natural Earth 110m TopoJSON (~100 KB), SVG | Country choropleth and links need no tile server and no external request. Not MapLibre / Leaflet: tiles from a third party. |
+| Reports | `react-markdown` + `remark-gfm` + `rehype-sanitize` | Reports quote untrusted headlines (lessons/0002): no raw HTML, links `rel=noopener`, never `dangerouslySetInnerHTML`. |
+| Tests | Vitest + Testing Library; Playwright smoke and screenshots | Host is glibc 2.26, so Playwright's Chromium runs in its Docker image, not on the host. |
+| Backend additions | Routers per concern under `sova/api/v1/`, Pydantic response models, cursor pagination, one `Principal` dependency, one tool registry shared by REST, chat and MCP | See §5, §8. |
+
+**Weight budget** (checked in CI by a bundle report): first load of the Desk ≤ 180 KB gzipped
+JavaScript and ≤ 66 KB of fonts (60 in the first draft; measured at M0: 162 KB and 65.1 KB, the
+fonts being the three latin faces the design needs, so the font target was raised once); graph (sigma), map (d3-geo + TopoJSON), charts and the Markdown
+viewer are separate chunks loaded with their routes; alternative font sets load on selection; no
+animation library; tables virtualised past 100 rows. Targets, to be measured at M0 and adjusted
+once with a recorded reason.
+
+### 3.1 The three libraries the owner asked about (checked 2026-12-20)
+
+| | What it is | Verdict |
+|---|---|---|
+| **UI SDK** (`ui-sdk.dev`, `vercel-labs/ui-sdk`) | Headless behaviours (popup, selection, typeahead, drag and drop, focus, ARIA) with adapters for React and five other frameworks; Apache-2.0; no runtime dependencies; React ≥ 19. No styles and no colour tokens. `0.1.0-beta.26`, no tagged release, README says APIs may change before general availability | The right kind of library and the most likely long-term base, but beta. Start on Radix behind `ui/`; in M0 spike UI SDK for the pieces Radix lacks (command palette, tree, resizable panels, token input, segmented control). Use it there if the spike is clean; move the rest when it reaches a stable release. The wrapper folder makes that a contained change. |
+| **Geist** (`vercel.com/geist`) | Vercel's design system. The component package named in the docs (`@vercel/geistcn`) is not on the public npm registry; the fonts are (`geist`, OFL-1.1) | Not installable as components. Use as a reference: Geist Sans / Mono as one font set in the switcher, and its colour scale as one palette. |
+| **Once UI** (`once-ui.com`, `@once-ui-system/core` 3.7.1, MIT) | ~100 styled components. Peer dependencies include `next >= 15.5`, `three`, `maplibre-gl`, TipTap | Not adopted: tied to Next.js and heavy, against the light-UI requirement. Its theming idea is adopted: the whole look is switched by attributes on the root element (§7.4). |
+
+The session-start "design system rules" do not apply: Sova is
+independent of employer technology by hard constraint 2.
+
+## 4. Access model (built in P5, logins in P6)
+
+- **Principal on every request.** `get_principal()` resolves the caller: `SOVA_API_AUTH=none`
+  on loopback → the owner row; `token` → the owner; P6 adds `oidc` behind the same interface.
+  No handler reads "the" portfolio; queries are scoped by the principal's grants.
+- **Sections** are the unit of permission, enforced on the server by `require(section)` on each
+  router, never by hiding things in the browser.
+
+| Section key | Contains | Grantable to family |
+|---|---|---|
+| `performance` | Desk KPIs, strategy board, equity curves, strategy stats | yes |
+| `portfolio` | Allocation, exposure, treemap | yes |
+| `positions` | Positions, orders, fills, decisions, audit drawer | yes |
+| `calls` | Predictions ledger, scoreboard, calibration | yes |
+| `themes` | Themes, watch lists, graph, map | yes |
+| `news` | Event stream, ticker, sources | yes |
+| `review`, `ops`, `controls`, `access` | Skill and proposal review, jobs / cost / audit log, pause / flatten / allocation / limits, user admin | **no — admin only, not representable in a grant** |
+
+- **Plans: restrictions follow cost** (owner, 2026-12-20). Sections above decide what a person
+  may *see*; a plan decides what they may *spend*. The three things that cost money per user or
+  per run are the metered capabilities, and subscription tiers are built from them later:
+
+| Capability | Entitlement fields | What it meters |
+|---|---|---|
+| `chat` | on / off, monthly allowance (USD or tokens), bring-your-own-key allowed, model tier | every chat turn and tool call |
+| `agents` | memory on / off, own skills and skill versions, research launches per month | on-demand swarms, macro-event runs, self-improvement reviews |
+| `intelligence` | themes / calls / news: live, delayed by N hours, or off; semantic search on / off | read access to the shared engine's output; embedding calls for search |
+
+  `plans` (key, entitlements JSON) and `user_access.plan_key` with per-user overrides;
+  `entitled(capability)` and `within_quota(capability)` are API dependencies beside
+  `require(section)`; every model call writes a usage record with the user (rule 5). Seeded
+  plans: `owner` (everything, unlimited), `family` (no chat, no agents, intelligence live) —
+  the owner can switch chat on for one person with an allowance. Paid tiers are not defined in
+  P5; the mechanism is.
+
+- **Hide amounts.** A per-user flag. Money fields are a typed `Money` value in response models;
+  the serializer drops amounts, quantities and capital for that principal and keeps percentages
+  and weights. Redaction happens before the response leaves the server.
+- **View as.** The owner can send `X-Sova-View-As: <user_id>`; the API then answers exactly as
+  it would for that user (sections, redaction, portfolio grants). The UI shows a persistent
+  banner while previewing. This is both the owner's preview and the permission layer's test.
+- **Storage.** Existing `users`, `portfolio_grants` (scope `view`). New table `user_access`
+  (`user_id`, `sections text[]`, `report_kinds text[]`, `hide_amounts`, `updated_by`,
+  `plan_key`, `overrides`, `updated_at`) with a CHECK that admin-only keys cannot appear; new table `plans`. Every change writes `audit_log`.
+- **Admin** is the `owner` role today; the name is separate so a second admin is possible in P6.
+- **Not in P5:** passwords, sessions, OIDC, invitations, billing, any non-loopback bind.
+
+## 5. API surface (`/api/v1`, JSON, all require a principal)
+
+`/api/v0/*` keeps working until the new dashboard replaces the placeholder, then is removed.
+Lists take `limit`, `cursor`, and filters as query params. Mutations (marked ✎) are owner-only,
+require `reason` and an `Idempotency-Key`, write `audit_log`, and return the audit row id.
+Handlers open a DB session per request and never hold it across a model call.
+
+**Identity and access**
+- `GET /me` — principal, sections, `hide_amounts`, view-as state
+- `GET /users` · ✎ `POST /users` · ✎ `PATCH /users/{id}/access` — family rows and their toggles
+
+**Desk**
+- `GET /desk/summary` — equity, day and total P&L, vs benchmark, deployed %, reserve, counts
+- `GET /desk/attention` — repeated risk rejections, stale orders, failed jobs, positions past
+  horizon, budget, key expiry, calendar coverage (the doctor's WARN/FAIL set, as data)
+- `GET /desk/timeline?date=` — decisions, orders, fills, calls across markets, chronological
+- `GET /markets/sessions` — open / closed, next open and close per exchange, armed strategies
+- `GET /search?q=&kinds=&mode=text|semantic` — the top search bar (§6.8)
+- `GET /activity?after=` · `GET /activity/stream` — live actions (§5.1)
+
+**Strategies**
+- `GET /strategies` — the board: status, allocation target / used, P&L, sparkline, last
+  decision, next run, agent Brier, flags
+- `GET /strategies/{key}` · `/performance?range=` (curve, benchmark, null, drawdown, Sharpe,
+  hit rate, turnover, fees) · `/positions` · `/decisions` (with `risk_checks`) · `/orders` ·
+  `/calls` · `/config` (current + change history) · `/backtests` · `/spec` (strategy doc)
+- ✎ `POST /strategies/{key}/pause` · `/resume` · `/flatten`
+
+**Portfolio**
+- `GET /portfolios` · `/portfolios/{id}/summary` · `/equity?range=` · `/positions?group=` ·
+  `/exposure?by=strategy|market|currency|theme|instrument` · `/orders` · `/fills` · `/lots`
+- `GET /portfolios/{id}/allocations` (target, min, max, tilt, effective) · `/allocations/history`
+- ✎ `PUT /portfolios/{id}/allocations/{strategy}` — `target_pct` inside the stored bounds
+- ✎✎ `PUT /portfolios/{id}/allocations/{strategy}/bounds` — `min_pct`, `max_pct`, loss / profit limits
+- `GET /risk-limits` (global and per portfolio, with change history) · ✎✎ `PUT /risk-limits/{key}`
+- `GET /instruments/{symbol}` · `/instruments/{symbol}/bars?interval=&range=` (with fill markers)
+- `GET /audit-chain/{kind}/{id}` — document → claim → event → prediction → signal → decision →
+  order → fill → lot, from any link in the chain
+
+**Intelligence**
+- `GET /events?since=&min_importance=&theme=&symbol=&country=` · `/events/{id}` · `/events/ticker`
+- `GET /themes?status=` · `/themes/{id}` (chain, outliers, history links, exposure) ·
+  `/themes/{id}/events` · `/themes/{id}/watch` (hit / open / miss) · `/themes/duplicates`
+- ✎ `POST /themes/merge`
+- `GET /predictions?status=&agent=&symbol=` · `/predictions/{id}`
+- `GET /scoreboard?by=agent|strategy&since=` — n, hit rate, Brier, null baselines, net P&L of
+  followed calls · `GET /calibration?agent=` — reliability bins
+- `GET /graph/neighborhood?type=&id=&hops=&relations=&since=` · `/graph/search?q=`
+- `GET /map/events?window=` · `/map/markets?window=` · `/map/links?theme=` (§9)
+- `GET /sources` — reliability, last run, last skip, rate budget
+
+**Reports**
+- `GET /reports?kind=` (index with dates, sizes) · `GET /reports/{kind}/{date}` — through a
+  storage interface (local disk today, object storage later)
+
+**Review (owner)**
+- `GET /review/inbox` — everything awaiting a decision, with counts
+- `GET /memories` · ✎ `POST /memories` · ✎ `POST /memories/{id}/accept` · `/delete`
+- `GET /skills` · `/skills/{key}/versions` · `/skill-versions/{id}` (diff vs active + evidence)
+- ✎ `POST /skill-versions/{id}/activate` · `/reject`
+- `GET /proposals?kind=param|allocation|action` · ✎ `POST /proposals/{id}/accept` · `/reject`
+
+**Operations (owner)**
+- `GET /ops/health` · `/ops/jobs` (last run, status, duration, next fire) · `/ops/jobs/{key}/runs`
+- `GET /ops/doctor` · `/ops/cost?range=&by=agent|model|user` · `/ops/budget` · `/ops/agents`
+- `GET /ops/data-quality` (bars audit, splits, calendar coverage) · `/ops/audit-log?actor=&action=`
+
+**Chat and research (owner)**
+- `GET /chat/sessions` · `POST /chat/sessions` · `GET /chat/sessions/{id}` · `DELETE …`
+- `POST /chat/sessions/{id}/messages` — server-sent events: `text`, `tool_call`, `tool_result`,
+  `citation`, `proposal`, `usage`, `done` · `POST /chat/sessions/{id}/cancel`
+- ✎ `POST /research/runs` (`swarm` on an event, or `macro_event` with text) — enqueues on the
+  DB message bus; the worker runs it; the API never imports the scheduler ·
+  `GET /research/runs/{id}`
+
+**Admin-guarded (✎✎):** risk limits and allocation bounds. On top of the ✎ rules: the principal
+must be a human admin (never an agent, never chat, not in the tool registry or the MCP server),
+the request carries the value it expects to replace (so a stale screen cannot overwrite a newer
+change), the UI asks for the strategy or limit name to be typed, the response and the audit row
+hold old → new, and the Desk shows "limits changed" for 24 h. The `paper_mode` check and the
+`orders.mode` DB CHECK (ADR-0005) are not limits and are not editable anywhere.
+
+**Never exposed:** promotion to paper or live, order entry, the owner reserve, credentials, raw
+`.env`-derived settings.
+
+**New tables (one migration):** `user_access`, `plans`, `chat_sessions`, `chat_messages` (each turn also
+an `agent_runs` row, as the plan requires), `memories` (kind preference / decision / correction
+/ fact; status proposed / active / deleted; provenance), `proposals` (kind, payload, evidence,
+status, decided_by), and a `user_id` column on the per-call cost record (metering, rule 5).
+
+### 5.1 Live actions
+
+Both questions have the same answer: one activity feed, and the screen refreshes itself from it.
+
+- **`GET /activity?after=<cursor>&kinds=`** — one ordered stream assembled from rows the worker
+  already writes: agent runs (started, step, finished, failed, with cost), swarm roles as child
+  runs, messages queued and claimed, predictions registered and scored, decisions (approved or
+  rejected with the failing check), orders, fills, order expiry, splits applied, allocation and
+  config changes, memory and skill proposals. Each item has a kind, a one-line text, the ids
+  that open the audit drawer, and a topic list.
+- **`GET /activity/stream`** (SSE) — pushes the same items as they are written. As built in
+  M0 the handler re-reads the feed every 2 s in a short session and holds nothing in between
+  (no triggers on the trading tables, and it runs unchanged on a function platform); a
+  Postgres `NOTIFY` is the later optimisation if 2 s ever matters. Rows a long job commits
+  late are caught by re-reading 10 minutes behind the cursor and dropping ids already sent.
+  The browser
+  invalidates the queries whose topics changed (`portfolio`, `strategy:<key>`, `calls`,
+  `themes`, `jobs`, `review`), so positions, P&L and the board update one to two seconds after
+  a paper fill with no reload. If the stream drops or the host cannot hold one, the client
+  polls the cursor every 15 s; nothing else changes.
+- **On screen:** a "Now running" strip on the Desk (the job or swarm in flight, its current
+  step, elapsed time, spend so far), the Today timeline fed live, a pulse on a strategy row when
+  it decides, and an Activity panel in Operations with filters. Family members receive only the
+  kinds their sections allow.
+- The stream is read-only and carries no model output beyond the one-line summary; untrusted
+  headline text in it is escaped like everywhere else.
+
+## 6. Information architecture
+
+One shell, nine destinations, one universal drawer. Anything on the Desk is at most one click
+from its full detail; detail opens in a drawer over the current page instead of navigating away.
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ sova  PAPER │ NYSE closed 6h12 · NSE open 2h40 · Crypto 24/7 │ ⌘K search │ ●worker  $0.21/3 │ 3 ⚑ │ ☾ │ MV ▾ │
+├────┬───────────────────────────────────────────────────────────────────┬─────────────────┤
+│Desk│                                                                   │ Chat            │
+│Strt│                         page                                      │ (dock, owner,   │
+│Port│                                                                   │  collapsible,   │
+│Intl│                                                                   │  knows the page │
+│Rpts│                                                                   │  and selection) │
+│Revw│                                                                   │                 │
+│Ops │                                                                   │                 │
+│Set │                                                                   │                 │
+├────┴───────────────────────────────────────────────────────────────────┴─────────────────┤
+│ ticker: 0.72 Fed holds, signals…  [rates theme] [TLT IWM] · 0.61 … (pausable, click = drawer) │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Top bar, always visible: paper badge, session ribbon, command palette, worker heartbeat, today's
+LLM spend against budget, attention count, theme switch, user menu (view-as lives here).
+
+| Destination | Route | What it answers | Sections needed |
+|---|---|---|---|
+| Desk | `/` | Is anything wrong; what did the book do today; what is waiting | performance (others enrich) |
+| Strategies | `/strategies`, `/strategies/:key` | How is each strategy doing against its null and benchmark, and why did it act | performance, positions |
+| Portfolio | `/portfolio` | What do we hold, where is the risk, how is capital split | portfolio, positions |
+| Intelligence | `/themes`, `/calls`, `/news`, `/graph`, `/map` | What is the engine saying and is it any good | themes, calls, news |
+| Reports | `/reports/:kind/:date` | The long-form output | reports |
+| Review | `/review` | Everything awaiting the owner's yes or no | owner |
+| Operations | `/ops` | Jobs, cost, data quality, audit log | owner |
+| Settings | `/settings/access`, `/settings/display` | Who sees what; display preferences | owner / self |
+| Chat | dock everywhere, `/chat` for history | Ask anything | plan with `chat` |
+
+A family member sees only the destinations their sections unlock, no chat dock unless their plan includes chat, no controls, no
+attention items about operations; their Desk is the same page with the granted panels.
+
+### 6.1 Desk (the operating picture)
+
+Values in the wireframes are illustrative, not read from the book.
+
+```
+
+The strategy board is the hero, not a row of big numbers: it is the swimlane from design §8 in
+table form, and it is where a multi-strategy manager's eye goes. The KPI line above it is one
+compact strip.
+
+### 6.2 Strategies
+
+List = the board with filters (status, market, family). Detail page header: status, allocation
+target / bounds / used, controls (Pause, Flatten, Set target — owner only). Tabs:
+**Performance** (equity vs benchmark vs null, drawdown, return / Sharpe / max drawdown / hit
+rate / turnover / fees, and a plain "evidence so far" line such as "12 of 40 scored sessions
+needed before judging"), **Positions**, **Decisions** (every approve and reject with the risk
+checks that passed and failed), **Calls** (the operating agent's predictions and calibration),
+**Config** (current values, audited change history), **Backtests**, **Spec** (the strategy doc),
+**Reports**.
+
+### 6.3 Portfolio
+
+Equity curve; treemap capital → strategy → market → position; positions grid groupable by
+strategy / market / currency with subtotals; exposure against each risk cap; **Allocation**
+(one bar per strategy: min and max locks, target, tilt drawn as a delta, effective; history log
+"what changed and why"; reviewer proposals as diffs); blotter (orders, fills); lots.
+
+### 6.4 Intelligence
+
+- **Themes**: list (stage, events, last event, GDELT attention, watch hit rate, exposure) →
+  detail with causal chain, outliers, watch list as hit / open / miss with matched headlines,
+  history links, the theme's calls, positions tied to it, a timeline.
+- **Calls**: scoreboard per agent (n, hit rate, Brier beside its null baselines, net P&L of
+  followed calls), reliability diagram, ledger (open with horizon countdown; scored with outcome).
+- **News**: the triaged stream with annotations (importance, relevance, symbols, theme, swarm
+  opened or why not, injection flag) and a Sources tab (reliability, last skip).
+- **Graph**: start from any event, entity, theme or prediction; hops ≤ 3; filter by relation and
+  date; edges drawn differently for `system` (computed) and `agent` (inferred); side panel shows
+  the selected node and its rationale. No "whole graph" view: 15.8k edges is not readable.
+- **Map**: §9.
+
+### 6.5 Reports, Review, Operations, Settings
+
+- **Review**: one inbox, four queues — memory proposals, staged skill versions (diff against
+  active plus the evaluation evidence), parameter / allocation / action proposals, theme
+  duplicates. Each item: Accept or Reject with a reason. Nothing changes until accepted.
+- **Operations**: jobs table (28 rows: last run, status, duration, next fire, run history),
+  doctor checks, cost today / month by agent, model and user against the budget, data quality,
+  searchable audit log.
+- **Settings › Access**: one row per person, a switch per grantable section, report kinds,
+  "hide amounts", and "View as". Owner-only sections are listed greyed with the reason.
+
+### 6.6 The audit drawer
+
+Clicking any position, order, decision, prediction, event or theme opens the same right-side
+drawer: the chain `document → claim → event → prediction → signal → decision (reason, risk
+checks) → order → fills → lot`, with the skill version that produced it, each link clickable.
+Its address is a URL param, so "why did we buy this" is a link you can paste into chat.
+
+### 6.7 Responsive behaviour
+
+| Width | Layout |
+|---|---|
+| ≥ 1440 | Rail + page + chat dock; Desk in three columns |
+| 1024–1439 | Rail collapses to icons; chat is an overlay panel; Desk in two columns |
+| 640–1023 | Top navigation; single column with two-up panels; drawer as a wide sheet |
+| < 640 (phone digest) | Bottom tab bar: Desk, Portfolio, Intelligence, Chat, More. Desk stacks: status line → KPIs 2×2 → attention → strategy cards → today. Tables become cards with three key fields and a "more" expander; charts full width; drawer and chat full screen; ticker off |
+
+Quality floor: keyboard reachable with visible focus, `prefers-reduced-motion` respected, AA
+contrast in both themes (checked at build with a script, not by eye), no information carried by
+colour alone (gain / loss always has ▲ ▼ and a sign).
+
+### 6.8 What the top search bar finds
+
+One box (`⌘K` / `/`), results grouped by kind, arrow keys and Enter, limited to what the
+caller's sections and plan allow.
+
+| Kind | Matches on | Opens |
+|---|---|---|
+| Instruments | symbol, name, exchange (prefix and fuzzy) | instrument view: price with our fills, positions, calls, events naming it |
+| Strategies, agents, jobs | key, name | strategy page, agent scoreboard row, job history |
+| Positions, orders, fills | symbol, strategy, date | audit drawer |
+| Predictions | symbol, agent, status, text | audit drawer |
+| Themes | title, summary, watch items | theme page |
+| Events and news | headline and summary (full text); **semantic** mode finds related events by meaning using the stored embeddings | event in the drawer |
+| Entities | name and aliases (country, company, commodity, currency, sector) | graph centred on it |
+| Reports | kind, date, text inside the report | report viewer at the match |
+| Memories, skills, proposals (admin) | text | Review |
+| Audit log (admin) | actor, action, a pasted row id | audit drawer |
+
+Text search is Postgres full-text plus trigram indexes (no new service). Semantic mode costs one
+embedding call per query, so it is an `intelligence` entitlement and is metered. Typing `>`
+limits to actions, `$` to instruments, `#` to themes.
+
+## 7. Visual system
+
+### 7.1 Concept
+
+*Sova* is "owl": the product watches markets through the night and reports what moved. The dark
+theme is a night desk — blue-black ink, not neutral black — with one amber signal colour that
+always means "look here": focus, armed strategy, needs attention. Nothing else is amber. Motion
+is limited to things the user triggers (drawer, dock, confirm) plus one pulse on the worker
+heartbeat.
+
+### 7.2 Tokens
+
+| Token | Night (default) | Day |
+|---|---|---|
+| `bg` | `#101623` | `#F4F6F9` |
+| `surface` | `#172033` | `#FFFFFF` |
+| `raised` | `#1F2A40` | `#EBEEF3` |
+| `line` | `#2B3852` | `#D3D9E2` |
+| `text` | `#E9E4D8` | `#172033` |
+| `muted` | `#94A0B8` | `#5B6780` |
+| `signal` (amber) | `#E8A33D` | `#A8660A` |
+| `gain` (teal) | `#35B8A6` | `#0E8474` |
+| `loss` (coral) | `#F0705A` | `#C3412C` |
+| `info` | `#6FA8F5` | `#2F6FD0` |
+| `fault` | `#E5484D` | `#C62A2F` |
+
+Market tags (US, India, crypto, FX, commodities) and chart series get a categorical set chosen
+and validated for both themes with the `dataviz` skill at build time. Hierarchy comes from
+surface steps and type weight, not shadows; radius 2 px on data cells, 6 px on panels and
+dialogs. Type: Plex Sans 13 / 15 px interface, Plex Sans Condensed 12.5 px tabular in grids,
+Source Serif 4 17 px / 1.6 in reports. Labels are sentence case.
+
+### 7.3 How NSE / BSE paper trades read
+
+The book is one USD portfolio; an India position is held in rupees and restated in USD at the
+latest `USDINR=X` bar. Every India row shows the native side first and the USD value beside it
+(quantity and average cost are the real TECHM.NS holding; last price, FX rate, fees and P&L are
+illustrative):
+
+```
+TECHM.NS  Tech Mahindra   NSE · momentum_india          filled 25 Nov 09:15 IST (24 Nov 19:45 your time)
+qty 62    avg ₹900.60     last ₹934.10   ▲3.72% in ₹    value ₹57,914  ≈ $643   weight 0.64%
+P&L  ▲₹2,077  ≈ ▲$23      fees ₹71 (STT + charges)      USDINR 90.07 at last bar
+```
+
+- Prices, average cost, fees and the price return are in **₹**, because that is what the trade
+  was; value, weight, and anything summed across the book are in **USD**.
+- Times: the fill is stamped in exchange time (IST) with your local time beside it; the session
+  ribbon shows NSE open / closed and the countdown.
+- Grouping by market gives an "India" subtotal in both ₹ and USD; grouping by currency shows
+  INR exposure against the currency cap.
+- Limit to state on screen: the ledger is constant-currency (B13), so a separate "FX effect"
+  P&L column would be wrong today. The row shows the ₹ return and the USD value; an FX P&L
+  column appears only after B13 is fixed.
+- BSE names read the same with `.BO` and the BSE fee schedule.
+
+### 7.4 Theme architecture and the switcher
+
+Requirement: a future look change (rounder corners, another font, another palette) is a small
+CSS change, and the owner can try alternatives from the UI.
+
+- **Three layers.** (1) Primitive scales: colour ramps, a spacing scale, font stacks. (2)
+  Semantic tokens as CSS custom properties — the table in §7.2 plus `--radius-cell`,
+  `--radius-control`, `--radius-panel`, `--font-ui`, `--font-data`, `--font-prose`, `--row-h`,
+  `--pad`. (3) Components in `ui/` use only layer 2, through Tailwind 4 `@theme` utilities.
+  A lint rule fails the build on a raw hex value, a pixel radius or a font name outside the
+  token files.
+- **Root attributes select token sets**, in the Once UI manner:
+  `<html data-mode="night" data-palette="sova" data-font="plex" data-radius="sharp" data-density="compact">`.
+  Each attribute value is one small CSS block that reassigns variables. All three radius tokens
+  derive from one `--radius` step, so "rounded corners everywhere" is changing `data-radius`
+  or one number.
+- **Shipped sets.** Mode: night, day. Palette: `sova` (night desk), `geist` (neutral greys with
+  a blue accent, after Geist's scale), `once` (a tinted-neutral set with a brand and an accent
+  colour, after Once UI's scheme). Font: `plex`, `geist` (Geist Sans / Mono, OFL), `system`
+  (no download). Radius: sharp (2 / 4 / 6), soft (4 / 8 / 12), round (8 / 12 / 20). Density:
+  compact, comfortable. Adding a set is one CSS file and one entry in a list.
+- **Switcher.** Settings › Display, with a live preview strip (a table row, a panel, a button,
+  a chart, a paragraph of report text); stored per user; also reachable from search. Every
+  palette must pass the same contrast script in both modes before it is listed. Gain, loss and
+  the amber "look here" signal keep their meaning in every palette.
+- **Charts, graph and map** read the same variables at render time, so they follow the theme.
+
+## 8. Chat
+
+- **Tool registry.** One module of typed tools over the same service functions the REST
+  handlers call; each tool declares its tier, the section or capability it needs, and whether
+  its output contains fetched text.
+- **MCP server (`sova mcp`, stdio; thin adapter over the registry).** Any MCP client — Claude
+  Code, Kiro, a desktop chat app — becomes a Sova chat on the owner's machine at no token cost
+  to Sova. This is the power-user and self-host door, and how the experience is
+  had without building it. Read and propose tiers only by default; the launch tier needs
+  `--allow-launch`; admin-guarded actions are not in the registry at all. It is a local stdio
+  process, not a listener, so the exposure rule is untouched.
+
+| Tier | Examples | Effect |
+|---|---|---|
+| Read | portfolio, positions, decisions with risk checks, predictions, scoreboard, themes, events, graph neighbourhood, reports (through the no-tools document-reader pattern), cost, calendar, strategy docs, activity feed | none; every answer cites row ids that open the drawer |
+| Propose | memory proposal; action card (pause, resume, flatten, allocation target, theme merge) | writes a `proposals` / `memories` row; nothing happens until the owner confirms in the UI |
+| Launch | research swarm on an event; macro-event run | enqueues on the message bus inside the daily budget; appears in "Now running" |
+
+Chat never executes a mutation itself, cannot propose a risk-limit or bounds change, and tool
+results that contain fetched text are wrapped and labelled untrusted.
+
+## 9. World map: what the data supports
+
+Checked in the live database on 2026-12-13:
+
+| Data | State | Accurate enough to draw? |
+|---|---|---|
+| Event country | 34,592 of 114,943 events carry a country code (GDELT-derived: where it happened) | Yes — importance-weighted heat by country over a window |
+| Market moves by country | Bars for country indices / ETFs and six currencies; 17 country entities | Yes — measured 1 / 5 / 20-session return per country and currency |
+| Links between countries, commodities, currencies | 508 entity→entity `affects`, 45 `causes`; only 41 country→country edges; all model-inferred | As **influence links, labelled inferred** — not as money |
+| Capital flows | None stored | **No** |
+
+So P5 ships three honest layers: **event heat** (choropleth, click a country to filter events
+and themes), **market move** (the same map coloured by measured return, toggle), and **theme
+overlay** (select a theme: its countries highlight and its stored links draw as thin inferred
+arcs with the rationale on hover). Arrows that claim money moved are not drawn.
+
+Real flows need a measured source. Candidates to evaluate before building (free, official):
+NSE daily FII / DII net flows, US Treasury TIC (monthly), ETF shares-outstanding change × NAV
+for country and sector funds. Each is a new ingestion adapter plus a `flows` table; the map
+gains a fourth layer per source once a month of data checks out. This is listed as a P5
+follow-on, not a P5 gate.
+
+## 10. Memory and self-improvement (unchanged in intent from the plan)
+
+- **Memory.** `memories` rows are written as `proposed` by chat or by the owner; shown in
+  Review; `active` ones are injected into agent prompts as a labelled block; delete is soft and
+  audited. Memory can never carry a risk limit or allocation.
+- **Self-improvement.** A Saturday `review.weekly` job reads the week's scores, calls report and
+  rejections and writes (a) staged `skill_versions` with an evaluation blob and (b) parameter /
+  allocation `proposals` with evidence. The owner activates from Review; activation is audited;
+  every prediction keeps the `skill_version_id` that produced it. Nothing activates itself.
+
+## 11. Build order
+
+Vertical slices (API + screen together) rather than the whole API first: endpoints get designed
+against a real screen, and the scoreboard the owner needs for the January judgments lands early.
+A fresh-context verifier runs at the end of each milestone.
+
+| # | Milestone | Contents |
+|---|---|---|
+| M0 | Foundations | `api/v1` skeleton, `Principal`, sections, plans and entitlements, `Money` redaction, migration, OpenAPI → TS types; token layers, root-attribute theme sets, `ui/` kit (table, panel, drawer, dialog, charts), UI SDK spike, bundle budget in CI; activity feed and stream; Desk on live data with "Now running" |
+| M1 | Fund views | Strategies, Portfolio, audit drawer, blotter; controls (pause, resume, flatten, allocation target) with confirm + reason + audit; admin-guarded risk limits and bounds; search (text) |
+| M2 | Intelligence views | Calls scoreboard and ledger, Themes, News + ticker, Reports viewer |
+| M3 | Chat | Tool registry, native chat over SSE, dock, citations → drawer, plan allowance and metering; `sova mcp` |
+| M4 | Memory + Review | `memories`, proposals, Review inbox, prompt injection of active memories |
+| M5 | Self-improvement | `review.weekly` job, staged skill versions with evidence, activation flow |
+| M6 | Graph + Map | Ego-network explorer; map with the three layers; flow-source evaluation written up |
+| M7 | Access + polish | Settings › Access and plans, view-as, Display switcher with all sets, semantic search, phone digest pass, Operations page complete, gateway quality-of-life (`db` autostart, `sova service install`), final verifier, docs and lessons |
+
+Exposure rule: nothing in P5 changes a bind address or adds a listener; the gateway stays on
+loopback. The exposure rules are read before M0 touches `api/` and `gateway.py`.
+
+## 12. Design skills the owner pointed to (evaluated 2026-12-20)
+
+| Skill | What it is | Use for Sova |
+|---|---|---|
+| `heydamir/unslop` (CC BY 4.0) | Audits a UI for generated-looking habits, proposes a direction, then fixes in ordered passes (spacing, colour, icons, copy, type, layout, details, motion); says so when a screen is already fine | Useful as an **audit only**, on screenshots at the end of M0 and M7. Its image and video generation is not wanted. |
+| `Nutlope/hallmark` (MIT) | Builds or redesigns marketing pages around a visitor action from a catalog of themes; has a hard floor (contrast, focus, reduced motion, phone layout, no invented facts) and a list of reflexes to avoid | Not for a data desk: it is page- and theme-catalog-driven. Its floor and reflex list duplicate what the `frontend-design` skill and §6.7 already require. Not installed. |
+| `emilkowalski/skills` (aiforui.dev) | Mostly motion; also `/break-ui` (long names, long lists), `/fix-layout-shift`, `/mobile-native` | Motion skills not applicable (§7.1 keeps motion minimal). The three named ones are worth running as checks in M7. |
+
+None is installed by this plan: third-party skills run with the session's permissions, so adding
+one is the owner's call. The primary design guidance stays the `frontend-design` skill.
+
+## 13. Changes on 2026-12-20 (owner review)
+
+Risk limits and allocation bounds editable by an admin through guarded endpoints; plans and
+entitlements for the parts that cost (chat, agents, intelligence); UI SDK, Geist and Once UI
+evaluated (§3.1); sigma.js + graphology replaces Cytoscape; token layers, root-attribute theme
+sets and a Display switcher (§7.4); weight budget; search scope (§6.8); live activity feed and
+stream (§5.1); ACP dropped, native chat plus MCP server (§8); design skills evaluated (§12).
+
+**Postgres 19.** Released 2026-11-19 (19.0); pgvector 1.0.0 publishes `pg19` images. An upgrade
+was not planned and is not part of P5: nothing in P5 needs a 19 feature, 17 is supported until
+November 2029, and a `.0` release is early for the only copy of the book. Proposed: after 19.2
+(the February 2027 minor), by the same dump-and-restore as the 16 → 17 move (R64), together
+with pgvector 0.8.7 → 1.0.0. Ledger B67.
+
+## M0 as built (2026-12-20)
+
+Built and verified: `/api/v1` foundations (principal, sections, plans, redaction, view-as),
+the Desk reads, the activity feed and stream, migration 0010, the token layers, theme sets and
+switcher, the `ui/` kit, the shell and the Desk. Gates: `make dash-check`, the backend suite,
+`make dashboard-shots`. A fresh-context verifier found three must-fixes (feed not limited to
+the caller's portfolios; decision reasons leaking sizing to hide-amounts viewers; a paging
+stall) and eleven should-fixes; all three and nine of the eleven are fixed (lessons/0027).
+
+Left for the milestone that needs them, on purpose:
+- `Idempotency-Key` on mutations, `within_quota`, and the user on the usage record: M1 (first
+  fund controls) and M3 (chat metering). M0's two mutations are admin edits of access rows.
+- Board sparkline, next run and per-strategy day P&L; "Now running" step and spend; the row
+  pulse; attention items for positions past horizon and calendar coverage: M1.
+- `return_on_bucket_pct` is total P&L over initial capital × target, a plain yardstick; the
+  allocator's live bucket (equity and tilt) is shown on the allocation view in M1.
+- The display choice is stored in the browser, not per user; it moves to the user record with
+  the access screens in M7.
+- Hide-amounts is not secrecy: percentages plus one known figure reconstruct the amounts. The
+  access screen (M7) says so beside the switch. If family should not be able to work out
+  amounts at all, the fix is to coarsen `used_pct` and `reserve_pct` for those viewers.
+
+## 14. Still open for the owner
+
+1. Which flow sources (§9) are worth an adapter — asked again at M6 with samples of each feed.
+
+Answered 2026-12-20: P5 go given; Postgres 19 after the 19.2 minor (B67); the design skills
+help only once there is a UI, so none is installed now — the `unslop` audit is offered again at
+the end of M0 and M7 and the three `emilkowalski` checks at M7 (B68).

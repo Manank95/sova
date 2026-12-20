@@ -1,9 +1,31 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" data-mode="night" data-palette="sova" data-font="plex" data-radius="sharp" data-density="compact">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
     <title>sova</title>
+    <script>
+      // Apply the stored display choice before first paint (no flash). Mirrors src/theme/theme.ts:
+      // same storage key, same attributes; unknown values fall back to the defaults above.
+      (function () {
+        var allowed = {
+          mode: ["night", "day"],
+          palette: ["sova", "geist", "once"],
+          font: ["plex", "geist", "system"],
+          radius: ["sharp", "soft", "round"],
+          density: ["compact", "comfortable"],
+        };
+        try {
+          var stored = JSON.parse(localStorage.getItem("sova_display") || "null") || {};
+          for (var axis in allowed) {
+            if (allowed[axis].indexOf(stored[axis]) !== -1) {
+              document.documentElement.setAttribute("data-" + axis, stored[axis]);
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

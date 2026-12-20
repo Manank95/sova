@@ -1,0 +1,26 @@
+/* Layer 1: primitive scales that are not colour (each palette file owns its colour ramp).
+   Nothing outside src/styles reads these directly; components use the semantic layer. */
+:root {
+  --stack-plex-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --stack-plex-condensed: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
+  --stack-source-serif: "Source Serif 4 Variable", "Source Serif 4", Georgia, serif;
+  --stack-geist-sans: "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --stack-geist-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --stack-system-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --stack-system-serif: ui-serif, Georgia, Cambria, "Times New Roman", serif;
+
+  --step-1: 2px;
+  --step-2: 4px;
+  --step-3: 8px;
+  --step-4: 12px;
+  --step-5: 16px;
+  --step-6: 24px;
+  --step-7: 32px;
+
+  --size-data: 0.78125rem; /* 12.5px grids */
+  --size-ui: 0.8125rem; /* 13px interface */
+  --size-body: 0.9375rem; /* 15px interface, larger */
+  --size-title: 1.125rem;
+  --size-figure: 1.375rem;
+  --size-prose: 1.0625rem; /* 17px reports */
+}

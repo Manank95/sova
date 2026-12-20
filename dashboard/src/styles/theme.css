@@ -1,0 +1,102 @@
+/* Layer 3: the only bridge from semantic tokens to Tailwind utilities. The default Tailwind
+   colours, radii, fonts and type sizes are removed, so a component cannot reach past the tokens:
+   `bg-surface`, `text-muted`, `rounded-panel`, `font-data`, `h-row`, `p-pad` are what exists. */
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--sv-bg);
+  --color-surface: var(--sv-surface);
+  --color-raised: var(--sv-raised);
+  --color-line: var(--sv-line);
+  --color-text: var(--sv-text);
+  --color-muted: var(--sv-muted);
+  --color-signal: var(--sv-signal);
+  --color-signal-ink: var(--sv-signal-ink);
+  --color-gain: var(--sv-gain);
+  --color-loss: var(--sv-loss);
+  --color-info: var(--sv-info);
+  --color-fault: var(--sv-fault);
+  --color-accent: var(--sv-accent);
+  --color-accent-ink: var(--sv-accent-ink);
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --radius-*: initial;
+  --radius-cell: var(--sv-radius-cell);
+  --radius-control: var(--sv-radius-control);
+  --radius-panel: var(--sv-radius-panel);
+  --radius-full: 9999px;
+
+  --font-*: initial;
+  --font-ui: var(--sv-font-ui);
+  --font-data: var(--sv-font-data);
+  --font-prose: var(--sv-font-prose);
+
+  --text-*: initial;
+  --text-data: var(--size-data);
+  --text-data--line-height: 1.3;
+  --text-ui: var(--size-ui);
+  --text-ui--line-height: 1.4;
+  --text-body: var(--size-body);
+  --text-body--line-height: 1.45;
+  --text-title: var(--size-title);
+  --text-title--line-height: 1.3;
+  --text-figure: var(--size-figure);
+  --text-figure--line-height: 1.15;
+  --text-prose: var(--size-prose);
+  --text-prose--line-height: 1.6;
+
+  --spacing-row: var(--sv-row-h);
+  --spacing-control: var(--sv-control-h);
+  --spacing-pad: var(--sv-pad);
+  --spacing-gap: var(--sv-gap);
+  --spacing-bar: 44px; /* top bar and phone tab bar */
+  --spacing-rail: 176px;
+  --spacing-rail-icons: 48px;
+  --spacing-dock: 320px;
+  --spacing-drawer: 440px;
+  --spacing-measure: 68ch; /* reading width for prose */
+
+  --shadow-*: initial;
+  --shadow-overlay: 0 12px 32px color-mix(in oklab, var(--sv-bg) 55%, transparent);
+
+  --breakpoint-*: initial;
+  --breakpoint-sm: 640px;
+  --breakpoint-lg: 1024px;
+  --breakpoint-xl: 1440px;
+
+  --animate-*: initial;
+  --animate-heartbeat: heartbeat 2.4s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-slide-in: slide-in 160ms ease-out;
+  --animate-fade-in: fade-in 120ms ease-out;
+
+  @keyframes heartbeat {
+    0%,
+    70%,
+    100% {
+      opacity: 1;
+    }
+    35% {
+      opacity: 0.35;
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+  @keyframes slide-in {
+    from {
+      transform: translateX(16px);
+      opacity: 0;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+}

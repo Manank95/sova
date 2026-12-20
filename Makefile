@@ -226,3 +226,17 @@ macro-event-list: ## stored macro-event reports, newest first
 
 bars-audit:    ## close-to-close jumps that look like unadjusted splits: make bars-audit [DAYS=150]
 	cd backend && uv run sova bars-audit $(if $(DAYS),--days $(DAYS),)
+
+.PHONY: api-types
+api-types:     ## regenerate dashboard/src/api/schema.d.ts from the API's OpenAPI schema (no server needed); a renamed field then fails the dashboard's tsc
+	cd backend && uv run python -c "import json; from sova.api.main import app; print(json.dumps(app.openapi()))" > /tmp/sova-openapi.json
+	cd dashboard && OPENAPI=/tmp/sova-openapi.json pnpm api-types
+
+.PHONY: dashboard-shots
+dashboard-shots:     ## screenshots of a running dashboard into /tmp/sova-shots (Chromium runs in the Playwright image; BASE=http://127.0.0.1:8000)
+	mkdir -p /tmp/sova-shots
+	docker run --rm --network host --ipc=host -v /tmp/sova-shots:/out -v $(CURDIR)/dashboard/scripts/shots.mjs:/work/shots.mjs:ro mcr.microsoft.com/playwright:v1.49.1-noble sh -c 'mkdir -p /tmp/w && cd /tmp/w && npm init -y >/dev/null && npm i playwright@1.49.1 >/dev/null 2>&1 && cp /work/shots.mjs . && node shots.mjs $(or $(BASE),http://127.0.0.1:8000) /out'
+
+.PHONY: dash-check
+dash-check:     ## every dashboard gate: types + build, tests, contrast of all palettes, token lint, first-load size budget
+	cd dashboard && pnpm build && pnpm test && pnpm check:contrast && pnpm check:tokens && pnpm size

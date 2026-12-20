@@ -775,3 +775,36 @@ the code only after its next rebuild (`make worker-up`); until then the tables s
   plain-text rate-limit message, at any request spacing; if `attention.stored` stays 0 for a
   week, set `SOVA_THEMES_ATTENTION_ENABLED=0`. Hit rates mean something from 2026-12-06, when
   the first 14-day windows close.
+
+## P5 dashboard, milestone M0 (2026-12-20)
+
+Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
+
+- **`/api/v1`** (`backend/sova/api/v1/`): `me`, `plans`, `users`, `users/{id}/access`,
+  `markets/sessions`, `desk/summary`, `desk/attention`, `desk/timeline`, `strategies`,
+  `activity`, `activity/stream`, `ops/health`. `/api/v0` is unchanged and goes away when the
+  screens that use it are rebuilt. Same bind and same gate as before: loopback, and
+  `SOVA_API_AUTH=token` covers `/api/v1/*` too.
+- **Who is calling.** With `SOVA_API_AUTH=none` or `token` the caller is the owner. Invited
+  users are rows only (no login before P6); the owner previews one with the user menu's
+  "View as", which sends `X-Sova-View-As: <user id>`. While previewing, every change is refused.
+- **Access.** `user_access` holds a person's sections (`performance`, `portfolio`, `positions`,
+  `calls`, `themes`, `news`, `reports`), report kinds, the hide-amounts flag and a plan;
+  `plans` holds what a plan may spend on `chat`, `agents`, `intelligence`. Seeded plans:
+  `owner`, `family` (no chat, no agents). Review, operations, controls and access admin cannot
+  be granted (API check and a database CHECK). Migration `0010_access_plans`.
+- **Live updates.** `GET /api/v1/activity/stream` (server-sent events) re-reads the activity
+  feed every 2 s; the dashboard refetches what changed and falls back to polling
+  `GET /api/v1/activity` every 15 s.
+- **Dashboard** (`dashboard/`): `pnpm build` writes `dist/`, which `sova gateway` serves.
+  Checks: `pnpm test`, `pnpm check:contrast` (every palette and mode at AA), `pnpm check:tokens`
+  (no raw colours, radii or font names outside `src/styles/`), `pnpm size` (first load of the
+  Desk: 180 KB gzip JavaScript, 66 KB fonts).
+  `make api-types` regenerates `dashboard/src/api/schema.d.ts` from the API schema without a
+  server; run it after changing `backend/sova/api/v1/schemas.py`.
+- **Looking at it without a browser on the host.** `make dashboard-shots BASE=http://127.0.0.1:8000`
+  runs headless Chromium in the Playwright image against a running gateway and writes PNGs to
+  `/tmp/sova-shots` (first run pulls the image, about 2 GB).
+- **Appearance.** Settings › Display switches mode, palette, fonts, corners and density; each is
+  an attribute on `<html>` and a block of CSS variables in `dashboard/src/styles/`. A new
+  palette or font set is one CSS file and one entry in `dashboard/src/theme/`.

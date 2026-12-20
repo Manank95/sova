@@ -1,0 +1,61 @@
+/* Palette "sova": the night desk (docs/design/p5-dashboard-plan.md §7.2). Blue-black ink and one
+   amber signal that always means "look here". scripts/check-contrast.mjs reads this file. */
+:root {
+  --sova-ink-900: #101623;
+  --sova-ink-800: #172033;
+  --sova-ink-700: #1f2a40;
+  --sova-ink-600: #2b3852;
+  --sova-ink-400: #5b6780;
+  --sova-ink-300: #94a0b8;
+  --sova-paper-50: #ffffff;
+  --sova-paper-100: #f4f6f9;
+  --sova-paper-200: #ebeef3;
+  --sova-paper-300: #d3d9e2;
+  --sova-bone: #e9e4d8;
+  --sova-amber-400: #e8a33d;
+  --sova-amber-700: #a8660a;
+  --sova-teal-400: #35b8a6;
+  --sova-teal-700: #0c796a; /* plan §7.2 says #0E8474: 4.24 on bg, 3.95 on raised; darkened to pass AA text */
+  --sova-coral-400: #f0705a;
+  --sova-coral-700: #bf3f2b; /* plan §7.2 says #C3412C: 4.39 on raised; darkened to pass AA text */
+  --sova-blue-400: #6fa8f5;
+  --sova-blue-600: #2f6fd0;
+  --sova-blue-700: #2b68c6; /* link and button text on day surfaces; info stays blue-600 */
+  --sova-red-500: #e5484d;
+  --sova-red-700: #c62a2f;
+}
+
+:root,
+[data-palette="sova"][data-mode="night"] {
+  --sv-bg: var(--sova-ink-900);
+  --sv-surface: var(--sova-ink-800);
+  --sv-raised: var(--sova-ink-700);
+  --sv-line: var(--sova-ink-600);
+  --sv-text: var(--sova-bone);
+  --sv-muted: var(--sova-ink-300);
+  --sv-signal: var(--sova-amber-400);
+  --sv-signal-ink: var(--sova-ink-900);
+  --sv-gain: var(--sova-teal-400);
+  --sv-loss: var(--sova-coral-400);
+  --sv-info: var(--sova-blue-400);
+  --sv-fault: var(--sova-red-500);
+  --sv-accent: var(--sova-blue-400);
+  --sv-accent-ink: var(--sova-ink-900);
+}
+
+[data-palette="sova"][data-mode="day"] {
+  --sv-bg: var(--sova-paper-100);
+  --sv-surface: var(--sova-paper-50);
+  --sv-raised: var(--sova-paper-200);
+  --sv-line: var(--sova-paper-300);
+  --sv-text: var(--sova-ink-800);
+  --sv-muted: var(--sova-ink-400);
+  --sv-signal: var(--sova-amber-700);
+  --sv-signal-ink: var(--sova-paper-50);
+  --sv-gain: var(--sova-teal-700);
+  --sv-loss: var(--sova-coral-700);
+  --sv-info: var(--sova-blue-600);
+  --sv-fault: var(--sova-red-700);
+  --sv-accent: var(--sova-blue-700);
+  --sv-accent-ink: var(--sova-paper-50);
+}

@@ -1,0 +1,61 @@
+/* Palette "once": violet-tinted neutrals with a brand colour (violet) and an accent (cyan),
+   after Once UI's scheme. Gain, loss and the amber signal keep their meaning. */
+:root {
+  --once-neutral-950: #13111c;
+  --once-neutral-900: #1b1828;
+  --once-neutral-850: #262236;
+  --once-neutral-800: #383350;
+  --once-neutral-500: #5f5878;
+  --once-neutral-400: #a49fba;
+  --once-neutral-300: #d6d0e6;
+  --once-neutral-200: #ece8f6;
+  --once-neutral-100: #f6f4fb;
+  --once-neutral-50: #ffffff;
+  --once-neutral-0: #ece9f5;
+  --once-brand-400: #a78bfa;
+  --once-brand-700: #6d3fd8;
+  --once-accent-400: #5cc8f0;
+  --once-accent-700: #0b6e99;
+  --once-amber-400: #f0b040;
+  --once-amber-800: #9a5b00;
+  --once-teal-400: #3fc9a0;
+  --once-teal-800: #0a7765;
+  --once-coral-400: #ff7b72;
+  --once-coral-700: #be392a;
+  --once-red-400: #f0506e;
+  --once-red-700: #c0263f;
+}
+
+[data-palette="once"][data-mode="night"] {
+  --sv-bg: var(--once-neutral-950);
+  --sv-surface: var(--once-neutral-900);
+  --sv-raised: var(--once-neutral-850);
+  --sv-line: var(--once-neutral-800);
+  --sv-text: var(--once-neutral-0);
+  --sv-muted: var(--once-neutral-400);
+  --sv-signal: var(--once-amber-400);
+  --sv-signal-ink: var(--once-neutral-950);
+  --sv-gain: var(--once-teal-400);
+  --sv-loss: var(--once-coral-400);
+  --sv-info: var(--once-accent-400);
+  --sv-fault: var(--once-red-400);
+  --sv-accent: var(--once-brand-400);
+  --sv-accent-ink: var(--once-neutral-950);
+}
+
+[data-palette="once"][data-mode="day"] {
+  --sv-bg: var(--once-neutral-100);
+  --sv-surface: var(--once-neutral-50);
+  --sv-raised: var(--once-neutral-200);
+  --sv-line: var(--once-neutral-300);
+  --sv-text: var(--once-neutral-900);
+  --sv-muted: var(--once-neutral-500);
+  --sv-signal: var(--once-amber-800);
+  --sv-signal-ink: var(--once-neutral-50);
+  --sv-gain: var(--once-teal-800);
+  --sv-loss: var(--once-coral-700);
+  --sv-info: var(--once-accent-700);
+  --sv-fault: var(--once-red-700);
+  --sv-accent: var(--once-brand-700);
+  --sv-accent-ink: var(--once-neutral-50);
+}

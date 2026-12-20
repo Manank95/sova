@@ -1,0 +1,63 @@
+/* Element defaults built on the semantic tokens. */
+@layer base {
+  :root {
+    color-scheme: dark;
+    font-family: var(--sv-font-ui);
+    font-size: 100%;
+    font-variant-numeric: tabular-nums;
+    -webkit-text-size-adjust: 100%;
+  }
+  [data-mode="day"] {
+    color-scheme: light;
+  }
+  body {
+    margin: 0;
+    background: var(--sv-bg);
+    color: var(--sv-text);
+    font-size: var(--size-ui);
+    line-height: 1.4;
+  }
+  /* One focus treatment everywhere: the signal colour, never removed. */
+  :focus-visible {
+    outline: 2px solid var(--sv-signal);
+    outline-offset: 1px;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--sv-signal) 35%, transparent);
+  }
+  button,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  summary {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  code,
+  kbd {
+    font-family: var(--sv-font-data);
+    font-size: 0.95em;
+    background: var(--sv-raised);
+    border-radius: var(--sv-radius-cell);
+    padding: 0 var(--step-2);
+  }
+  mark {
+    background: transparent;
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: var(--sv-signal);
+    text-underline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

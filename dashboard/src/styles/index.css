@@ -1,0 +1,11 @@
+/* Token layers, in order (docs/design/p5-dashboard-plan.md §7.4):
+   1 primitives -> 2 semantic sets selected by root attributes -> 3 Tailwind @theme mapping. */
+@import "tailwindcss";
+@import "./fonts-plex.css";
+@import "./primitives.css";
+@import "./palettes/sova.css";
+@import "./palettes/geist.css";
+@import "./palettes/once.css";
+@import "./sets.css";
+@import "./theme.css";
+@import "./base.css";
