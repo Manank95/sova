@@ -6,7 +6,7 @@ import { exposureBar, themeDetail, themeRow } from "./intelFixtures";
 
 // Themes (M2): the list, one theme, and the admin's merge.
 
-const list = (items = [themeRow()]): ThemesOut => ({ status: "active", as_of: "2026-12-20T06:00:00Z", items, delayed_until: null, notes: [] });
+const list = (items = [themeRow()]): ThemesOut => ({ status: "active", as_of: "2026-12-20T06:00:00Z", items, total: items.length, delayed_until: null, notes: [] });
 
 const check = (patch: Partial<MergeCheck> = {}): MergeCheck => ({ allowed: true, blocked_by: null, drop_open_calls: 0, drop_linked_positions: 0, drop_pending_buys: 0, ...patch });
 

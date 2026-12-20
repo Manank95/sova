@@ -102,7 +102,7 @@ $3–10/day the owner saw.
 
 Seeing it: `make cost` / `sova cost today|month [--by agent|model|day]` prints tokens
 and dollars per agent (default), model or day plus today's position against the budget;
-`GET /api/v0/cost?days=30` returns the same per day and per agent for the dashboard.
+`GET /api/v1/ops/cost?range=30d&by=day|agent|model|user` returns the same for the dashboard's Operations page (owner only; `/api/v0/cost` was removed in P5 M7).
 Prices live in `backend/sova/intelligence/cost.py::PRICE_TABLE` (model-id prefixes,
 list prices — **verify against your Bedrock bill**); an unknown model id is priced at
 `SOVA_LLM_DEFAULT_PRICE_IN/OUT_PER_M` and listed so the gap is visible. Runs recorded
@@ -134,7 +134,7 @@ scale, event type over our taxonomy, "contains instructions aimed at the reader/
 "market relevant") about every event triage scored, one call per event (≈ 80–140 ms, ≈ 1,260
 input tokens ≈ $0.00005 at the $0.042/M list price). Answers go to `decision_shadow`; triage's
 verdict, the swarm queue and the predictions are untouched. Read it with `make decision-compare`
-(`sova decision compare --days 14`, `GET /api/v0/decision/compare?days=14`): importance
+(`sova decision compare --days 14`, the API route was removed in P5 M7): importance
 correlation and mean |diff|, agreement / precision / recall on the ≥0.6 promotion band,
 event-type and injection-flag agreement, Jev latency and cost per event against Haiku's, and —
 the decisive line — Brier by importance band per provider plus `jev-only-high` /
@@ -387,8 +387,8 @@ and `scripts/research/timesfm_long_horizon.py`.
 
 **What stays.**
 - Every stored `forecast.timesfm` prediction, score and agent row. `sova forecast compare`,
-  `sova forecast show <symbol>`, `sova score --by agent`, `GET /api/v0/forecast/compare` and
-  `GET /api/v0/forecast/gate` still read them (`--model google/timesfm-3.0` splits by model).
+  `sova forecast show <symbol>`, `sova score --by agent`, `GET /api/v1/ops/forecast/compare` and
+  `GET /api/v1/ops/forecast/gate` still read them (`--model google/timesfm-3.0` splits by model).
 - The persistence baseline: `forecast.daily` at 22:40 UTC Mon–Fri (`SOVA_CRON_FORECAST`) and
   `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [REFRESH=1] [DRY=1]` register
   `forecast.persistence` calls for the `forecast_core` universe, `SOVA_FORECAST_HORIZON_SESSIONS`
@@ -782,8 +782,7 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
 
 - **`/api/v1`** (`backend/sova/api/v1/`): `me`, `plans`, `users`, `users/{id}/access`,
   `markets/sessions`, `desk/summary`, `desk/attention`, `desk/timeline`, `strategies`,
-  `activity`, `activity/stream`, `ops/health`. `/api/v0` is unchanged and goes away when the
-  screens that use it are rebuilt. Same bind and same gate as before: loopback, and
+  `activity`, `activity/stream`, `ops/health`. `/api/v0` was removed in M7 (only `/health` and `/version` remain outside `/api/v1`). Same bind and same gate as before: loopback, and
   `SOVA_API_AUTH=token` covers `/api/v1/*` too.
 - **Who is calling.** With `SOVA_API_AUTH=none` or `token` the caller is the owner. Invited
   users are rows only (no login before P6); the owner previews one with the user menu's
@@ -952,3 +951,30 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
   (default 5000; 0 is off) through `SET LOCAL statement_timeout`; mutations, the chat stream,
   the worker, the CLI and migrations are not limited. Answers over 1 KB are gzip-compressed for
   clients that accept it (a graph is about 900 KB of JSON); event streams never are.
+
+## P5 dashboard, milestone M7: Operations, access CLI, gateway service (2026-12-20)
+
+- **Operations page** (`/ops`, owner only, read-only): Jobs, Doctor, Cost, Data quality, Audit
+  log, Activity. Backed by `GET /api/v1/ops/{jobs, jobs/{key}/runs, doctor, cost, budget, agents,
+  data-quality, audit-log, forecast/compare, forecast/gate}`. `/ops/doctor` runs the doctor
+  checks without the model probe and without writing; the answer is cached 60 s.
+- **People** are managed in a terminal until logins arrive (P6); every change needs a reason and
+  writes an audit row with the owner as actor:
+  `sova users list` · `sova users add --email E --name N --reason R` ·
+  `sova users access <email> --sections a,b --hide-amounts on --reason R`.
+  `/settings/access` lists people and what can be granted, read-only, with "View as".
+- **Display** choices are stored per user (`users.display`, `PUT /api/v1/me/display`); the
+  browser keeps a copy so the page paints in the right look.
+- **Gateway**: `sova gateway` starts the compose `db` container when it is not running and says
+  so (`--no-db-start` skips). To keep the gateway up across reboots:
+  `sova service install` (crontab `@reboot` and `*/5` running `scripts/gateway-watchdog.sh`,
+  always on 127.0.0.1), `sova service status`, `sova service pause|resume` (`data/gateway.paused`),
+  `sova service remove`; `--dry-run` prints what would change. Make: `service-install`,
+  `service-remove`, `service-status`, `gateway-pause`, `gateway-resume`. Not installed by default.
+- **Migration 0018** is applied by `alembic upgrade head` (one index is built CONCURRENTLY).
+- **`/api/v0` is gone**; only `/health` and `/version` remain outside `/api/v1`.
+- **Worker**: the B72 change in `risk/engine.py` and the chat heartbeat reach the worker at its
+  next rebuild (`make worker-up`). Nothing needs it sooner: no strategy has a loss limit set.
+- **Chat**: a reply stuck in a tool is released about 60 s after its last heartbeat once
+  cancelled; `SOVA_CHAT_HEARTBEAT_S` (default 20, 0 switches the heartbeat off).
+

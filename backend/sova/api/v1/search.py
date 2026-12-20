@@ -16,6 +16,18 @@ searched at all, so the result never confirms that something exists there.
 | event       | title substring (trigram index, 0011)     | news               |
 | source      | feed name or kind                         | news               |
 | report      | kind, date, market or title               | reports (+ kinds)  |
+| memory      | the caller's own notes, by text           | admin, HTTP only   |
+| skill       | key, name, or the active version's text   | admin, HTTP only   |
+| proposal    | summary or the agent's reason             | admin, HTTP only   |
+| audit       | action prefix, object id, a pasted row id | admin, HTTP only,  |
+|             |                                           | when named in      |
+|             |                                           | `kinds` or the     |
+|             |                                           | query is a number  |
+
+The last four (P5 M7, plan §6.8) are searched only for an admin acting as themselves -
+never for an invited user, never while previewing one - and only when the caller asks for
+them (`admin_kinds=True`: the `/search` route does, the chat and MCP `search` tool does
+not, so a model's search does not start reading the audit log or the owner's notes).
 
 Each hit carries the ref its page opens: a theme, prediction or event by id, a source by
 name, a report as `<kind>/<date>` (the path after `/reports/`, with `?market=` when the
@@ -66,14 +78,19 @@ SECTION = {
     "report": "reports",
 }
 ADMIN_KINDS = ("agent", "job")
+# Review and audit rows: an admin as themselves, and only on request (module docstring).
+OWNER_KINDS = ("memory", "skill", "proposal", "audit")
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
 MAX_QUERY = 80
 TRIGRAM_MIN = 3  # a trigram index cannot serve a shorter substring
 
 
-def allowed_kinds(p: Principal) -> list[str]:
-    return [k for k in KINDS if (p.is_admin if k in ADMIN_KINDS else p.can_see(SECTION[k]))]
+def allowed_kinds(p: Principal, admin_kinds: bool = False) -> list[str]:
+    out = [k for k in KINDS if (p.is_admin if k in ADMIN_KINDS else p.can_see(SECTION[k]))]
+    if admin_kinds and p.is_admin and not p.viewing_as:
+        out.extend(OWNER_KINDS)
+    return out
 
 
 def _like(q: str) -> str:
@@ -81,12 +98,26 @@ def _like(q: str) -> str:
     return q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _hit(kind: str, ident, label: str, sublabel: str = "", flagged: bool = False) -> SearchHit:
+def _hit(
+    kind: str,
+    ident,
+    label: str,
+    sublabel: str = "",
+    flagged: bool = False,
+    model_written: bool = False,
+    subkind: str | None = None,
+    status: str | None = None,
+    at: datetime | None = None,
+) -> SearchHit:
     return SearchHit(
         label=(label or "")[:200],
         sublabel=(sublabel or "")[:200],
         ref=ChainRef(kind=kind, id=str(ident)),
         needs_human_review=flagged,
+        model_written=model_written,
+        subkind=subkind,
+        status=status,
+        at=at,
     )
 
 
@@ -344,6 +375,185 @@ def _reports(p: Principal, settings: Settings, q: str, n: int) -> list[SearchHit
     return hits
 
 
+def _memories(session: Session, p: Principal, q: str, n: int) -> list[SearchHit]:
+    """The caller's own notes that are live or waiting (proposed, active), by text. A
+    note's text is the owner's or an agent's proposal: a label, never an instruction."""
+    import uuid
+
+    from sova.models import Memory
+
+    rows = session.execute(
+        select(Memory)
+        .where(
+            Memory.user_id == uuid.UUID(p.user.id),
+            Memory.status.in_(("proposed", "active")),
+            Memory.text.ilike(f"%{_like(q)}%", escape="\\"),
+        )
+        .order_by(Memory.created_at.desc(), Memory.id)
+        .limit(n)
+    ).scalars()
+    return [
+        _hit(
+            "memory",
+            m.id,
+            m.text,
+            f"{m.kind} · {m.scope} · {m.status}",
+            model_written=m.created_by_kind == "agent",
+            subkind=m.kind,
+            status=m.status,
+        )
+        for m in rows
+    ]
+
+
+def _skills(session: Session, q: str, n: int) -> list[SearchHit]:
+    """By key or name, then by the text of the ACTIVE version."""
+    from sova.models import Skill, SkillVersion
+
+    pat = f"%{_like(q)}%"
+    named = or_(Skill.key.ilike(pat, escape="\\"), Skill.name.ilike(pat, escape="\\"))
+    in_text = (
+        select(1)
+        .where(
+            SkillVersion.skill_id == Skill.id,
+            SkillVersion.status == "active",
+            SkillVersion.content.ilike(pat, escape="\\"),
+        )
+        .exists()
+    )
+    rows = session.execute(
+        select(Skill.key, Skill.name, named.label("named"))
+        .where(or_(named, in_text))
+        .order_by(case((named, 0), else_=1), Skill.key)
+        .limit(n)
+    ).all()
+    return [
+        _hit("skill", r.key, r.key, r.name if r.named else f"{r.name} · in the active text")
+        for r in rows
+    ]
+
+
+def _proposals(session: Session, q: str, n: int) -> list[SearchHit]:
+    from sova.models import Proposal
+
+    pat = f"%{_like(q)}%"
+    rows = session.execute(
+        select(Proposal.id, Proposal.summary, Proposal.kind, Proposal.status, Proposal.created_at)
+        .where(
+            or_(Proposal.summary.ilike(pat, escape="\\"), Proposal.reason.ilike(pat, escape="\\"))
+        )
+        .order_by(Proposal.created_at.desc(), Proposal.id)
+        .limit(n)
+    ).all()
+    return [
+        _hit(
+            "proposal",
+            r.id,
+            r.summary,  # drafted by an agent, always
+            f"{r.kind} · {r.status}",  # when: `at`, formatted by the screen
+            model_written=True,
+            subkind=r.kind,
+            status=r.status,
+            at=r.created_at,
+        )
+        for r in rows
+    ]
+
+
+AUDIT_ACTIONS_MAX = 40  # actions one prefix may expand to
+
+
+def _distinct(session: Session, column: str) -> list[str]:
+    """The distinct values of an indexed leading column of `audit_log`, read by hopping
+    along its index (one probe per value: a few dozen), not by reading the table."""
+    from sqlalchemy import text
+
+    assert column in ("action", "object_type")
+    return [
+        row[0]
+        for row in session.execute(
+            text(
+                f"WITH RECURSIVE seen(v) AS ("
+                f" (SELECT {column} FROM audit_log WHERE {column} IS NOT NULL"
+                f"  ORDER BY {column} LIMIT 1)"
+                f" UNION ALL"
+                f" SELECT (SELECT {column} FROM audit_log WHERE {column} > seen.v"
+                f"  ORDER BY {column} LIMIT 1) FROM seen WHERE seen.v IS NOT NULL"
+                f") SELECT v FROM seen WHERE v IS NOT NULL"
+            )
+        )
+    ]
+
+
+def audit_wanted(q: str, kinds: tuple[str, ...] | None) -> bool:
+    """The audit log is searched when the caller names the kind, or when the query looks
+    like a pasted row id; not on every keystroke of an ordinary search."""
+    return (kinds is not None and "audit" in kinds) or (q.isdigit() and len(q) <= 18)
+
+
+def _audit(session: Session, q: str, n: int) -> list[SearchHit]:
+    """The newest audit rows whose action STARTS WITH `q`, whose object id IS `q`, or -
+    when `q` is a number - the row with that id (a pasted row id). Every branch is served
+    by an index: the actions that start with `q` are picked from the distinct actions
+    (`_distinct`), then read through `ix_audit_log_action_ts`; an object id through
+    `ix_audit_log_object` with the distinct object types; a row id through the primary
+    key. No pattern is matched against the table (it was a sequential scan of every row
+    on every query)."""
+    from sova.api.v1.ops import flagged_objects
+    from sova.models import AuditLog
+
+    columns = (
+        AuditLog.id,
+        AuditLog.ts,
+        AuditLog.actor_kind,
+        AuditLog.actor_id,
+        AuditLog.action,
+        AuditLog.object_type,
+        AuditLog.object_id,
+    )
+    newest = (AuditLog.ts.desc(), AuditLog.id.desc())
+    found: dict[int, object] = {}
+    needle = q.lower()
+    actions = [a for a in _distinct(session, "action") if a.lower().startswith(needle)]
+    if actions:
+        for r in session.execute(
+            select(*columns)
+            .where(AuditLog.action.in_(actions[:AUDIT_ACTIONS_MAX]))
+            .order_by(*newest)
+            .limit(n)
+        ):
+            found[r.id] = r
+    types = _distinct(session, "object_type")
+    if types:
+        for r in session.execute(
+            select(*columns)
+            .where(AuditLog.object_type.in_(types), AuditLog.object_id == q)
+            .order_by(*newest)
+            .limit(n)
+        ):
+            found[r.id] = r
+    if q.isdigit() and len(q) <= 18:
+        for r in session.execute(select(*columns).where(AuditLog.id == int(q))):
+            found[r.id] = r
+    rows = sorted(found.values(), key=lambda r: (r.ts, r.id), reverse=True)[:n]
+    marked = flagged_objects(session, [(r.object_type, r.object_id) for r in rows])
+    return [
+        _hit(
+            "audit",
+            r.id,
+            " · ".join(
+                x
+                for x in (r.action, f"{r.object_type}:{r.object_id}" if r.object_type else "")
+                if x
+            ),
+            f"#{r.id} · {r.actor_id or r.actor_kind}",  # when: `at`
+            flagged=(r.object_type, r.object_id) in marked,
+            at=r.ts,
+        )
+        for r in rows
+    ]
+
+
 def search(
     session: Session,
     p: Principal,
@@ -351,11 +561,15 @@ def search(
     q: str,
     kinds: tuple[str, ...] | None = None,
     limit: int = DEFAULT_LIMIT,
+    *,
+    admin_kinds: bool = False,
 ) -> SearchOut:
     q = " ".join((q or "").split())[:MAX_QUERY]
     n = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
-    allowed = allowed_kinds(p)
+    allowed = allowed_kinds(p, admin_kinds)
     wanted = [k for k in allowed if kinds is None or k in kinds]
+    if "audit" in wanted and not audit_wanted(q, kinds):
+        wanted.remove("audit")  # not searched, so not listed as searched
     out = SearchOut(q=q, groups=[], searched=wanted)
     if not q:
         return out
@@ -375,6 +589,10 @@ def search(
             "event": lambda: _events(session, q, n, cutoff),
             "source": lambda: _sources(session, q, n),
             "report": lambda: _reports(p, settings, q, n),
+            "memory": lambda: _memories(session, p, q, n),
+            "skill": lambda: _skills(session, q, n),
+            "proposal": lambda: _proposals(session, q, n),
+            "audit": lambda: _audit(session, q, n),
         }[kind]()
         if hits:
             out.groups.append(SearchGroup(kind=kind, hits=hits))

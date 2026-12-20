@@ -112,6 +112,9 @@ export function ChatUiProvider({ me, children }: { me: Me; children: ReactNode }
 /** From here the dock sits beside the page instead of over it (plan §6.7). */
 export const DOCKED = "(min-width: 1440px)";
 
+/** Below this the open dock covers the whole screen and is a modal dialog (plan §6.7, M7). */
+export const MODAL_CHAT = "(max-width: 1023px)";
+
 /** True while the dock is open beside the page and takes its width: a page with a wide
  * layout lays itself out on what is left. */
 export function useDockedChat(): boolean {

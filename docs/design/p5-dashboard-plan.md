@@ -951,7 +951,7 @@ scripts; the full-screen chat dock under 1024 px is not modal (M7 phone pass); a
 over 150 s inside one tool can be marked abandoned (its late finish is harmless; a real fix
 needs a heartbeat column). Open items are in the ledger as B71-B73.
 
-## M7 plan (inventory 2026-12-20; nothing built yet)
+## M7 plan (inventory 2026-12-20; built the same day, see "M7 as built")
 
 What exists already: every Display set of §7.4 (mode, three palettes, fonts, radius, density,
 ticker; `SettingsDisplay.tsx`), stored in `localStorage` only; view-as end to end (header,
@@ -1023,6 +1023,69 @@ Dashboard half (`dashboard/**`):
 Then a fresh-context verifier per half with the standing checklist (portfolio scoping, amounts
 in free text, numbers against the ledger, each control read to the end, nothing written or left
 running) plus lessons/0034's sibling-path rule, gates, screenshots, docs, lesson, commit.
+
+## M7 as built (2026-12-20)
+
+Built by one agent per half, each half then read by a fresh-context verifier (backend: no
+must-fix, 10 should-fixes; dashboard and the late backend additions: no must-fix, 15
+should-fixes; all fixed with tests except the two items under "Left open"). Gates run by the
+lead after the last change: 1,681 backend tests, `make lint`, `make dash-check` (423 tests,
+contrast, token lint, first load 179.4 of 180 KB). Not pushed.
+
+Backend:
+- **Migration 0018** (applied on the dev database): `users.display`; `chat_sessions.read_untrusted_at`
+  (the session taint now reads this column, stamped where tool calls are stored; marking a tool
+  untrusted later needs a backfill); `chat_messages.heartbeat_at`; `memories.scope` default
+  `chat`; indexes on `memories.supersedes_id`, running chat messages and `audit_log (action, ts)`
+  (built CONCURRENTLY). No vector index (B75).
+- **Access**: `GET /access/options`; `sova users list|add|access` (same service functions as the
+  API, owner as actor, `--reason` required). No user, grant or plan edit routes (P6).
+- **Display**: `Me.display` and `PUT /me/display` (own row, 403 under view-as, not audited, values
+  checked against the shipped sets; a test compares them with `dashboard/src/theme/sets.ts`).
+- **Operations** (all owner-only reads): `/ops/jobs` (31 jobs; a multi-agent job shows the worst
+  status of its newest runs, the pass's start and duration, and which jobs share an agent),
+  `/ops/jobs/{key}/runs`, `/ops/doctor` (no model probe, writes nothing, cached 60 s),
+  `/ops/cost` (`by=agent|model|day|user`), `/ops/budget` (with the server's own sentence for what
+  a spent hard-stop budget does), `/ops/agents`, `/ops/data-quality` (bar gaps with the session
+  date in the exchange's zone, splits, calendars, call coverage), `/ops/audit-log` (filters,
+  keyset paging on `(ts, id)`, the injection flag on rows that are or rest on a flagged event,
+  truncation named in a field, a row read by id returned whole), `/ops/forecast/compare|gate`.
+- **Search**: owner-only kinds `memory`, `skill`, `proposal`, `audit` (never for an invited user,
+  under view-as, or from the chat / MCP search tool). `audit` is searched only when asked for
+  (`@` in the palette) or when the query is a row number, through the indexes.
+- **Chat**: a heartbeat keeps a turn inside a slow tool from being swept; it stops on cancel
+  (worst case about 60 s after the last beat, never before 150 s from the start; 270 s with no
+  cancel). `ChatMessageOut.alive` uses the sweep's own rule. `PATCH /chat/sessions/{id}` renames;
+  create, rename and the first-message title share one cleaner.
+- **B72**: the loss-limit denominator is base plus the live tilt, clamped to the owner's bounds,
+  before scaling to the budget (so it does not move with the reserve). `target_pct` is the base
+  on every screen; `StrategyRow.effective_pct` sits beside it. Sizing is unchanged. The risk
+  engine side takes effect when the worker image is next rebuilt.
+- **Gateway**: `sova gateway` starts the `db` container when it is not running (`--no-recreate`;
+  `--no-db-start` skips); `sova service install|remove|status|pause|resume [--dry-run]` manages
+  `scripts/gateway-watchdog.sh` in the crontab (`@reboot`, `*/5`, 127.0.0.1 fixed, pause file).
+  Not installed on this host: the owner runs `sova service install`.
+- **`/api/v0` removed**; `/health` and `/version` stay. `access.within_quota` was deleted: the
+  locked checks in `begin_turn` and `queue_swarm` are the only enforcement of the caps.
+- `GET /themes` takes `limit` and returns `total`.
+
+Dashboard:
+- **Operations** (`/ops`, lazy, owner acting as themselves): Jobs (cards under 1024 px, run
+  history drawer), Doctor, Cost against the budget, Data quality, Audit log, Activity. Read-only;
+  times say "your time" beside the UTC cron.
+- **Settings**: Display is loaded from and saved to the server, `localStorage` stays the
+  before-paint cache, an unsaved choice is retried on the next load, locked under view-as.
+  Access is a read-only listing with the three `sova users` commands and "View as".
+- **Palette**: palette, font and density entries; the owner's `@` prefix searches the audit log;
+  the new hits open the job history, the audit row or the Review tab; model-written hits say so.
+- **Phone pass**: modal chat dock under 1024 px, 50 cards at a time, wrapped values left-aligned,
+  chat rename, "still writing" and an abandoned-reply state.
+
+Left open: the Calls scoreboard beside the docked chat at 1440 px still clips the header and
+second line of "Followed" (the P&L figure shows; B76); the gateway log is rotated only when the
+watchdog starts a gateway (B77). Not checked: a real crontab install, a gateway under the
+watchdog, the real `docker compose up` path, view-as on the live book (one user), focus order in
+a real browser.
 
 ## 14. Still open for the owner
 

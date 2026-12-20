@@ -383,8 +383,11 @@ def list_themes(
     status: str = "active",
     q: str | None = None,
     now: datetime | None = None,
+    limit: int | None = None,
 ) -> ThemesOut:
-    """Tracked themes, active first then most recent event first (the CLI's order)."""
+    """Tracked themes, active first then most recent event first (the CLI's order).
+    `limit` keeps the first that many in that order; `total` is how many matched, so a
+    cut list says it is one. The rows of the themes left out are not built."""
     now = now or datetime.now(UTC)
     cutoff = visible_before(p, now)
     stmt = select(Theme).options(defer(Theme.embedding))
@@ -403,11 +406,15 @@ def list_themes(
     )
     if needle and cutoff is not None:
         themes = matching(session, themes, needle, cutoff)
+    total = len(themes)
+    if limit is not None:
+        themes = themes[: max(1, int(limit))]
     notes: list[str] = []
     return ThemesOut(
         status=status,  # type: ignore[arg-type]
         as_of=now,
         items=_rows(session, p, themes, now, notes),
+        total=total,
         delayed_until=cutoff,
         notes=notes,
     )

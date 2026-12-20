@@ -187,7 +187,7 @@ export default function GraphPage() {
       <Toolbar search={search} data={data} set={set} onPick={start} />
       {!canStart && (
         <EmptyState icon="lock" title="This kind of node is not part of your access">
-          Starting from {search.type === "prediction" ? "a call" : search.type === "theme" ? "a theme" : `an ${search.type}`} needs the {START_SECTION[search.type ?? "entity"]} section, which the owner grants in Settings, Access.
+          Starting from {search.type === "prediction" ? "a call" : search.type === "theme" ? "a theme" : `an ${search.type}`} needs the {START_SECTION[search.type ?? "entity"]} section, which the owner grants with the sova users access command (in a terminal).
         </EmptyState>
       )}
       {canStart && isPending && <SkeletonRows rows={6} label="Loading the graph" />}

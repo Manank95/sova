@@ -7,8 +7,16 @@ import { statusLook } from "./strategyStatus";
 
 const pct = (value: number | null | undefined, digits = 0) => (typeof value === "number" ? formatPct(value, digits) : "none");
 
+/** The figure the bucket is sized from (the base target plus the allocator's live tilt, inside
+ * the bounds), when the server gives one and it is not the base target itself. */
+function effectiveOf(row: StrategyRow): number | null {
+  const { target_pct: target, effective_pct: effective } = row;
+  return typeof effective === "number" && typeof target === "number" && Math.abs(effective - target) >= 0.05 ? effective : null;
+}
+
 function allocationLabel(row: StrategyRow): string {
-  return `Target ${pct(row.target_pct)} within ${pct(row.min_pct)} to ${pct(row.max_pct)}, ${pct(row.used_pct, 1)} in use`;
+  const effective = effectiveOf(row);
+  return `Target ${pct(row.target_pct)} within ${pct(row.min_pct)} to ${pct(row.max_pct)}${effective === null ? "" : `, ${pct(effective, 1)} effective after the allocator's tilt`}, ${pct(row.used_pct, 1)} in use`;
 }
 
 function Name({ row }: { row: StrategyRow }) {
@@ -26,7 +34,7 @@ function Name({ row }: { row: StrategyRow }) {
             </Badge>
           ))}
         </span>
-        <span className="max-w-44 truncate text-muted xl:max-w-52" title={row.name}>
+        <span className="max-w-[min(100%,70vw)] truncate text-muted sm:max-w-44 xl:max-w-52" title={row.name}>
           {row.name}
         </span>
       </span>
@@ -43,6 +51,8 @@ function Allocation({ row }: { row: StrategyRow }) {
       {typeof row.target_pct === "number" ? (
         <span className="flex flex-col whitespace-nowrap">
           <span>{pct(row.target_pct)} target</span>
+          {/* The owner's base target stays; the tilted figure is added beside it, labelled. */}
+          {effectiveOf(row) !== null && <span data-effective>{pct(effectiveOf(row), 1)} effective</span>}
           <span className="text-muted">{pct(row.used_pct, 1)} used</span>
         </span>
       ) : (

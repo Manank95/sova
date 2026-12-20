@@ -32,6 +32,9 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="invited")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = created_at_col()
+    # The person's Display choices (P5 M7, migration 0018): {mode, palette, font, radius,
+    # density, ticker}; NULL until they save any. Looks only, never a permission.
+    display: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     __table_args__ = (CheckConstraint("role IN ('owner','invited')", name="role"),)
 

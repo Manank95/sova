@@ -409,21 +409,34 @@ def test_cost_cli_prints_rows_total_and_budget(db_session, capsys, monkeypatch):
 
 @requires_db
 def test_cost_endpoint_shape():
+    """`GET /api/v1/ops/cost` (it replaced `/api/v0/cost` in P5 M7): admin, read only."""
     from fastapi.testclient import TestClient
 
     from sova.api.main import app
 
-    resp = TestClient(app).get("/api/v0/cost?days=3")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["days"] == 3
-    assert {"since", "until", "total_usd", "today_usd", "budget_usd", "hard_stop"} <= set(body)
-    assert isinstance(body["by_day"], list) and isinstance(body["by_agent"], list)
-    assert body["today_usd"] <= body["total_usd"] + 1e-9
-    for row in body["by_day"]:
-        assert {"key", "runs", "input", "output", "cache_read", "cache_write", "cost_usd"} <= set(
-            row
-        )
+    client = TestClient(app)
+    assert client.get("/api/v0/cost?days=3").status_code == 404
+    by_day = client.get("/api/v1/ops/cost?range=7d&by=day")
+    assert by_day.status_code == 200
+    body = by_day.json()
+    assert body["range"] == "7d" and body["by"] == "day"
+    assert {"since", "until", "total_usd", "runs", "rows", "unknown_models"} <= set(body)
+    for row in body["rows"]:
+        assert {
+            "key",
+            "label",
+            "runs",
+            "input",
+            "output",
+            "cache_read",
+            "cache_write",
+            "cost_usd",
+        } <= set(row)
+    today = client.get("/api/v1/ops/cost").json()
+    assert today["range"] == "today" and today["by"] == "agent"
+    assert today["total_usd"] <= body["total_usd"] + 1e-9
+    assert client.get("/api/v1/ops/cost?range=year").status_code == 422
+    assert client.get("/api/v1/ops/cost?by=nothing").status_code == 422
 
 
 # ------------------------------------------------------------------ Haiku 5.x rows

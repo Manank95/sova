@@ -10,7 +10,8 @@ function Leaf({ value }: { value: Json }): ReactNode {
   if (value === null || value === undefined) return <span className="text-muted">not set</span>;
   if (typeof value === "boolean") return value ? "yes" : "no";
   if (typeof value === "number") return String(value);
-  if (typeof value === "string") return value === "" ? <span className="text-muted">empty</span> : value;
+  // A stored string can carry a direction override; isolated, it cannot reorder what is beside it.
+  if (typeof value === "string") return value === "" ? <span className="text-muted">empty</span> : <bdi>{value}</bdi>;
   return JSON.stringify(value);
 }
 
@@ -40,7 +41,17 @@ export function KeyValueTree({ value, label }: KeyValueTreeProps) {
               ) : Array.isArray(item) && !scalarList(item) ? (
                 <KeyValueTree value={Object.fromEntries(item.map((entry, index) => [String(index + 1), entry]))} />
               ) : Array.isArray(item) ? (
-                item.length === 0 ? <span className="text-muted">none</span> : item.map((entry) => String(entry)).join(", ")
+                item.length === 0 ? (
+                  <span className="text-muted">none</span>
+                ) : (
+                  // Each entry isolated: one with a direction override cannot reverse the next.
+                  item.map((entry, index) => (
+                    <span key={index}>
+                      {index > 0 && ", "}
+                      <bdi>{String(entry)}</bdi>
+                    </span>
+                  ))
+                )
               ) : (
                 <Leaf value={item} />
               )}

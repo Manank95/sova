@@ -62,7 +62,7 @@ export default function Chain({ target }: { target: ChainRef }) {
   if (!allowed) {
     return (
       <EmptyState compact icon="lock" title={`This ${noun} is not part of your access`}>
-        Opening it needs the {needs} section, which the owner grants in Settings, Access.
+        Opening it needs the {needs} section, which the owner grants with the sova users access command (in a terminal).
       </EmptyState>
     );
   }

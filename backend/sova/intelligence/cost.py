@@ -308,6 +308,9 @@ def month_start(now: datetime | None = None) -> datetime:
     return day_start(now).replace(day=1)
 
 
+SHARED_USER = "shared"  # `spend(by="user")`: runs with no user (the engine's own)
+
+
 @dataclass
 class SpendRow:
     key: str
@@ -366,10 +369,12 @@ def spend(
     settings: Settings | None = None,
 ) -> SpendReport:
     """Priced LLM usage from agent_runs started in [since, until), grouped by
-    `by` = agent (agents.key) | model | day (UTC date). Parent runs whose children
-    carry usage are skipped so a swarm is counted once."""
-    if by not in ("agent", "model", "day"):
-        raise ValueError(f"by must be agent|model|day, got {by!r}")
+    `by` = agent (agents.key) | model | day (UTC date) | user (`agent_runs.user_id`, the
+    metered user of a chat turn; `SHARED_USER` for the shared engine's runs, which belong
+    to nobody). Parent runs whose children carry usage are skipped so a swarm is counted
+    once."""
+    if by not in ("agent", "model", "day", "user"):
+        raise ValueError(f"by must be agent|model|day|user, got {by!r}")
     s = settings or get_settings()
     until = until or datetime.now(UTC)
     rows = session.execute(
@@ -404,6 +409,8 @@ def spend(
                 group = agent_key
             elif by == "model":
                 group = model
+            elif by == "user":
+                group = str(run.user_id) if run.user_id else SHARED_USER
             else:
                 group = run.started_at.astimezone(UTC).date().isoformat()
             row = groups.setdefault(group, SpendRow(group))

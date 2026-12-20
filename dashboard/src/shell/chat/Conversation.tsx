@@ -84,18 +84,24 @@ function useEndAnnouncement(id: string | null, last: LiveTurn | undefined): { ke
   return said;
 }
 
+/** How often a conversation with a reply being written elsewhere is read again. A test may shorten it. */
+export const stillWriting = { pollMs: 3000 };
+
 interface ConversationProps {
   /** Runs after a citation opened something, so a dock that covers the page can close. */
   onNavigate?: (target: RefTarget) => void;
   /** False on the chat page itself: there is no other page on screen to describe. */
   pageContext?: boolean;
+  /** False while the dock is closed: it stays mounted, but nothing is re-read for a
+   * conversation nobody is looking at. */
+  shown?: boolean;
 }
 
 /**
  * The open conversation: its transcript, the composer and the spend line. The dock and the
  * /chat page both show this, from the same store, so a reply in flight is the same in both.
  */
-export function Conversation({ onNavigate, pageContext = true }: ConversationProps) {
+export function Conversation({ onNavigate, pageContext = true, shown = true }: ConversationProps) {
   const { store, state } = useChat();
   const ui = useChatUi();
   const id = state.activeId;
@@ -133,6 +139,21 @@ export function Conversation({ onNavigate, pageContext = true }: ConversationPro
   const confirmLaunch = useStable((token: string) => void send("Confirmed: queue the research you asked to launch.", undefined, token));
   const announced = useEndAnnouncement(id, last);
   const stored = session.data?.items ?? [];
+  // "Still writing": the server holds a reply that is being written and this tab is not the
+  // one reading it (another tab, or this page was reloaded mid-reply). Nothing streams here,
+  // so the stored conversation is read again every few seconds until the reply is closed.
+  // The server says whether a running reply is alive (`ChatMessageOut.alive`, the rule its own
+  // sweep uses). Alive: keep re-reading. Not alive: its process went away; the reply is shown
+  // as stopped and nothing is re-read (the next message closes it on the server).
+  const running = id !== null && !busy ? stored.find((message) => message.role === "assistant" && message.status === "running") : undefined;
+  const writingElsewhere = running !== undefined && running.alive;
+  useEffect(() => {
+    if (!writingElsewhere || id === null || !shown) return;
+    // Shown again after a while closed: read at once, then on the interval.
+    void store.reread(id);
+    const timer = setInterval(() => void store.reread(id), stillWriting.pollMs);
+    return () => clearInterval(timer);
+  }, [writingElsewhere, id, store, shown]);
   const empty = stored.length === 0 && live.length === 0;
 
   return (
@@ -173,6 +194,11 @@ export function Conversation({ onNavigate, pageContext = true }: ConversationPro
         {/* A new node per turn, so the same words are announced again for the next reply. */}
         {announced && <span key={announced.key}>{announced.text}</span>}
       </p>
+      {writingElsewhere && (
+        <p data-writing-elsewhere className="m-0 border-t border-line px-pad py-1 text-data text-muted">
+          A reply to this conversation is still being written. A message sent now is refused until it finishes; what you typed is handed back.
+        </p>
+      )}
       <Composer busy={busy} stopping={last?.end === "stopping"} starting={id === null && busy} empty={empty} context={pageContext ? context : null} focusKey={ui.asked} onSend={(text, sent) => send(text, sent)} onStop={() => id && last && isOpen(last) && store.stop(id)} />
       <UsageFooter />
     </div>

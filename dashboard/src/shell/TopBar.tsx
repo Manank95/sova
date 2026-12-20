@@ -9,6 +9,7 @@ import { useChatUi } from "./chat/ChatUi";
 import { useMe } from "./MeContext";
 import { useOpenNotes, useOpenProposals, useStagedSkillVersions } from "./proposals/useOpenProposals";
 import { SessionRibbon } from "./SessionRibbon";
+import { displayLockReason } from "./useDisplaySync";
 import { UserMenu } from "./UserMenu";
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
@@ -115,6 +116,10 @@ export function TopBar({ feed, onSearch }: TopBarProps) {
   const me = useMe();
   const { theme, setTheme } = useTheme();
   const night = theme.mode === "night";
+  // The mode is part of the Display choice, which is saved to the viewer's own account: off
+  // while someone is previewed, and the button says so.
+  const locked = displayLockReason(me);
+  const modeLabel = night ? "Switch to day" : "Switch to night";
   return (
     <header className="flex min-h-bar flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-surface px-3 py-1">
       <Link to="/" aria-label="Sova, go to the Desk" className="rounded-cell text-title leading-none font-semibold">
@@ -143,8 +148,10 @@ export function TopBar({ feed, onSearch }: TopBarProps) {
         <ChatButton />
         <IconButton
           icon={night ? "sun" : "moon"}
-          label={night ? "Switch to day" : "Switch to night"}
-          onClick={() => setTheme({ mode: night ? "day" : "night" })}
+          label={locked ? `${modeLabel}: not available. ${locked}` : modeLabel}
+          aria-disabled={locked !== null}
+          onClick={() => locked === null && setTheme({ mode: night ? "day" : "night" })}
+          className={locked ? "opacity-50" : undefined}
         />
         <UserMenu />
       </div>

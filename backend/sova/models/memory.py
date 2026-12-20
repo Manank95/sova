@@ -51,8 +51,8 @@ class Memory(Base):
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
-    # No wide default: a row written without a scope is for chat (lessons/0031). The
-    # column's server default is still 'all' (migration 0014); every writer names a scope.
+    # No wide default: a row written without a scope is for chat (lessons/0031); the
+    # column's server default says the same since migration 0018.
     scope: Mapped[str] = mapped_column(String(100), nullable=False, default="chat")
     text: Mapped[str] = mapped_column(String(MEMORY_TEXT_MAX), nullable=False)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="proposed")
@@ -94,4 +94,5 @@ class Memory(Base):
         ),
         CheckConstraint("status <> 'deleted' OR deleted_at IS NOT NULL", name="deleted_at"),
         Index("ix_memories_user_id_status_created_at", "user_id", "status", "created_at"),
+        Index("ix_memories_supersedes_id", "supersedes_id"),
     )

@@ -61,7 +61,7 @@ describe("1. a merge proposal's heading", () => {
 describe("3. turns that never closed", () => {
   it("are not shown twice once a later turn closes and the stored conversation holds them", async () => {
     let asked = 0;
-    const user = (id: string, content: string) => ({ id, role: "user" as const, content, status: "complete" as const, created_at: "2026-12-20T09:00:00Z", refs: [], tool_calls: [] });
+    const user = (id: string, content: string) => ({ id, role: "user" as const, content, status: "complete" as const, created_at: "2026-12-20T09:00:00Z", alive: false, refs: [], tool_calls: [] });
     const reply = (id: string, content: string, status: "complete" | "error") => ({ ...user(id, content), role: "assistant" as const, status });
     const sent = stubApi(CHAT_OWNER, chatApi({
       [MESSAGES]: () => {
@@ -311,7 +311,7 @@ describe("nits", () => {
       q: "ch",
       mode: "text",
       searched: ["agent"],
-      groups: [{ kind: "agent", hits: [{ label: "chat.default", sublabel: "", ref: { kind: "agent", id: "chat.default" }, needs_human_review: false }, { label: "theme.analyst", sublabel: "", ref: { kind: "agent", id: "theme.analyst" }, needs_human_review: false }] }],
+      groups: [{ kind: "agent", hits: [{ label: "chat.default", sublabel: "", ref: { kind: "agent", id: "chat.default" }, needs_human_review: false, model_written: false }, { label: "theme.analyst", sublabel: "", ref: { kind: "agent", id: "theme.analyst" }, needs_human_review: false, model_written: false }] }],
       notes: [],
     };
     stubApi(FAMILY, { "/api/v1/search*": found });

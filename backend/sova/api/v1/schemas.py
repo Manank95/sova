@@ -15,7 +15,7 @@ The dashboard's TypeScript types are generated from these through FastAPI's Open
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -54,6 +54,29 @@ class Capability(BaseModel):
     limits: dict[str, Any] = Field(default_factory=dict)
 
 
+# The Display sets the dashboard ships (dashboard/src/theme/sets.ts). A value outside them
+# is a 422 on write and reads back as "nothing saved".
+DisplayMode = Literal["night", "day"]
+DisplayPalette = Literal["sova", "geist", "once"]
+DisplayFont = Literal["plex", "geist", "system"]
+DisplayRadius = Literal["sharp", "soft", "round"]
+DisplayDensity = Literal["compact", "comfortable"]
+DisplayTicker = Literal["on", "off"]
+
+
+class DisplayPrefs(BaseModel):
+    """One person's Display choices (plan §7.4). Looks only: nothing here grants or hides
+    anything. All six are sent together; the body of `PUT /me/display` and `Me.display`."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: DisplayMode
+    palette: DisplayPalette
+    font: DisplayFont
+    radius: DisplayRadius
+    density: DisplayDensity
+    ticker: DisplayTicker
+
+
 class Me(BaseModel):
     user: UserOut
     is_admin: bool
@@ -68,6 +91,10 @@ class Me(BaseModel):
     # Owner memory (P5 M4): the plan's `agents.memory`, or an admin. While previewing, the
     # previewed person's: their notes are shown read-only.
     memory: bool = False
+    # The saved Display choices of the person AT THE SCREEN (P5 M7), None until they save
+    # any (the browser then keeps its own). While previewing it stays the admin's own:
+    # "view as" changes what is shown, not how the admin's screen looks.
+    display: DisplayPrefs | None = None
 
 
 class PlanOut(BaseModel):
@@ -110,6 +137,39 @@ class AccessPatch(BaseModel):
     plan_key: str | None = None
     overrides: dict[str, CapabilityOverride] | None = None
     reason: str = Field(min_length=3, max_length=500)
+
+
+class GrantableSection(BaseModel):
+    key: str
+    label: str
+    contains: str  # what the section shows, in words
+
+
+class AdminOnlySection(BaseModel):
+    key: str
+    label: str
+    reason: str  # why it cannot be granted
+
+
+class AccessLimits(BaseModel):
+    """The bounds `PATCH /users/{id}/access` validates against, so a form can say them
+    before the request is refused."""
+
+    capabilities: list[str]  # chat, agents, intelligence
+    plans: list[str]  # plan keys that can be assigned (never `owner`)
+    delay_hours_max: int  # intelligence.delay_hours: 0 .. this
+    number_max: int  # any other numeric limit: 0 .. this
+    reason_min: int
+    reason_max: int
+
+
+class AccessOptions(BaseModel):
+    """What an access row can hold (`GET /access/options`, admin)."""
+
+    grantable: list[GrantableSection]
+    admin_only: list[AdminOnlySection]
+    report_kinds: list[str]  # the kinds that exist; `*` is the owner's and is not listed
+    limits: AccessLimits
 
 
 class MutationResult(BaseModel):
@@ -187,7 +247,11 @@ class StrategyRow(BaseModel):
     family: str
     markets: list[str]
     status: str
-    target_pct: float | None
+    target_pct: float | None  # the owner's base target (as on the allocation view)
+    # Base plus the allocator's live tilt, inside the bounds, scaled to the budget: the
+    # figure the bucket is sized from (`StrategyAllocation.effective_pct`; P5 M7, ledger
+    # B72). None when there is no allocation or the allocator cannot say.
+    effective_pct: float | None = None
     min_pct: float | None
     max_pct: float | None
     used_pct: float | None  # exposure as % of portfolio equity
@@ -998,6 +1062,11 @@ SearchKind = Literal[
     "event",
     "source",
     "report",
+    # Admin only (plan §6.8), never for an invited user or while previewing one:
+    "memory",
+    "skill",
+    "proposal",
+    "audit",
 ]
 
 
@@ -1010,8 +1079,23 @@ class SearchHit(BaseModel):
     # after `/reports/`.
     ref: ChainRef
     # An event whose text triage flagged as a possible prompt injection (the hit's label
-    # is that event's headline): mark it. False for every other kind.
+    # is that event's headline): mark it. Also set on an audit hit whose object is such
+    # an event. False for every other kind.
     needs_human_review: bool = False
+    # The label is text a model wrote (a proposal's summary, a note an agent proposed):
+    # show it as such. False for a note the user wrote and for every other kind.
+    model_written: bool = False
+    # The row's own kind and status, as fields (the same words are in `sublabel`): for a
+    # proposal `subkind` is action | param | allocation and `status` is proposed |
+    # accepted | rejected | expired; for a memory `subkind` is preference | decision |
+    # correction | fact and `status` is proposed | active. None for every other kind
+    # (`ref.kind` stays the search kind, as for every hit).
+    subkind: str | None = None
+    status: str | None = None
+    # When the row was written, for the kinds that are a moment: an audit row's time, a
+    # proposal's creation. The screen formats it for the viewer; `sublabel` carries no
+    # time for those kinds. None for every other kind.
+    at: datetime | None = None
 
 
 class SearchGroup(BaseModel):
@@ -1393,6 +1477,9 @@ class ThemesOut(BaseModel):
     status: Literal["active", "dormant", "all"]
     as_of: datetime
     items: list[ThemeRow]
+    # How many themes matched before `limit` cut the list (P5 M7); equals `len(items)`
+    # when no limit was given.
+    total: int = 0
     delayed_until: datetime | None = None
     notes: list[str] = Field(default_factory=list)
 
@@ -1776,6 +1863,22 @@ class ChatMessageOut(BaseModel):
     agent_run_id: str | None = None
     # The owner notes (memory ids) the turn's model calls were shown (P5 M4).
     memory_ids: list[str] = Field(default_factory=list)
+    # P5 M7. `heartbeat_at`: the last proof of life the process running this reply wrote
+    # (None before the first one and for a reply that never ran long enough). `alive`:
+    # for a `running` reply, True while the server would still refuse a new message
+    # because of it and False once the next message would close it as abandoned (the
+    # same rule, `sova.chat.sessions.alive`); always False for any other status. The
+    # screen shows "still writing" from this and never works out a cut-off itself.
+    heartbeat_at: datetime | None = None
+    alive: bool = False
+
+
+class ChatSessionRename(BaseModel):
+    """`PATCH /chat/sessions/{id}`. Plain text: whitespace is collapsed and control and
+    direction characters are removed before the length is checked (1..120)."""
+
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(max_length=2000)
 
 
 class ChatPendingLaunch(BaseModel):
@@ -2620,3 +2723,229 @@ class MapLinksOut(BaseModel):
     unmapped: list[MapUnmapped] = Field(default_factory=list)
     delayed_until: datetime | None = None
     notes: list[str] = Field(default_factory=list)
+
+
+# ------------------------------------------------------------------ operations (P5 M7)
+# Admin only, read only (plan §5 "Operations", §6.5). Error texts, audit values and doctor
+# details can quote fetched text (a feed's error page, a headline inside an exception):
+# they are plain strings for a text renderer, never markup and never instructions.
+class OpsJobRun(BaseModel):
+    run_id: str
+    agent: str  # the `agents.key` the run is recorded under
+    trigger: str
+    status: str  # running | succeeded | failed
+    started_at: datetime
+    finished_at: datetime | None = None
+    seconds: float | None = None
+    error: str = ""  # first 500 characters; may quote fetched text
+    # Why the job did nothing, when its output says so in words (`output.skipped` as a
+    # string). A job that ran and passed over some items stores a NUMBER there instead:
+    # that is `skipped_count`, and is not a skip of the job.
+    skipped: str = ""
+    skipped_count: int | None = None
+    cost_usd: float | None = None
+
+
+class OpsJob(BaseModel):
+    key: str  # the scheduler's job key
+    schedule: str  # crontab, UTC, standard weekday numbering (0/7 = Sunday)
+    # The agent keys its runs are recorded under: usually the job key itself; several
+    # for `intelligence.pass` (one run per step).
+    agents: list[str]
+    # In the running worker's heartbeat. False: this code registers the job but the
+    # worker that is running does not have it (an older image, or no worker).
+    registered: bool
+    next_fire: datetime | None = None
+    # The newest scheduled run of each of `agents` that has one, in the order of `agents`
+    # (the steps of a pass). Runs are recorded per agent, not per job.
+    last_runs: list[OpsJobRun] = Field(default_factory=list)
+    # The one of `last_runs` that says how the job stands: a failed one before a running
+    # one before a succeeded one, the newest among equals. None when it never ran.
+    last_run: OpsJobRun | None = None
+    # The latest pass as a whole: when its earliest step started, and the sum of its
+    # steps' durations (None when it never ran, or while a step is still running).
+    # `last_run.started_at` / `.seconds` are one step's, not the job's.
+    pass_started_at: datetime | None = None
+    pass_seconds: float | None = None
+    # Other job keys that record under the same agent(s): they show the same runs, and a
+    # run cannot be told apart by which of them fired it.
+    shared_with: list[str] = Field(default_factory=list)
+
+
+class OpsJobsOut(BaseModel):
+    as_of: datetime
+    worker: WorkerHealth
+    jobs: list[OpsJob]
+    # Job keys the running worker reports that this code does not register.
+    unknown: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class OpsJobRunsPage(BaseModel):
+    key: str
+    agents: list[str]
+    items: list[OpsJobRun]  # newest first
+    next_cursor: str | None = None
+
+
+DoctorStatus = Literal["OK", "WARN", "FAIL", "SKIP"]
+
+
+class DoctorCheck(BaseModel):
+    name: str
+    status: DoctorStatus
+    detail: str = ""
+    hint: str = ""
+
+
+class OpsDoctorOut(BaseModel):
+    """`sova doctor` as data: the same probes, without the model call (`--llm`) and
+    without the data-directory write test. Kept for `ttl_seconds`."""
+
+    checked_at: datetime
+    cached: bool  # True: this is the stored answer of an earlier request
+    ttl_seconds: int
+    counts: dict[str, int]  # OK / WARN / FAIL / SKIP
+    checks: list[DoctorCheck]
+    notes: list[str] = Field(default_factory=list)
+
+
+CostRange = Literal["today", "7d", "30d", "month"]
+CostBy = Literal["agent", "model", "day", "user"]
+
+
+class OpsCostRow(BaseModel):
+    key: str  # agent key, model id, UTC date, or user id ("shared" = no user)
+    label: str  # the same, or the user's display name
+    runs: int
+    input: int
+    output: int
+    cache_read: int
+    cache_write: int
+    cost_usd: float
+
+
+class OpsCostOut(BaseModel):
+    """Priced model usage from `agent_runs` at list prices (`sova cost`)."""
+
+    range: CostRange
+    by: CostBy
+    since: datetime
+    until: datetime
+    total_usd: float
+    runs: int
+    rows: list[OpsCostRow]
+    unknown_models: list[str] = Field(default_factory=list)  # priced at the default rate
+    note: str = "Priced at list prices; verify against your provider's bill."
+
+
+class OpsBudgetOut(BaseModel):
+    as_of: datetime
+    today_usd: float
+    budget_usd: float  # 0 = the daily guard is off
+    hard_stop: bool
+    used_pct: float | None = None  # None when the guard is off
+    state: Literal["off", "ok", "warn", "over"]  # warn from 80 %
+    resets_at: datetime  # next midnight UTC
+    month_usd: float
+    month_since: datetime
+    # Research launches the owner asked for today (UTC) against their daily cap.
+    research_today: int
+    research_daily_cap: int
+    # The owner's own monthly chat allowance; None = no monthly limit.
+    chat_month_usd: float
+    chat_month_allowance_usd: float | None = None
+    # One sentence: what happens, as the code stands, once today's spend reaches the
+    # budget under the current settings (hard stop, audit only, or guard off).
+    hard_stop_effect: str = ""
+
+
+class OpsAgentRow(BaseModel):
+    key: str
+    kind: str
+    default_model: str | None = None  # the DB override, if any
+    effective_model: str | None = None  # what it would call right now
+    source: str  # db | provider_default | ...
+    runs: int
+    spend_usd: float
+    llm: bool  # a model-calling agent
+    exists: bool  # has an `agents` row
+
+
+class OpsAgentsOut(BaseModel):
+    """What `sova agents list` prints."""
+
+    days: int
+    provider: str
+    provider_default_model: str | None = None
+    rows: list[OpsAgentRow]
+
+
+class BarGap(BaseModel):
+    symbol: str
+    ts: datetime  # the bar's stored instant: midnight in the exchange's zone
+    # The session the bar belongs to, in the exchange's zone (UTC for crypto and forex).
+    # Print this, not a local date of `ts`: an NSE bar's `ts` is the evening before in UTC.
+    session_date: date
+    prev_close: float
+    close: float
+    change_pct: float
+
+
+class SplitApplied(BaseModel):
+    symbol: str
+    ex_date: str
+    ratio: str
+    applied_at: datetime | None = None
+
+
+class CallCoverageRow(BaseModel):
+    agent: str
+    symbol: str
+    direction: str
+    n: int
+    target: str | None = None
+    via: str | None = None
+    reason: str = ""
+
+
+class OpsDataQualityOut(BaseModel):
+    """The data-quality reads the CLI already has, as data: `sova bars-audit`, `sova
+    splits list`, the doctor's calendar coverage, `sova calls coverage`."""
+
+    as_of: datetime
+    bars_days: int
+    bars_threshold_pct: float
+    bar_gaps: list[BarGap]  # close-to-close jumps beyond the threshold in stored 1d bars
+    splits: list[SplitApplied]
+    calendars: list[DoctorCheck]
+    call_coverage_days: int
+    call_coverage: list[CallCoverageRow]
+    notes: list[str] = Field(default_factory=list)
+
+
+class AuditLogRow(BaseModel):
+    id: int
+    ts: datetime
+    actor_kind: str
+    actor_id: str | None = None
+    action: str
+    object_type: str | None = None
+    object_id: str | None = None
+    # Stored JSON: an object as a rule, but any JSON value is passed through. In a list a
+    # value over 4,000 characters is left out (null) and its field is named in
+    # `truncated`; ask for the row by `id=` to read it whole. Nothing inside a value marks
+    # a cut: only `truncated` does.
+    before: Any | None = None
+    after: Any | None = None
+    context: dict[str, Any] = Field(default_factory=dict)
+    truncated: list[Literal["before", "after", "context"]] = Field(default_factory=list)
+    # True when the row's object is an event triage flagged as a possible prompt
+    # injection, or a prediction, proposal or memory that rests on such an event: what
+    # `before` / `after` / `context` quote may be, or derive from, that text.
+    needs_human_review: bool = False
+
+
+class AuditLogPage(BaseModel):
+    items: list[AuditLogRow]  # newest first
+    next_cursor: str | None = None

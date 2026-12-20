@@ -19,15 +19,19 @@ from sova.api.v1.access import (
     user_out,
 )
 from sova.api.v1.schemas import (
+    AccessLimits,
+    AccessOptions,
     AccessOut,
     AccessPatch,
+    AdminOnlySection,
+    GrantableSection,
     MutationResult,
     PlanOut,
     UserCreate,
     UserWithAccess,
 )
 from sova.models import Plan, Portfolio, PortfolioGrant, User, UserAccess
-from sova.models.tenancy import CAPABILITIES, GRANTABLE_SECTIONS
+from sova.models.tenancy import ADMIN_SECTIONS, CAPABILITIES, GRANTABLE_SECTIONS
 from sova.services import audit
 
 
@@ -54,6 +58,82 @@ def list_users(session: Session) -> list[UserWithAccess]:
     return out
 
 
+# The largest number any limit may hold (an allowance, a count, hours): a bound that
+# keeps a typo from becoming "unlimited" and a float from overflowing downstream.
+LIMIT_MAX = 1_000_000_000
+
+# What each grantable section shows, and why each admin-only area cannot be granted
+# (P5 plan §4). The keys are checked against `models.tenancy` when the module loads, so a
+# section added there without words here fails at import, not on screen.
+SECTION_WORDS: dict[str, tuple[str, str]] = {
+    "performance": (
+        "Performance",
+        "Desk figures, the strategy board, equity curves, strategy statistics",
+    ),
+    "portfolio": ("Portfolio", "Allocation, exposure, the treemap"),
+    "positions": ("Positions", "Positions, orders, fills, decisions, the audit drawer"),
+    "calls": ("Calls", "The predictions ledger, the scoreboard, calibration"),
+    "themes": ("Themes", "Themes, watch lists, the graph, the map"),
+    "news": ("News", "The event stream, the ticker, sources"),
+    "reports": ("Reports", "Written reports, one report kind at a time"),
+}
+ADMIN_ONLY_WORDS: dict[str, tuple[str, str]] = {
+    "review": (
+        "Review",
+        "Accepting or rejecting notes, skill versions and proposals changes how the "
+        "agents behave: the owner's decision only.",
+    ),
+    "ops": (
+        "Operations",
+        "Jobs, cost, the doctor and the audit log show the whole system, every user's "
+        "spend included.",
+    ),
+    "controls": (
+        "Controls",
+        "Pause, flatten, allocation and risk limits move the fund: never granted.",
+    ),
+    "access": ("Access", "Deciding who sees what is the owner's."),
+}
+assert set(SECTION_WORDS) == set(GRANTABLE_SECTIONS), "SECTION_WORDS is out of step"
+assert set(ADMIN_ONLY_WORDS) == set(ADMIN_SECTIONS), "ADMIN_ONLY_WORDS is out of step"
+REASON_MIN, REASON_MAX = 3, 500
+
+
+def access_options(session: Session) -> AccessOptions:
+    """What an access row can hold: the sections that can be granted and what each shows,
+    the admin-only areas and why, the report kinds that exist, and the bounds
+    `update_access` validates against. Read only."""
+    from sova.api.v1 import reports
+    from sova.config import get_settings
+
+    plans = [
+        key
+        for key in session.execute(select(Plan.key).order_by(Plan.key)).scalars()
+        if key != "owner"
+    ]
+    return AccessOptions(
+        grantable=[
+            GrantableSection(key=key, label=SECTION_WORDS[key][0], contains=SECTION_WORDS[key][1])
+            for key in GRANTABLE_SECTIONS
+        ],
+        admin_only=[
+            AdminOnlySection(
+                key=key, label=ADMIN_ONLY_WORDS[key][0], reason=ADMIN_ONLY_WORDS[key][1]
+            )
+            for key in ADMIN_SECTIONS
+        ],
+        report_kinds=sorted(reports.known_kinds(get_settings())),
+        limits=AccessLimits(
+            capabilities=list(CAPABILITIES),
+            plans=plans,
+            delay_hours_max=MAX_DELAY_HOURS,
+            number_max=LIMIT_MAX,
+            reason_min=REASON_MIN,
+            reason_max=REASON_MAX,
+        ),
+    )
+
+
 def _validated(session: Session, body: AccessPatch) -> None:
     if body.sections is not None:
         unknown = sorted(set(body.sections) - set(GRANTABLE_SECTIONS))
@@ -74,11 +154,6 @@ def _validated(session: Session, body: AccessPatch) -> None:
             _check_limits(name, change.model_extra or {})
     if body.report_kinds is not None:
         _check_report_kinds(body.report_kinds)
-
-
-# The largest number any limit may hold (an allowance, a count, hours): a bound that
-# keeps a typo from becoming "unlimited" and a float from overflowing downstream.
-LIMIT_MAX = 1_000_000_000
 
 
 def _check_limits(capability: str, limits: dict) -> None:

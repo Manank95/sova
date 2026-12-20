@@ -51,8 +51,8 @@ const ORDER_COLUMNS: Column<OrderRow>[] = [
 ];
 
 const FILL_COLUMNS: Column<FillRow>[] = [
-  { id: "filled", header: "Filled, your time", cell: (row) => when(row.filled_at), sortValue: (row) => row.filled_at },
-  { id: "fill", header: "Fill", primary: true, cell: (row) => <span className="whitespace-nowrap"><span className="uppercase">{row.side}</span> {name(row)}</span>, sortValue: (row) => row.symbol },
+  { id: "filled", header: "Filled, your time", primary: true, cell: (row) => when(row.filled_at), sortValue: (row) => row.filled_at },
+  { id: "fill", header: "Fill", primary: true, title: true, cell: (row) => <span className="whitespace-nowrap"><span className="uppercase">{row.side}</span> {name(row)}</span>, sortValue: (row) => row.symbol },
   { id: "strategy", header: "Strategy", cell: (row) => strategy(row.strategy), sortValue: (row) => row.strategy ?? "" },
   { id: "quantity", header: "Quantity", align: "right", cell: (row) => quantity(row.quantity, row.currency) },
   { id: "price", header: "Price", primary: true, align: "right", cell: (row) => price(row.price) },

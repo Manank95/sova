@@ -27,7 +27,7 @@ export function explainError(error: unknown, what: string): ErrorExplanation {
   if (error.status === 403) {
     return {
       title: `${what} is not part of your access`,
-      hint: `The owner can grant it in Settings, Access. (${error.message})`,
+      hint: `The owner can grant it by running \`sova users access\` in a terminal. (${error.message})`,
     };
   }
   if (error.status === 404) {

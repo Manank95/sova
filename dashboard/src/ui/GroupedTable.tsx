@@ -39,12 +39,12 @@ export function GroupedTable<T>({ label, columns, groups, rowKey, onRowClick, ro
     );
   }
   return (
-    <div className="sv-scroll relative overflow-x-auto">
+    <div className="sv-scroll @container relative overflow-x-auto">
       <table aria-label={label} className="w-full border-collapse font-data text-data">
         <thead>
           <tr>
             {columns.map((column) => (
-              <th key={column.id} scope="col" className={cx("h-row border-b border-line px-2 font-normal whitespace-nowrap text-muted", column.align === "right" ? "text-right" : "text-left", column.width)}>
+              <th key={column.id} scope="col" className={cx("h-row border-b border-line px-2 font-normal whitespace-nowrap text-muted", column.align === "right" ? "text-right" : "text-left", column.width, column.className)}>
                 {column.header}
               </th>
             ))}
@@ -76,7 +76,7 @@ export function GroupedTable<T>({ label, columns, groups, rowKey, onRowClick, ro
                 className={cx("border-b border-line", onRowClick && "cursor-pointer hover:bg-raised")}
               >
                 {columns.map((column) => (
-                  <td key={column.id} className={cx("px-2 py-1 align-top", column.align === "right" && "text-right", column.width)}>
+                  <td key={column.id} className={cx("px-2 py-1 align-top", column.align === "right" && "text-right", column.width, column.className)}>
                     {column.cell(row)}
                   </td>
                 ))}

@@ -81,7 +81,7 @@ export default function Report() {
   if (!allowed) {
     return (
       <EmptyState icon="lock" title="Reports are not part of your access">
-        The owner can grant the reports section, and the report kinds you may read, in Settings, Access.
+        The owner can grant the reports section, and the report kinds you may read, with the sova users access command (in a terminal).
       </EmptyState>
     );
   }

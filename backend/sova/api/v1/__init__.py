@@ -428,7 +428,9 @@ def get_search(
     limit: Annotated[int, Query(ge=1, le=search.MAX_LIMIT)] = search.DEFAULT_LIMIT,
 ) -> SearchOut:
     with session_scope() as session:
-        return search.search(session, p, get_settings(), q, _kinds(kinds), limit)
+        # The route (not the chat or MCP `search` tool) also offers an admin the review
+        # and audit kinds of plan §6.8.
+        return search.search(session, p, get_settings(), q, _kinds(kinds), limit, admin_kinds=True)
 
 
 @router.get("/risk-limits", response_model=RiskLimitsOut)
@@ -642,9 +644,12 @@ def get_themes(
     p: Themes,
     status: Literal["active", "dormant", "all"] = "active",
     q: Annotated[str | None, Query(max_length=200)] = None,
+    limit: Annotated[int | None, Query(ge=1, le=500)] = None,
 ) -> ThemesOut:
+    """`limit` keeps the first N in the list's order (active first, newest event first);
+    `total` says how many matched."""
     with _read() as session:
-        return theme_views.list_themes(session, p, status, q)
+        return theme_views.list_themes(session, p, status, q, limit=limit)
 
 
 # Declared before `/themes/{theme_id}` so "duplicates" is never read as an id.
@@ -882,3 +887,8 @@ router.include_router(_review_router)
 from sova.api.v1.graph_routes import router as _graph_router  # noqa: E402
 
 router.include_router(_graph_router)
+
+# ----------------------- access options, display, operations, forecast (P5 M7)
+from sova.api.v1.ops_routes import router as _ops_router  # noqa: E402
+
+router.include_router(_ops_router)

@@ -91,8 +91,8 @@ describe("a chat turn", () => {
   it("shows a stored conversation: its turns, a cancelled reply labelled as such, and its cost", async () => {
     const stored = detail({
       items: [
-        { id: "m-1", role: "user", content: "How is the book?", status: "complete", created_at: "2026-12-20T09:00:00Z", refs: [], tool_calls: [] },
-        { id: "m-2", role: "assistant", content: "Flat on the day [1].", status: "cancelled", created_at: "2026-12-20T09:00:01Z", refs: [ref(1, "view", "book_summary", "book summary")], tool_calls: [{ id: "t1", name: "book_summary", tier: "read", args: "", ok: true, summary: "", refs: [ref(1, "view", "book_summary", "book summary")], truncated: false, ms: 12 }], tokens_in: 900, tokens_out: 40, cost_usd: 0.004 },
+        { id: "m-1", role: "user", content: "How is the book?", status: "complete", created_at: "2026-12-20T09:00:00Z", alive: false, refs: [], tool_calls: [] },
+        { id: "m-2", role: "assistant", content: "Flat on the day [1].", status: "cancelled", created_at: "2026-12-20T09:00:01Z", alive: false, refs: [ref(1, "view", "book_summary", "book summary")], tool_calls: [{ id: "t1", name: "book_summary", tier: "read", args: "", ok: true, summary: "", refs: [ref(1, "view", "book_summary", "book summary")], truncated: false, ms: 12 }], tokens_in: 900, tokens_out: 40, cost_usd: 0.004 },
       ],
     });
     stubApi(CHAT_OWNER, chatApi({ "/api/v1/chat/sessions": [{ ...detail(), messages: 2 }], "/api/v1/chat/sessions/s-1": stored }));
@@ -657,8 +657,8 @@ describe("review round on this model (M3-M5 re-review)", () => {
           detail({
             items: closed
               ? [
-                  { id: "m-1", role: "user", content: `my key is [redacted key]\n\n${NOTICE}`, status: "complete", created_at: "2026-12-20T09:00:00Z" },
-                  { id: "m-2", role: "assistant", content: "Noted.", status: "complete", created_at: "2026-12-20T09:00:01Z" },
+                  { id: "m-1", role: "user", content: `my key is [redacted key]\n\n${NOTICE}`, status: "complete", created_at: "2026-12-20T09:00:00Z", alive: false },
+                  { id: "m-2", role: "assistant", content: "Noted.", status: "complete", created_at: "2026-12-20T09:00:01Z", alive: false },
                 ]
               : [],
           }),

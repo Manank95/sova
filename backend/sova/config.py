@@ -268,7 +268,7 @@ class Settings(BaseSettings):
     cron_themes_attention: str = "10 1,10,21 * * *"
     themes_attention_timespan: str = "7d"  # GDELT `timespan`: 72h, 7d, 4w, 3m
 
-    # --- LLM cost (intelligence/cost.py; `sova cost`, GET /api/v0/cost) ---
+    # --- LLM cost (intelligence/cost.py; `sova cost`, GET /api/v1/ops/cost) ---
     # Today's spend (UTC) is summed from agent_runs at LIST prices; every LLM-calling job
     # calls budget_guard() first. At the default cadence a full day is ~$2 (Haiku 4.5).
     llm_daily_budget_usd: float = 3.0  # 0 disables the guard
@@ -364,6 +364,10 @@ class Settings(BaseSettings):
     # Wall clock per turn: read on every stream event (heartbeats while the model thinks),
     # around tools and the reader, and given to each model call as its network timeout.
     chat_turn_timeout_s: float = 90.0
+    # Seconds between the heartbeats a running chat turn writes on its message
+    # (`chat_messages.heartbeat_at`, P5 M7) so a turn inside one slow tool is not swept
+    # as abandoned. 0 = off: a turn is then judged by when it started, as before.
+    chat_heartbeat_s: float = 20.0
     # The owner's monthly chat allowance in USD; 0 = unlimited. Other users get theirs
     # from their plan (`chat.monthly_usd`); with none set they have none.
     chat_owner_monthly_usd: float = 0.0

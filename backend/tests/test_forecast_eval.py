@@ -2,7 +2,7 @@
 hand-computable quantile sets (3-way Brier, CRPS, coverage, directional hit), the paired
 bootstrap, tolerance for older attrs layouts, the NOT_READY / PASS / FAIL gate on synthetic
 scored predictions (rolled-back db_session, nonce instruments - lessons/0008), and the
-`sova forecast compare` CLI / `GET /api/v0/forecast/compare` smoke. No network, no Docker."""
+`sova forecast compare` CLI / `GET /api/v1/ops/forecast/compare` smoke. No network, no Docker."""
 
 from __future__ import annotations
 
@@ -539,15 +539,15 @@ def test_api_forecast_compare_and_gate_smoke():
 
     client = TestClient(app)
     nonce = f"ZZ{uuid.uuid4().hex[:8].upper()}"
-    resp = client.get(f"/api/v0/forecast/compare?days=7&symbols={nonce}")
+    resp = client.get(f"/api/v1/ops/forecast/compare?days=7&symbols={nonce}")
     assert resp.status_code == 200
     body = resp.json()
     assert body["days"] == 7 and body["symbols"] == [nonce]
     assert body["gate"]["status"] == "NOT_READY" and body["scored"]["n"] == 0
     assert body["open"] == [] and body["paired"]["n"] == 0
-    resp = client.get("/api/v0/forecast/compare")
+    resp = client.get("/api/v1/ops/forecast/compare")
     assert resp.status_code == 200 and resp.json()["days"] is None
-    resp = client.get("/api/v0/forecast/gate?days=99999")
+    resp = client.get("/api/v1/ops/forecast/gate?days=99999")
     assert resp.status_code == 200
     gate = resp.json()
     assert gate["status"] in ("NOT_READY", "PASS", "FAIL") and gate["min_n"] == fe.GATE_MIN_N

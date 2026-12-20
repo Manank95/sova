@@ -599,7 +599,7 @@ class RiskEngine:
             return RiskCheckResult(check, False, "portfolio not found")
         reserve = Decimal(ctx.portfolio.reserved_capital)
         if ctx.proposal.side == "sell":
-            pass
+            return RiskCheckResult(check, True, f"sell adds cash; reserve {reserve:.2f} untouched")
         if ctx.notional_base is None:
             return RiskCheckResult(check, False, f"cannot value proposal: {ctx.rate_note}")
         cash, note = portfolio_cash(self._session, ctx.portfolio, ctx.fx, ctx.now)
@@ -1112,6 +1112,24 @@ class RiskEngine:
             )
         return RiskCheckResult(check, True, detail)
 
+    def _loss_limit_target_pct(self, ctx: _Context, alloc: Any) -> Decimal:
+        """The target the loss limit is measured against: the owner's base plus the live
+        tilt, inside the owner's bounds (`Allocator.tilted_pcts`), not the stored row in
+        force, which is the bare base right after the owner changes a target and a stale
+        tilt between reviews (ledger B72). It is NOT the budget-scaled figure the bucket
+        is sized from: that one moves with the reserve and with other strategies'
+        targets, and a kill rule must not tighten for a reason outside the strategy.
+        Read-only, and only this check uses it: sizing is `_check_strategy_bucket`, which
+        is unchanged. When the allocator cannot give a positive figure (the book cannot
+        be valued) the stored row's target stands, as before."""
+        try:
+            tilted = self._allocator.tilted_pcts(ctx.portfolio, ctx.now).get(ctx.strategy.id)
+        except (FxRateMissing, pf.LedgerError):
+            tilted = None
+        if tilted is None or tilted <= 0:
+            return Decimal(alloc.target_pct)
+        return Decimal(tilted)
+
     def _check_strategy_loss_limit(self, ctx: _Context) -> RiskCheckResult:
         """Kill rule (§5 layer 6). Pure: a breach FAILS the check and attaches a
         `pause_strategy` side effect; the strategy is actually paused (and audited) only
@@ -1140,7 +1158,7 @@ class RiskEngine:
         except (FxRateMissing, pf.LedgerError) as exc:
             return RiskCheckResult(check, False, f"strategy P&L unknown: {exc}")
         pnl = p.total
-        denominator = Decimal(alloc.target_pct) / HUNDRED * ctx.capital
+        denominator = self._loss_limit_target_pct(ctx, alloc) / HUNDRED * ctx.capital
         if denominator <= 0:
             denominator = ctx.capital
         loss_pct = -pnl / denominator * HUNDRED if pnl < 0 else ZERO

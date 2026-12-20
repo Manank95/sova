@@ -8,7 +8,7 @@ interface TextFieldProps {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
-  type?: "text" | "search" | "number";
+  type?: "text" | "search" | "number" | "date";
   /** For numbers: the allowed range, shown to the browser's own validation. Any decimal is
    * accepted (`step="any"`); the server keeps three places. */
   min?: number;
@@ -85,7 +85,8 @@ interface SegmentedProps<T extends string> {
 /** A short set of exclusive choices shown side by side: a chart range, a grouping. */
 export function Segmented<T extends string>({ label, value, onChange, options }: SegmentedProps<T>) {
   return (
-    <div role="group" aria-label={label} className="inline-flex shrink-0 rounded-control border border-line">
+    // Never wider than its container: a long set scrolls inside itself, not the page.
+    <div role="group" aria-label={label} className="inline-flex max-w-full shrink-0 overflow-x-auto rounded-control border border-line">
       {options.map((option) => {
         const on = option.value === value;
         return (

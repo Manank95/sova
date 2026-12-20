@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import { IconButton } from "../../ui";
-import { DOCKED, useChatUi } from "./ChatUi";
+import { DOCKED, MODAL_CHAT, useChatUi } from "./ChatUi";
 import { Conversation } from "./Conversation";
 import { SessionControls } from "./SessionControls";
 
@@ -26,13 +26,16 @@ function storedWidth(): number {
 
 /**
  * The chat dock. Beside the page from 1440 px, where its left edge drags (or takes the arrow
- * keys) to resize and the width is remembered; an overlay panel from 1024 px; full screen
- * below that. It stays mounted while closed, so a draft and the scroll position are kept; the
- * conversation itself lives in the chat store and keeps arriving either way.
+ * keys) to resize and the width is remembered; an overlay panel from 1024 px; below that it
+ * covers the screen as a modal dialog: the shell behind it is inert (`shell/Shell`), focus
+ * stays inside, Escape or Close leaves it. It stays mounted while closed, so a draft and the
+ * scroll position are kept; the conversation itself lives in the chat store and keeps
+ * arriving either way.
  */
 export default function ChatDock() {
   const { open, setOpen } = useChatUi();
   const docked = useMediaQuery(DOCKED);
+  const modal = useMediaQuery(MODAL_CHAT);
   const [width, setWidth] = useState(storedWidth);
   const dragging = useRef(false);
   const panel = useRef<HTMLElement>(null);
@@ -72,6 +75,8 @@ export default function ChatDock() {
     <aside
       ref={panel}
       aria-label="Chat"
+      role={modal ? "dialog" : undefined}
+      aria-modal={modal ? true : undefined}
       hidden={!open}
       style={docked ? { width } : undefined}
       onKeyDown={(event) => {
@@ -100,7 +105,7 @@ export default function ChatDock() {
         <SessionControls onLeave={() => !docked && setOpen(false)} />
         <IconButton icon="close" label="Close chat" onClick={() => setOpen(false)} />
       </header>
-      <Conversation onNavigate={(target) => !docked && target.type !== "chain" && setOpen(false)} />
+      <Conversation shown={open} onNavigate={(target) => !docked && target.type !== "chain" && setOpen(false)} />
     </aside>
   );
 }

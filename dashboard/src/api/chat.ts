@@ -79,6 +79,23 @@ async function send<T>(method: "POST" | "DELETE", path: string): Promise<T> {
 
 export const createChatSession = () => send<ChatSessionOut>("POST", v1("/chat/sessions"));
 export const deleteChatSession = (id: string) => send<MutationResult>("DELETE", v1(`/chat/sessions/${enc(id)}`));
+/** The longest title the server keeps (`ChatSessionRename`, after its own cleaning). */
+export const MAX_TITLE_CHARS = 120;
+
+/** Renames the caller's own conversation. The answer carries the title as the server stored
+ * it (trimmed and cleaned), which is what the screen shows, not what was typed. */
+export async function renameChatSession(id: string, title: string): Promise<ChatSessionOut> {
+  const path = v1(`/chat/sessions/${enc(id)}`);
+  let resp: Response;
+  try {
+    resp = await fetch(apiUrl(path), { method: "PATCH", headers: requestHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ title }) });
+  } catch {
+    throw new ApiError(path, null, "no response from the API");
+  }
+  if (!resp.ok) throw new ApiError(path, resp.status, await failureDetail(resp));
+  return (await resp.json()) as ChatSessionOut;
+}
+
 /** Asks the server to stop the reply being written. `running` false: there was none. */
 export const cancelChat = (id: string) => send<{ ok: boolean; running: boolean }>("POST", v1(`/chat/sessions/${enc(id)}/cancel`));
 

@@ -35,7 +35,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from sova.api.v1.schemas import AccessOut, Capability, Me, Money, UserOut
+from sova.api.v1.schemas import AccessOut, Capability, DisplayPrefs, Me, Money, UserOut
 from sova.db import session_scope
 from sova.models import Plan, Portfolio, PortfolioGrant, User, UserAccess
 from sova.models.tenancy import ADMIN_SECTIONS, CAPABILITIES, GRANTABLE_SECTIONS
@@ -406,4 +406,37 @@ def me(session: Session, p: Principal) -> Me:
         viewing_as=p.user if p.viewing_as else None,
         base_currency=base,
         memory=p.has_memory,
+        display=display_of(session, p),
     )
+
+
+def display_of(session: Session, p: Principal) -> DisplayPrefs | None:
+    """The saved Display choices of the person at the screen: the ACTOR's row, so an
+    admin's own look stays while they preview someone. None when nothing is saved, or
+    when what is stored no longer fits the shipped sets (a palette that was removed)."""
+    from pydantic import ValidationError
+
+    stored = session.execute(
+        select(User.display).where(User.id == uuid.UUID(p.actor.id))
+    ).scalar_one_or_none()
+    if not isinstance(stored, dict):
+        return None
+    try:
+        return DisplayPrefs.model_validate(stored)
+    except ValidationError:
+        return None
+
+
+def save_display(session: Session, p: Principal, body: DisplayPrefs) -> DisplayPrefs:
+    """`PUT /me/display`: the caller's own row and nothing else. Refused while previewing
+    (the row would be the admin's, chosen on someone else's screen). Not audited: a look
+    is not a permission, a setting or money."""
+    if p.viewing_as:
+        raise HTTPException(status_code=403, detail="exit 'view as' before changing anything")
+    # Not previewing, so the actor is the caller: the same row `display_of` reads.
+    user = session.get(User, uuid.UUID(p.actor.id))
+    if user is None:
+        raise HTTPException(status_code=404, detail="no such user")
+    user.display = body.model_dump()
+    session.flush()
+    return body

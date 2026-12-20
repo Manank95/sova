@@ -98,8 +98,11 @@ function columns(base: string, withStrategy: boolean): Column<PositionRow>[] {
     { id: "weight", header: "Weight", align: "right", cell: (row) => <Pct value={row.weight_pct} digits={2} /> },
     { id: "pnl", header: "Unrealised P&L", align: "right", cell: (row) => <Both native={row.unrealized} base={row.unrealized_base} signed /> },
     { id: "fees", header: "Fees", align: "right", cell: (row) => <MoneyText value={row.fees} digits={2} /> },
-    { id: "fx", header: "FX rate", cell: (row) => <Fx row={row} base={base} /> },
-    { id: "filled", header: "First fill", cell: (row) => <Filled row={row} /> },
+    // The two widest and least-read columns leave a narrow table (beside the docked chat at
+    // 1440 px) so Value and P&L stay in view; the rate is still in the notes under the table
+    // and in the row's audit chain, and a phone card keeps both behind "More".
+    { id: "fx", header: "FX rate", className: "hidden @min-[66rem]:table-cell", cell: (row) => <Fx row={row} base={base} /> },
+    { id: "filled", header: "First fill", className: "hidden @min-[66rem]:table-cell", cell: (row) => <Filled row={row} /> },
   ];
   if (withStrategy) out.splice(1, 0, { id: "strategy", header: "Strategy", cell: (row) => row.strategy ?? <span className="text-muted">manual</span> });
   return out;

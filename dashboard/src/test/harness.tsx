@@ -58,7 +58,8 @@ export function stubApi(me: Me, answers: Record<string, Answer>): Sent[] {
     const key = Object.keys(table).find((candidate) => (candidate.endsWith("*") ? url.startsWith(candidate.slice(0, -1)) : candidate === url));
     if (!key) return new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
     const entry = table[key];
-    const body = typeof entry === "function" ? (entry as (sent: Sent) => unknown)(request) : entry;
+    // A function may answer later (a slow read): its promise is awaited.
+    const body = await (typeof entry === "function" ? (entry as (sent: Sent) => unknown)(request) : entry);
     if (body instanceof Response) return body;
     if (body && typeof body === "object" && "status" in body && "detail" in body && typeof body.status === "number") {
       return new Response(JSON.stringify({ detail: body.detail }), { status: body.status });

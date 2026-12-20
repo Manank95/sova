@@ -24,6 +24,7 @@ from sova.api.v1.schemas import (
     ChatSessionCreate,
     ChatSessionDetail,
     ChatSessionOut,
+    ChatSessionRename,
     ChatStreamEvents,
     ChatToolInfo,
     ChatUsage,
@@ -112,6 +113,16 @@ def chat_session(session_id: str, p: ChatUser) -> ChatSessionDetail:
 
     with session_scope() as session:
         return sessions.get_session(session, p, session_id)
+
+
+@router.patch("/chat/sessions/{session_id}", response_model=ChatSessionOut)
+def chat_session_rename(session_id: str, body: ChatSessionRename, p: ChatUser) -> ChatSessionOut:
+    """Rename the caller's own session: `title`, 1 to 120 characters of plain text after
+    trimming. 404 for anyone else's; 403 while previewing or without chat. Not audited."""
+    from sova.chat import sessions
+
+    with session_scope() as session:
+        return sessions.rename_session(session, p, session_id, body.title)
 
 
 @router.delete("/chat/sessions/{session_id}", response_model=MutationResult)

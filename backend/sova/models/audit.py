@@ -29,6 +29,8 @@ class AuditLog(Base):
     __table_args__ = (
         CheckConstraint("actor_kind IN ('user','agent','system','risk_engine')", name="actor_kind"),
         Index("ix_audit_log_object", "object_type", "object_id"),
+        # The audit-log view: one action, newest first (migration 0018).
+        Index("ix_audit_log_action_ts", "action", "ts"),
     )
 
 

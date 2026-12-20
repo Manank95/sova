@@ -149,9 +149,11 @@ interface StoredProps {
 const StoredMessage = memo(function StoredMessage({ message, refs, onOpen, onCheckSaved }: StoredProps) {
   const tools = useMemo(() => (message.tool_calls ?? []).map(toLine), [message.tool_calls]);
   if (message.role === "user") return <UserTurn text={message.content} />;
-  const label = message.status === "complete" ? null : endLabel(message.status);
+  // A running reply the server no longer counts as alive was abandoned mid-turn.
+  const writing = message.status === "running" && message.alive;
+  const label = message.status === "complete" ? null : endLabel(message.status === "running" && !message.alive ? "abandoned" : message.status);
   return (
-    <Reply text={message.content} tools={tools} cited={message.refs ?? []} refs={refs} onOpen={onOpen}>
+    <Reply text={message.content} tools={tools} cited={message.refs ?? []} refs={refs} onOpen={onOpen} writing={writing}>
       {idsOf(tools, "propose", "proposal").map((proposal) => (
         <ChatProposal key={proposal.id} id={proposal.id} summary={proposal.label} onOpen={onOpen} />
       ))}
@@ -161,7 +163,15 @@ const StoredMessage = memo(function StoredMessage({ message, refs, onOpen, onChe
       {idsOf(tools, "launch", "research_run").map((run) => (
         <ResearchRun key={run.id} id={run.id} />
       ))}
-      {label && <Note action={message.status === "running" ? <Button onClick={onCheckSaved}>Check what was saved</Button> : undefined}>{label}</Note>}
+      {/* A reply some other tab (or this one, before a reload) is still having written: the
+          conversation re-reads itself until it is done (`Conversation`). */}
+      {label && (
+        <Note action={writing ? <Button onClick={onCheckSaved}>Read it now</Button> : undefined}>
+          <span data-still-writing={writing ? "" : undefined} data-abandoned={message.status === "running" && !writing ? "" : undefined}>
+            {label}
+          </span>
+        </Note>
+      )}
       {typeof message.cost_usd === "number" && (
         <p className="m-0 font-data text-data text-muted">
           {tokens(message.tokens_in ?? 0)} tokens in, {tokens(message.tokens_out ?? 0)} out, {cost(message.cost_usd)}

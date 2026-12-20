@@ -315,6 +315,17 @@ export class ChatStore {
     cancelChat(sessionId).catch(() => abort.abort());
   }
 
+  /** Reads the stored conversation again and, once its running reply has closed, the list
+   * and the spend with it. It reads; it sends nothing. */
+  async reread(sessionId: string): Promise<void> {
+    try {
+      const stored = await this.client.fetchQuery({ ...chatSessionQuery(sessionId), staleTime: 0 });
+      if (!(stored.items ?? []).some((message) => message.status === "running" && message.alive)) this.refresh(sessionId);
+    } catch {
+      // the next tick reads again; the conversation's own error state says when the API is down
+    }
+  }
+
   /**
    * "Check what was saved": drops the turns of this tab that the server never closed and
    * reloads the conversation as it is stored. It reads; it never sends the message again.

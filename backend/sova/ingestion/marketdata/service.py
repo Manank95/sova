@@ -94,12 +94,12 @@ def split_like_gaps(
         text(
             """
             WITH x AS (
-                SELECT i.symbol, b.ts, b.close,
+                SELECT i.symbol, i.asset_class, i.exchange, b.ts, b.close,
                        lag(b.close) OVER (PARTITION BY b.instrument_id ORDER BY b.ts) AS prev
                 FROM bars b JOIN instruments i ON i.id = b.instrument_id
                 WHERE b.timeframe = :tf AND b.ts >= now() - make_interval(days => :days)
             )
-            SELECT symbol, ts, prev, close
+            SELECT symbol, asset_class, exchange, ts, prev, close
             FROM x
             WHERE prev > 0 AND abs(close / prev - 1) > :thr
             ORDER BY ts, symbol
@@ -110,6 +110,8 @@ def split_like_gaps(
     return [
         {
             "symbol": r.symbol,
+            "asset_class": r.asset_class,
+            "exchange": r.exchange,
             "ts": r.ts,
             "prev_close": float(r.prev),
             "close": float(r.close),

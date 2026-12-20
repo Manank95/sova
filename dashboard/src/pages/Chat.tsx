@@ -7,7 +7,7 @@ import type { ChatSessionOut } from "../api/types";
 import { formatStamp } from "../lib/format";
 import { useChatUi } from "../shell/chat/ChatUi";
 import { Conversation } from "../shell/chat/Conversation";
-import { DeleteSessionDialog, sessionTitle } from "../shell/chat/SessionControls";
+import { DeleteSessionDialog, RenameSessionDialog, renameLockReason, sessionTitle } from "../shell/chat/SessionControls";
 import { useChat } from "../shell/chat/useChat";
 import { useMe } from "../shell/MeContext";
 import { Button, cx, EmptyState, ErrorState, IconButton, SkeletonRows, Untrusted } from "../ui";
@@ -18,7 +18,10 @@ function History({ current }: { current: string | null }) {
   const navigate = route.useNavigate();
   const { store } = useChat();
   const { data, error, isPending, refetch } = useQuery(chatSessionsQuery);
+  const me = useMe();
   const [deleting, setDeleting] = useState<ChatSessionOut | null>(null);
+  const [renaming, setRenaming] = useState<ChatSessionOut | null>(null);
+  const renameLock = renameLockReason(Boolean(me.viewing_as));
   return (
     <section aria-label="Conversations" className="flex min-h-0 min-w-0 flex-col gap-2">
       <Button
@@ -49,11 +52,22 @@ function History({ current }: { current: string | null }) {
                 {!session.actions_enabled && ", read only"}
               </span>
             </Link>
+            <button
+              type="button"
+              disabled={renameLock !== null}
+              title={renameLock ?? undefined}
+              aria-label={`Rename the conversation ${sessionTitle(session)}`}
+              onClick={() => setRenaming(session)}
+              className="inline-flex h-control shrink-0 items-center rounded-control px-1.5 text-data text-muted hover:bg-raised hover:text-text disabled:opacity-50"
+            >
+              Rename
+            </button>
             <IconButton icon="close" label={`Delete the conversation ${sessionTitle(session)}`} onClick={() => setDeleting(session)} />
           </li>
         ))}
       </ul>
       {deleting && <DeleteSessionDialog session={deleting} onClose={() => setDeleting(null)} />}
+      {renaming && <RenameSessionDialog session={renaming} onClose={() => setRenaming(null)} />}
     </section>
   );
 }
@@ -79,7 +93,7 @@ export default function Chat() {
       </EmptyState>
     ) : (
       <EmptyState icon="lock" title="Chat is not part of your plan">
-        Chat spends on a model for every message, so the owner switches it on per person with a monthly allowance, in Settings, Access.
+        Chat spends on a model for every message, so the owner switches it on per person with a monthly allowance, with the sova users access command (in a terminal).
       </EmptyState>
     );
   }

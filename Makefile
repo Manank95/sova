@@ -248,3 +248,20 @@ dashboard-shots-image:   ## build the screenshot image once (docker/playwright: 
 dashboard-shots-offline: ## dashboard-shots from the local image (make dashboard-shots-image first), no registry access: BASE=http://127.0.0.1:8000 [ONLY=m6-]
 	mkdir -p /tmp/sova-shots
 	docker run --rm --network host --ipc=host -v /tmp/sova-shots:/out -v $(CURDIR)/dashboard/scripts/shots.mjs:/work/shots.mjs:ro sova-shots:1.49.1 node /work/shots.mjs $(or $(BASE),http://127.0.0.1:8000) /out $(ONLY)
+
+# --- Host gateway supervision (P5 M7): cron watchdog, like the worker's (docs/operations.md) ---
+.PHONY: service-install service-remove service-status gateway-pause gateway-resume
+service-install: ## cron */5 + @reboot: starts `sova gateway --host 127.0.0.1` when none is running; honours data/gateway.paused; log data/gateway.log (DRY=1 prints the crontab, writes nothing)
+	cd backend && uv run sova service install $(if $(DRY),--dry-run,)
+
+service-remove:  ## remove the gateway watchdog's crontab lines (a running gateway is not stopped)
+	cd backend && uv run sova service remove $(if $(DRY),--dry-run,)
+
+service-status:  ## is the gateway watchdog installed, paused, and is a gateway running
+	cd backend && uv run sova service status
+
+gateway-pause:   ## create data/gateway.paused: the watchdog starts nothing until gateway-resume
+	cd backend && uv run sova service pause
+
+gateway-resume:  ## remove data/gateway.paused so the watchdog supervises the gateway again
+	cd backend && uv run sova service resume

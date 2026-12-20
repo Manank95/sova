@@ -238,3 +238,26 @@ export type MarketWindow = MapMarketsOut["window"];
 export type MapCountryTouch = Schemas["MapCountryTouch"];
 export type MapLink = Schemas["MapLink"];
 export type MapLinksOut = Schemas["MapLinksOut"];
+
+// ---- settings and operations (M7). A job's `error` and `skipped`, a doctor check's `detail`
+// and `hint`, and an audit row's `before` / `after` / `context` can quote fetched or
+// model-written text: render them as text only.
+export type DisplayPrefs = Schemas["DisplayPrefs"];
+export type AccessOptions = Schemas["AccessOptions"];
+export type OpsJob = Schemas["OpsJob"];
+export type OpsJobRun = Schemas["OpsJobRun"];
+export type OpsJobsOut = Schemas["OpsJobsOut"];
+export type OpsJobRunsPage = Schemas["OpsJobRunsPage"];
+export type DoctorCheck = Schemas["DoctorCheck"];
+export type OpsDoctorOut = Schemas["OpsDoctorOut"];
+export type OpsCostOut = Schemas["OpsCostOut"];
+export type OpsCostRow = Schemas["OpsCostRow"];
+export type CostRange = OpsCostOut["range"];
+export type CostBy = OpsCostOut["by"];
+export type OpsBudgetOut = Schemas["OpsBudgetOut"];
+export type OpsDataQualityOut = Schemas["OpsDataQualityOut"];
+export type BarGap = Schemas["BarGap"];
+export type SplitApplied = Schemas["SplitApplied"];
+export type CallCoverageRow = Schemas["CallCoverageRow"];
+export type AuditLogRow = Schemas["AuditLogRow"];
+export type AuditLogPage = Schemas["AuditLogPage"];

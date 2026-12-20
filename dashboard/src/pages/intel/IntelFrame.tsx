@@ -59,7 +59,7 @@ export function IntelFrame({ page, title, lead, bare = false, children }: IntelF
         children
       ) : (
         <EmptyState icon="lock" title={hasIntelligence(me) ? `${current.label} is not part of your access` : "Your plan does not include intelligence"}>
-          {hasIntelligence(me) ? `The owner can grant ${sectionWords(current.sections)} in Settings, Access.` : "Calls, themes and news are the engine's output and are switched off for this plan. The owner can change the plan in Settings, Access."}
+          {hasIntelligence(me) ? `The owner can grant ${sectionWords(current.sections)} with the sova users access command (in a terminal).` : "Calls, themes and news are the engine's output and are switched off for this plan. The owner can change the plan with the sova users access command (in a terminal)."}
         </EmptyState>
       )}
     </div>

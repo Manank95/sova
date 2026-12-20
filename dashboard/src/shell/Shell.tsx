@@ -8,7 +8,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import { SkeletonRows } from "../ui";
 import { AuditDrawer } from "./AuditDrawer";
 import { BootError } from "./BootError";
-import { ChatUiProvider, useChatUi } from "./chat/ChatUi";
+import { ChatUiProvider, MODAL_CHAT, useChatUi } from "./chat/ChatUi";
 import { ControlsProvider } from "./controls";
 import { MeContext } from "./MeContext";
 import { withPlan } from "./nav";
@@ -16,6 +16,7 @@ import { BottomTabs, Rail, TopNav } from "./Nav";
 import { Palette } from "./Palette";
 import { TopBar } from "./TopBar";
 import { useActivityFeed } from "./useActivityFeed";
+import { useDisplaySync } from "./useDisplaySync";
 import { ViewAsBanner } from "./ViewAsBanner";
 
 const Ticker = lazy(() => import("./ticker/Ticker"));
@@ -57,55 +58,73 @@ function usePaletteShortcut(open: () => void) {
   }, [open]);
 }
 
-function Frame({ me }: { me: Me }) {
+/**
+ * Everything inside the providers. While the chat dock covers the screen (under 1024 px) the
+ * rest of the shell is `inert`: it cannot be focused, clicked or read by a screen reader, so
+ * the dock is a modal dialog in fact and not only in looks. Menus and dialogs the dock opens
+ * are portalled to the body, outside these wrappers, and keep working.
+ */
+function Layout({ me, feed }: { me: Me; feed: ReturnType<typeof useActivityFeed> }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const feed = useActivityFeed(me.viewing_as?.id ?? me.user.id);
   usePaletteShortcut(() => setPaletteOpen(true));
+  useDisplaySync(me);
   // The ticker needs the news section, is off on a phone (plan §6.7) and can be switched off
   // in Settings, Display. Its strip has a fixed height from the first frame, so the page does
   // not move when the chunk and the headlines arrive.
   const phone = useMediaQuery(PHONE);
   const { theme } = useTheme();
   const ticker = me.sections.includes("news") && theme.ticker === "on" && !phone;
+  const chat = useChatUi();
+  const onChatPage = useRouterState({ select: (state) => state.location.pathname === "/chat" });
+  const covered = useMediaQuery(MODAL_CHAT) && chat.open && !onChatPage;
 
   return (
-    <MeContext value={me}>
-      <ControlsProvider>
-      <ChatUiProvider me={me}>
+    <>
       <div className="flex h-dvh flex-col bg-bg text-text print:block print:h-auto">
-        <a href="#page" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-surface focus:p-2">
+        <a href="#page" inert={covered} className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-surface focus:p-2">
           Skip to the page
         </a>
         {/* Everything but the page is left out of a printout. */}
-        <div className="contents print:hidden">
+        <div inert={covered} className="contents print:hidden">
           <ViewAsBanner />
           <TopBar feed={feed} onSearch={() => setPaletteOpen(true)} />
           <TopNav />
         </div>
         <div className="relative flex min-h-0 flex-1 print:block">
-          <div className="contents print:hidden">
+          <div inert={covered} className="contents print:hidden">
             <Rail />
           </div>
           {/* A container, so a page can lay out on its own width when the chat dock takes some. */}
-          <main id="page" tabIndex={-1} className="@container min-w-0 flex-1 overflow-auto outline-none print:overflow-visible">
+          <main id="page" tabIndex={-1} inert={covered} className="@container min-w-0 flex-1 overflow-auto outline-none print:overflow-visible">
             <Outlet />
           </main>
           <Dock />
         </div>
         {ticker && (
-          <div className="h-8 shrink-0 border-t border-line bg-surface print:hidden">
+          <div inert={covered} className="h-8 shrink-0 border-t border-line bg-surface print:hidden">
             <Suspense fallback={null}>
               <Ticker />
             </Suspense>
           </div>
         )}
-        <div className="contents print:hidden">
+        <div inert={covered} className="contents print:hidden">
           <BottomTabs />
         </div>
       </div>
       <AuditDrawer />
       <Palette open={paletteOpen} onOpenChange={setPaletteOpen} />
-      </ChatUiProvider>
+    </>
+  );
+}
+
+function Frame({ me }: { me: Me }) {
+  const feed = useActivityFeed(me.viewing_as?.id ?? me.user.id);
+  return (
+    <MeContext value={me}>
+      <ControlsProvider>
+        <ChatUiProvider me={me}>
+          <Layout me={me} feed={feed} />
+        </ChatUiProvider>
       </ControlsProvider>
     </MeContext>
   );

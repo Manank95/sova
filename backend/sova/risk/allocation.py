@@ -205,6 +205,10 @@ class TargetRow:
     locked: bool  # is_user_reserved row: owner-locked, never tilted
     metrics: dict[str, Any] = field(default_factory=dict)
     rationale: str = ""
+    # Base plus the live tilt inside the owner's bounds, BEFORE the scaling to the budget.
+    # It depends only on this strategy's own row and record, never on the reserve or on
+    # another strategy's target: the yardstick the loss limit is measured against.
+    tilted_pct: Decimal = ZERO
 
 
 @dataclass
@@ -518,6 +522,7 @@ class Allocator:
                     locked=locked,
                     metrics=metrics,
                     rationale="; ".join(parts),
+                    tilted_pct=_q(effective),
                 )
             )
         self._renormalise(report, budget)
@@ -555,6 +560,18 @@ class Allocator:
     ) -> dict[uuid.UUID, Decimal]:
         """strategy_id -> deployable pct of current equity (0 for incubating strategies)."""
         return {r.strategy_id: r.deployable_pct for r in self.target_report(portfolio, now, equity)}
+
+    def tilted_pcts(
+        self, portfolio: Portfolio, now: datetime, equity: Decimal | None = None
+    ) -> dict[uuid.UUID, Decimal]:
+        """strategy_id -> the owner's base plus the live tilt, inside the owner's bounds,
+        NOT scaled to the budget (`TargetRow.tilted_pct`). The loss limit is measured
+        against this (ledger B72): the stored row in force is the bare base right after
+        the owner changes a target and a stale tilt between reviews, and the scaled
+        figure (`effective_pct`) shrinks when the reserve or ANOTHER strategy's target
+        changes, which would tighten one strategy's kill rule for something it did not
+        do. Sizing does not use this method (`bucket`)."""
+        return {r.strategy_id: r.tilted_pct for r in self.target_report(portfolio, now, equity)}
 
     def bucket(self, portfolio: Portfolio, strategy_id: Any, now: datetime) -> Bucket:
         """Deployable bucket = effective pct x current equity, both from the same ledger

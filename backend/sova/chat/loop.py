@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -45,7 +46,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import or_, select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from sova.api.v1.access import Principal
@@ -90,7 +91,14 @@ log = logging.getLogger(__name__)
 SessionFactory = Callable[[], AbstractContextManager[Session]]
 StreamItem = tuple[str, BaseModel]
 CANCEL_POLL_S = 1.0
-STALE_RUNNING = timedelta(seconds=60)  # on top of the turn timeout
+STALE_RUNNING = sessions.STALE_RUNNING  # 60 s past when a turn was last known alive
+# How long past the turn timeout a turn inside one tool keeps beating (`_heartbeat`).
+# 120 s: the slowest thing a tool does is the no-tools reader's model call, itself given
+# what is left of the turn as its timeout, so a tool still running two minutes past the
+# deadline is wedged, not slow. With the 60 s stale window the user's next message is
+# refused for at most timeout + 180 s (270 s by default) without a cancel, and for the
+# stale window alone after one.
+HEARTBEAT_MAX_S = 120.0
 RUNNING_SWEEP = 50
 CHARS_PER_TOKEN = 3.2  # for the estimate of a call stopped mid-stream only
 OUT_OF_BUDGET = (
@@ -183,7 +191,7 @@ def begin_turn(
             text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"chat:{p.user.id}"}
         )
         row = sessions.owned(session, p, raw_session_id, lock=True)
-        limit = now - timedelta(seconds=float(settings.chat_turn_timeout_s)) - STALE_RUNNING
+        timeout = timedelta(seconds=float(settings.chat_turn_timeout_s))
         running = session.execute(
             select(ChatMessage, ChatSession.id)
             .join(ChatSession, ChatSession.id == ChatMessage.session_id)
@@ -191,7 +199,7 @@ def begin_turn(
             .limit(RUNNING_SWEEP)  # one turn per user: more than one row is debris
         ).all()
         for old, old_session in running:
-            if old.created_at > limit:
+            if sessions.alive(old, timeout, now):
                 busy = (
                     "a reply is still being written in this conversation"
                     if old_session == row.id
@@ -211,7 +219,7 @@ def begin_turn(
             actions_enabled = bool(row.actions_enabled)
             pending = row.pending_launch if isinstance(row.pending_launch, dict) else None
             earlier = sessions.messages_of(session, row.id, 60)
-            session_tainted = _read_untrusted(session, row.id)
+            session_tainted = row.read_untrusted_at is not None
             chat_skill, chat_version = prompt.skill_text(session, prompt.CHAT_SKILL)
             reader_skill, reader_version = prompt.skill_text(session, prompt.READER_SKILL)
             model = resolve_model(session, metering.CHAT_AGENT, settings)
@@ -239,7 +247,7 @@ def begin_turn(
             row.cancel_requested_at = None
             row.updated_at = now
             if not row.title:
-                row.title = " ".join(words.split())[:80]
+                row.title = sessions.clean_title(words, sessions.FIRST_MESSAGE_TITLE_MAX)
 
             agent = ensure_agent(session, metering.CHAT_AGENT, *AGENT_REGISTRY[metering.CHAT_AGENT])
             user_message = ChatMessage(
@@ -395,24 +403,14 @@ def _close_rows(
         log.exception("could not close chat turn %s", message_id)
 
 
-def _read_untrusted(session: Session, session_id: uuid.UUID) -> bool:
-    """Has any earlier turn of this conversation run a tool whose output is untrusted
-    (policy rule 5)? Asked of every stored tool call of the session, not only the
-    replayed history: a long chat does not forget what it read. One row at most is
-    fetched: the database looks for a successful call of any such tool."""
-    untrusted = sorted(t.name for t in tool_registry.TOOLS.values() if t.output_untrusted)
-    if not untrusted:
-        return False
-    found = session.execute(
-        select(ChatMessage.id)
-        .where(
-            ChatMessage.session_id == session_id,
-            ChatMessage.role == "assistant",
-            or_(*(ChatMessage.tool_calls.contains([{"name": n, "ok": True}]) for n in untrusted)),
-        )
-        .limit(1)
-    ).first()
-    return found is not None
+_alive_at = sessions.alive_until  # the rule lives beside `ChatMessageOut.alive`
+
+
+def read_untrusted(calls: list[dict[str, Any]]) -> bool:
+    """Do these stored tool-call summaries hold a successful call of a tool whose output
+    is untrusted (policy rule 5)? The fact `chat_sessions.read_untrusted_at` records."""
+    untrusted = {t.name for t in tool_registry.TOOLS.values() if t.output_untrusted}
+    return any(c.get("ok") is True and c.get("name") in untrusted for c in calls or [])
 
 
 def _abandon(session: Session, message: ChatMessage, now: datetime) -> None:
@@ -1013,7 +1011,76 @@ def _finish(turn: Turn, state: _State) -> tuple[list[dict[str, Any]], float, dic
         if row is not None:
             row.updated_at = now
             row.cancel_requested_at = None
+            # Stamped in the transaction that stores the calls (`message.tool_calls`
+            # above), and only there: a turn closed by someone else stores none.
+            # Decided with the tool registry AS IT IS NOW. Unlike the search over stored
+            # calls this column replaced, it is not retroactive: marking a tool
+            # `output_untrusted` later does not taint conversations that called it
+            # before. A migration that backfills the column is how to do that.
+            if message is not None and row.read_untrusted_at is None:
+                if read_untrusted(state.calls):
+                    row.read_untrusted_at = now
     return cited, cost, totals
+
+
+def _beat(turn: Turn, now: datetime | None = None) -> bool:
+    """One heartbeat: `heartbeat_at = now` on the turn's message while it is still
+    `running` AND its session is neither deleted nor asked to cancel. False otherwise, so
+    the beater stops: after a cancel (or a delete) a turn stuck inside a tool stops
+    proving it is alive, and the stale window alone (`STALE_RUNNING` past the later of
+    its timeout and its last beat) frees the user's next message."""
+    wanted = (
+        select(ChatSession.id)
+        .where(
+            ChatSession.id == turn.session_id,
+            ChatSession.cancel_requested_at.is_(None),
+            ChatSession.deleted_at.is_(None),
+        )
+        .exists()
+    )
+    with turn.session_factory() as session:
+        done = session.execute(
+            update(ChatMessage)
+            .where(ChatMessage.id == turn.message_id, ChatMessage.status == "running", wanted)
+            .values(heartbeat_at=now or datetime.now(UTC))
+        )
+    return bool(done.rowcount)
+
+
+def _heartbeat(turn: Turn, stop: threading.Event) -> None:
+    """The beater thread of one turn. The turn's own thread can be inside a tool for
+    minutes (a tool is not interrupted at the deadline), so the proof of life is written
+    from here: every `chat_heartbeat_s` until the turn finishes, the message is closed by
+    someone else, the user cancels or deletes the conversation (`_beat`), or
+    `HEARTBEAT_MAX_S` past the turn timeout - after which a turn that still has not come
+    back is swept like a dead one, so one wedged tool cannot block the user's chat for
+    long. A failed beat is logged and tried again."""
+    interval = float(turn.settings.chat_heartbeat_s)
+    limit_s = float(turn.settings.chat_turn_timeout_s) + HEARTBEAT_MAX_S
+    while not stop.wait(interval):
+        if time.monotonic() - turn.started > limit_s:
+            log.warning(
+                "chat turn %s: heartbeat stopped %.0f s after the turn started",
+                turn.message_id,
+                limit_s,
+            )
+            return
+        try:
+            if not _beat(turn):
+                return
+        except Exception:
+            log.exception("chat turn %s: heartbeat failed", turn.message_id)
+
+
+def _start_heartbeat(turn: Turn) -> threading.Event | None:
+    """Start the beater (None when `chat_heartbeat_s` is 0: off)."""
+    if float(turn.settings.chat_heartbeat_s) <= 0:
+        return None
+    stop = threading.Event()
+    threading.Thread(
+        target=_heartbeat, args=(turn, stop), name=f"chat-beat-{turn.message_id}", daemon=True
+    ).start()
+    return stop
 
 
 # The sentence a turn that ended with no text gets, by why it ended.
@@ -1099,6 +1166,7 @@ def stream_turn(turn: Turn) -> Iterator[StreamItem]:
     specs = [ToolSpec(t.name, t.description, t.input_schema()) for t in turn.tools]
     finished = False
     turn.deadline = deadline = turn.started + float(settings.chat_turn_timeout_s)
+    beating = _start_heartbeat(turn)
     try:
         try:
             if turn.confirmed_launch:
@@ -1315,6 +1383,8 @@ def stream_turn(turn: Turn) -> Iterator[StreamItem]:
             ),
         )
     finally:
+        if beating is not None:
+            beating.set()
         if not finished:  # the reader of the stream went away, or the close itself failed
             if state.status == "complete":
                 state.status, state.stop = "cancelled", "disconnected"

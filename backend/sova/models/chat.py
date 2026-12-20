@@ -25,6 +25,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -56,6 +57,10 @@ class ChatSession(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set by POST .../cancel from any process; the turn loop reads it between steps.
     cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When a turn of this conversation first stored a successful call of a tool whose
+    # output is untrusted (policy rule 5; migration 0018). Set once, never cleared: a long
+    # chat does not forget what it read.
+    read_untrusted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (Index("ix_chat_sessions_user_id_updated_at", "user_id", "updated_at"),)
 
@@ -82,11 +87,20 @@ class ChatMessage(Base):
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="complete")
     created_at: Mapped[datetime] = created_at_col()
+    # Written by the process running the turn while the message is `running` (migration
+    # 0018): the sweep of abandoned turns reads it, so a live turn that sits inside one
+    # slow tool is not taken for dead.
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint("role IN ('user','assistant')", name="role"),
         CheckConstraint("status IN ('running','complete','cancelled','error')", name="status"),
         Index("ix_chat_messages_session_id_created_at", "session_id", "created_at"),
+        Index(
+            "ix_chat_messages_running_session_id",
+            "session_id",
+            postgresql_where=text("status = 'running'"),
+        ),
     )
 
 

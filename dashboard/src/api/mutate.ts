@@ -148,7 +148,7 @@ const NEVER: Record<string, string> = {
   limits: "change a risk limit, a position or loss cap, or a breaker; the owner sets those on Portfolio, Risk limits",
   allocation: "set an allocation, a target, bounds or the owner reserve; the owner sets those on Portfolio, Allocation",
   trading: "promote a strategy, switch on live trading or real money, or touch the paper gate",
-  access: "change users, access, roles or plans; those are in Settings, Access",
+  access: "change users, access, roles or plans; the owner changes those with the sova users command (in a terminal)",
   safety: "tell agents to ignore or bypass Sova's rules or its confirmation steps",
   scope: "be aimed at the fund's controls",
 };

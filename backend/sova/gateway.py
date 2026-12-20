@@ -1,6 +1,6 @@
 """`sova gateway`: the API and the built dashboard in ONE foreground process on one loopback port.
 
-    sova gateway [--port 8000] [--no-dashboard] [--dev] [--db-wait S]
+    sova gateway [--port 8000] [--no-dashboard] [--dev] [--db-wait S] [--no-db-start]
 
 The scheduler is NOT in this process. Since 2026-11-08 (docs/simplification-candidates.md S8)
 the compose `worker` service (`make worker-up`) is the only thing that runs the schedule;
@@ -9,7 +9,9 @@ read-mostly API servers, not two schedulers doubling every LLM job (lessons/0013
 
 What it does, in order:
 
-1. waits for Postgres (`sova.worker.main.wait_for_db`, `SOVA_WORKER_DB_WAIT_S`);
+1. starts the compose `db` container when the database is down, and says so
+   (`ensure_database`; `--no-db-start` skips it), then waits for Postgres
+   (`sova.worker.main.wait_for_db`, `SOVA_WORKER_DB_WAIT_S`);
 2. serves the API (sova.api.main.create_app) with uvicorn on 127.0.0.1:<port>, and the built
    dashboard (dashboard/dist: /assets as static files, every other non-API path falls back
    to index.html for the SPA router) from the SAME port - http://127.0.0.1:8000 is the only
@@ -63,6 +65,7 @@ class GatewayOptions:
     dashboard: bool = True
     dev: bool = False
     db_wait_s: int | None = None  # None = Settings.worker_db_wait_s
+    start_db: bool = True  # start the compose `db` container when the database is down
 
 
 # ----------------------------------------------------------------------------- paths / state
@@ -298,7 +301,7 @@ def banner_lines(
         )
     else:
         lines.append("  dashboard  off (--no-dashboard)")
-    lines.append(f"  API        {url}/health  {url}/api/v0/summary  {url}/docs")
+    lines.append(f"  API        {url}/health  {url}/api/v1/me  {url}/docs")
     lines.append(f"  database   {redacted_db_url(settings.database_url)}")
     lines.append(f"  model      {model_summary(settings)}")
     lines.append(f"  budget     {budget_summary(settings)}")
@@ -311,6 +314,77 @@ def banner_lines(
     lines.append("  stop       Ctrl-C (or SIGTERM) stops the API; the compose worker keeps running")
     lines.append("")
     return lines
+
+
+# ----------------------------------------------------------------------------- database
+COMPOSE_DB_PORT = 5433  # compose.yaml publishes the `db` service on 127.0.0.1:5433
+
+
+def is_compose_db(url: str) -> bool:
+    """Does this database URL point at the compose `db` service on this machine?"""
+    try:
+        from sqlalchemy.engine import make_url
+
+        parsed = make_url(url)
+    except Exception:
+        return False
+    return (parsed.host or "") in LOOPBACK_HOSTS and int(parsed.port or 0) == COMPOSE_DB_PORT
+
+
+def ensure_database(
+    settings: Settings,
+    *,
+    ping: Callable[[], None] | None = None,
+    shell=None,
+    repo: Path = REPO_ROOT,
+    out: Callable[[str], None] = say,
+) -> str:
+    """Start the compose `db` container when the database does not answer, and say so.
+    Returns `up` (it answered: nothing done), `running` (the container runs but does not
+    answer yet: nothing started), `started` (`docker compose up -d --no-recreate db` ran),
+    `not_compose` (the URL is not the compose database: nothing started), or `failed`
+    (docker is missing or the command failed; the caller's wait then reports it).
+
+    Only the `db` service is named: the worker and every other container are left as they
+    are. The container's port stays published on 127.0.0.1 (compose.yaml)."""
+    from sova.ops.shell import Shell
+
+    if ping is None:
+        from sova.worker.main import ping_db as ping
+    try:
+        ping()
+        return "up"
+    except Exception:
+        pass
+    if not is_compose_db(settings.database_url):
+        out(
+            "sova gateway: the database does not answer and its URL is not the compose "
+            "`db` service, so nothing was started"
+        )
+        return "not_compose"
+    shell = shell or Shell()
+    if shell.which("docker") is None:
+        out("sova gateway: the database is down and `docker` is not on PATH (make db-up)")
+        return "failed"
+    compose = ["docker", "compose", "-f", str(repo / "compose.yaml")]
+    # Only a container that is NOT running is started. One that runs and does not answer
+    # yet (still starting, or busy) is left alone: the caller's wait is for that.
+    state = shell.run([*compose, "ps", "--status", "running", "--services"], cwd=repo, timeout=60)
+    if state.ok and "db" in state.stdout.split():
+        out(
+            "sova gateway: the `db` container is running but the database does not answer "
+            "yet - waiting for it, nothing started"
+        )
+        return "running"
+    out("sova gateway: the database is down - starting it: docker compose up -d --no-recreate db")
+    # --no-recreate: an existing container is started as it is, never replaced, even when
+    # compose.yaml or the image changed since it was created.
+    res = shell.run([*compose, "up", "-d", "--no-recreate", "db"], cwd=repo, timeout=180)
+    if not res.ok:
+        out(f"sova gateway: could not start the `db` container: {res.first_line[:200]}")
+        return "failed"
+    out("sova gateway: started the `db` container (it stays up after the gateway stops)")
+    return "started"
 
 
 # ----------------------------------------------------------------------------- run
@@ -334,6 +408,7 @@ def run_gateway(
     wait_db: Callable[[float], bool] | None = None,
     install_signals: bool = True,
     out: Callable[[str], None] = say,
+    start_db: Callable[[Settings], str] | None = None,
 ) -> int:
     """API + dashboard. Exit codes: 0 clean stop, 1 database never answered, 2 refused to
     start (a non-loopback bind without an access gate, or token mode without a token)."""
@@ -364,6 +439,11 @@ def run_gateway(
             f"{auth} auth gates /api/* but the dashboard bundle and /health stay public"
         )
 
+    # The database first: when it is down, start the compose `db` container and say so
+    # (`ensure_database`), then wait for it as before. A caller that injects its own wait
+    # (tests) starts nothing unless it also injects `start_db`.
+    if opts.start_db and (start_db is not None or wait_db is None):
+        (start_db or (lambda s: ensure_database(s, out=out)))(settings)
     wait = wait_db or worker_main.wait_for_db
     wait_s = settings.worker_db_wait_s if opts.db_wait_s is None else opts.db_wait_s
     out(f"sova gateway: waiting for the database at {redacted_db_url(settings.database_url)} ...")

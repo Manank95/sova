@@ -1949,6 +1949,7 @@ def cmd_gateway(args: argparse.Namespace) -> int:
         dashboard=not args.no_dashboard,
         dev=bool(args.dev),
         db_wait_s=args.db_wait if args.db_wait is not None else None,
+        start_db=not getattr(args, "no_db_start", False),
     )
     return run_gateway(opts)
 
@@ -2688,6 +2689,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_mcp)
 
     _register_review(sub)  # P5 M5
+    _register_m7(sub)  # P5 M7: users, service, gateway --no-db-start
 
     args = parser.parse_args(argv)
     return args.fn(args)
@@ -2769,6 +2771,233 @@ def _register_review(sub) -> None:
     p.add_argument("--estimate", action="store_true", help="print the cost estimate and stop")
     p.add_argument("--provider", default="", help="override SOVA_LLM_PROVIDER")
     p.set_defaults(fn=cmd_review)
+
+
+# ------------------------------------------------------------------ P5 M7: users, service
+def _user_by(session, who: str):
+    """A user by id or by email (case-insensitive); None when there is none."""
+    import uuid as _uuid
+
+    from sqlalchemy import func, select
+
+    from sova.models import User
+
+    try:
+        return session.get(User, _uuid.UUID(who))
+    except ValueError:
+        return session.execute(
+            select(User).where(func.lower(User.email) == who.strip().lower())
+        ).scalar_one_or_none()
+
+
+def _csv(value: str | None) -> list[str] | None:
+    """`a,b` -> [a, b]; `none` or an empty string -> []; not given -> None."""
+    if value is None:
+        return None
+    if value.strip().lower() in ("", "none"):
+        return []
+    return [x.strip() for x in value.split(",") if x.strip()]
+
+
+def _print_users(rows) -> None:
+    width = max([len(u.email) for u in rows] + [len("email")])
+    print(
+        f"{'email':<{width}}  {'name':<20} {'role':<8} {'active':<6} {'plan':<8} "
+        f"{'amounts':<8} sections / report kinds"
+    )
+    for u in rows:
+        a = u.access
+        print(
+            f"{u.email:<{width}}  {u.display_name[:20]:<20} {u.role:<8} "
+            f"{'yes' if u.is_active else 'no':<6} {a.plan_key:<8} "
+            f"{'hidden' if a.hide_amounts else 'shown':<8} "
+            f"{', '.join(a.sections) or '-'} / {', '.join(a.report_kinds) or '-'}"
+        )
+        if a.overrides:
+            print(f"{'':<{width}}  overrides: {a.overrides}")
+        print(f"{'':<{width}}  id {u.id}")
+
+
+def cmd_users(args: argparse.Namespace) -> int:
+    """`sova users list | add | access` (P5 M7): the people who may see the dashboard and
+    what each sees. The same service functions as `GET /users`, `POST /users` and
+    `PATCH /users/{id}/access` (sova/api/v1/users.py), with the owner as the actor, so the
+    validation and the audit rows (`user.created`, `user.access_changed`) are the same.
+    `add` and `access` need `--reason`. A user row gives nobody a way in: there is no
+    login before P6 and the API stays on loopback.
+
+    add     --email E --name N [--plan family] --reason R
+    access  <email or id> [--sections a,b|none] [--add-sections a,b] [--remove-sections a,b]
+            [--report-kinds a,b|none] [--hide-amounts on|off] [--plan KEY]
+            [--set chat.enabled=true ...] [--clear-overrides] --reason R
+    """
+    import json as _json
+
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+
+    from sova.api.v1 import access as v1_access
+    from sova.api.v1 import users
+    from sova.api.v1.schemas import AccessPatch, UserCreate
+
+    try:
+        with session_scope() as session:
+            if args.action == "list":
+                _print_users(users.list_users(session))
+                return 0
+            owner = v1_access.resolve(session, None)
+            if args.action == "add":
+                if not args.email or not args.name:
+                    print("usage: sova users add --email E --name N [--plan family] --reason R")
+                    return 2
+                result = users.create_user(
+                    session,
+                    owner,
+                    UserCreate(
+                        email=args.email,
+                        display_name=args.name,
+                        plan_key=args.plan or "family",
+                        reason=args.reason or "",
+                    ),
+                )
+                session.flush()
+                print(
+                    f"added {args.email.strip().lower()} (id {result.detail}, plan "
+                    f"{args.plan or 'family'}): no sections yet, amounts hidden; audit row "
+                    f"{result.audit_id}"
+                )
+                print(f"next: sova users access {result.detail} --sections ... --reason ...")
+                return 0
+            target = _user_by(session, args.who or "")
+            if target is None:
+                print(f"error: no user '{args.who}' (sova users list)")
+                return 2
+            current = session.get(users.UserAccess, target.id)
+            sections = _csv(args.sections)
+            if args.add_sections or args.remove_sections:
+                have = list(current.sections) if current is not None else []
+                base = sections if sections is not None else have
+                wanted = [*base, *(_csv(args.add_sections) or [])]
+                drop = set(_csv(args.remove_sections) or [])
+                sections = [x for x in dict.fromkeys(wanted) if x not in drop]
+            overrides = None
+            if args.clear_overrides:
+                overrides = {}
+            if args.set:
+                merged = (
+                    {}
+                    if args.clear_overrides or current is None
+                    else {k: dict(v) for k, v in (current.overrides or {}).items()}
+                )
+                for item in args.set:
+                    path, sep, raw = item.partition("=")
+                    capability, dot, key = path.partition(".")
+                    if not sep or not dot or not key:
+                        print(f"error: --set takes capability.key=value, got '{item}'")
+                        return 2
+                    try:
+                        value = _json.loads(raw)
+                    except ValueError:
+                        value = raw
+                    merged.setdefault(capability, {})[key] = value
+                overrides = merged
+            hide = {"on": True, "off": False}.get(args.hide_amounts) if args.hide_amounts else None
+            changes = {
+                "sections": sections,
+                "report_kinds": _csv(args.report_kinds),
+                "hide_amounts": hide,
+                "plan_key": args.plan,
+                "overrides": overrides,
+            }
+            if all(v is None for v in changes.values()):
+                print(
+                    "nothing to change: give at least one of --sections, --add-sections, "
+                    "--remove-sections, --report-kinds, --hide-amounts, --plan, --set, "
+                    "--clear-overrides"
+                )
+                return 2
+            result = users.update_access(
+                session, owner, str(target.id), AccessPatch(**changes, reason=args.reason or "")
+            )
+            session.flush()
+            shown = next(u for u in users.list_users(session) if u.id == str(target.id))
+            _print_users([shown])
+            print(f"audit row {result.audit_id}")
+            return 0
+    except HTTPException as exc:
+        print(f"error: {exc.detail}")
+        return 2
+    except ValidationError as exc:
+        for err in exc.errors():
+            where = ".".join(str(x) for x in err["loc"])
+            hint = " (give --reason, 3 to 500 characters)" if where == "reason" else ""
+            print(f"error: {where}: {err['msg']}{hint}")
+        return 2
+
+
+def cmd_service(args: argparse.Namespace) -> int:
+    """`sova service install | remove | status | pause | resume [--dry-run]` (P5 M7,
+    sova/ops/service.py): a cron watchdog (`@reboot` and every 5 minutes,
+    scripts/gateway-watchdog.sh) that keeps `sova gateway` running on 127.0.0.1. `pause`
+    creates data/gateway.paused, which the watchdog honours; `--dry-run` prints the
+    crontab `install` / `remove` would write and changes nothing."""
+    from sova.ops import service
+
+    if args.action == "install":
+        return service.install(dry_run=bool(args.dry_run))
+    if args.action == "remove":
+        return service.remove(dry_run=bool(args.dry_run))
+    if args.action == "pause":
+        return service.pause()
+    if args.action == "resume":
+        return service.resume()
+    return service.status()
+
+
+def _register_m7(sub) -> None:
+    p = sub.add_parser(
+        "users", help="who may see the dashboard and what: list | add | access (audited)"
+    )
+    p.add_argument("action", choices=["list", "add", "access"])
+    p.add_argument("who", nargs="?", default=None, help="access: the user's email or id")
+    p.add_argument("--email", default=None, help="add: the person's email")
+    p.add_argument("--name", default=None, help="add: the display name")
+    p.add_argument("--plan", default=None, help="add / access: plan key (default family)")
+    p.add_argument("--sections", default=None, help="access: exactly these (a,b or none)")
+    p.add_argument("--add-sections", default=None, help="access: switch these on")
+    p.add_argument("--remove-sections", default=None, help="access: switch these off")
+    p.add_argument("--report-kinds", default=None, help="access: exactly these (a,b or none)")
+    p.add_argument("--hide-amounts", choices=["on", "off"], default=None)
+    p.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="CAPABILITY.KEY=VALUE",
+        help="access: one plan override, e.g. chat.enabled=true (repeatable)",
+    )
+    p.add_argument("--clear-overrides", action="store_true", help="access: drop every override")
+    p.add_argument("--reason", default=None, help="add / access: why (required, audited)")
+    p.set_defaults(fn=cmd_users)
+
+    p = sub.add_parser(
+        "service",
+        help="cron watchdog that keeps `sova gateway` running on 127.0.0.1: "
+        "install | remove | status | pause | resume",
+    )
+    p.add_argument("action", choices=["install", "remove", "status", "pause", "resume"])
+    p.add_argument(
+        "--dry-run", action="store_true", help="install / remove: print the crontab, write nothing"
+    )
+    p.set_defaults(fn=cmd_service)
+
+    # `sova gateway --no-db-start`: added to the existing parser, registered above.
+    gateway = sub.choices.get("gateway")
+    if gateway is not None:
+        gateway.add_argument(
+            "--no-db-start",
+            action="store_true",
+            help="do not start the compose `db` container when the database is down",
+        )
 
 
 if __name__ == "__main__":

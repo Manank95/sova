@@ -181,11 +181,23 @@ def strategy_board(
             select(Strategy).where(Strategy.status.notin_(HIDDEN_STATUSES)).order_by(Strategy.key)
         ).scalars()
     )
-    allocations = Allocator(session).current_rows(portfolio, now)
+    allocator = Allocator(session)
+    allocations = allocator.current_rows(portfolio, now)
     # One marking feeds the valuation, every strategy's P&L and its exposure (the board
     # used to mark the book twice, a bar query per position each time).
     marks = ledger.mark_positions(session, portfolio, now, strict=False)
     equity = ledger.valuation(session, portfolio, now, marks=marks).equity
+    # `target_pct` is the owner's BASE target, as on the allocation view, the strategy page
+    # and the weekly review's facts: one meaning everywhere. The stored row in force can
+    # be a tilted system copy, so the base is read from the allocator's report.
+    # `effective_pct` beside it is base plus the live tilt, inside the bounds, scaled to
+    # the budget (`StrategyAllocation.effective_pct`): what the bucket is sized from
+    # (ledger B72). When the allocator cannot say, the stored row's target is shown as
+    # the base and there is no effective figure.
+    try:
+        report = {r.strategy_id: r for r in allocator.target_report(portfolio, now, equity)}
+    except (ledger.LedgerError, ValueError):
+        report = {}
     initial = Decimal(portfolio.initial_capital)
     jobs = scheduled_jobs(get_settings())
     curves = history.strategy_curves(session, portfolio, now - SPARK_WINDOW, now)
@@ -217,6 +229,9 @@ def strategy_board(
         exposure = sum((m.exposure_base for m in mine if m.fx is not None), Decimal("0"))
         alloc = allocations.get(s.id)
         target = Decimal(alloc.target_pct) if alloc is not None else None
+        planned = report.get(s.id) if alloc is not None else None
+        if planned is not None:
+            target = Decimal(planned.base_pct)
         flags: list[str] = []
         total: Decimal | None = None
         try:
@@ -246,6 +261,7 @@ def strategy_board(
                 markets=list(s.markets or []),
                 status=s.status,
                 target_pct=float(target) if target is not None else None,
+                effective_pct=float(planned.effective_pct) if planned is not None else None,
                 min_pct=float(alloc.min_pct)
                 if alloc is not None and alloc.min_pct is not None
                 else None,

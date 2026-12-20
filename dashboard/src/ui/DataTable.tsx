@@ -20,6 +20,12 @@ export interface Column<T> {
   align?: "left" | "right";
   /** Shown on the phone card without expanding. The first primary column is the card title. */
   primary?: boolean;
+  /** The phone card's title is this column, whatever its place among the primary ones (a
+   * fill's name, with its time a field below it). Without one, the first primary column. */
+  title?: boolean;
+  /** On a phone card, leave this field out for a row where it has nothing to show (an error
+   * column on a run that did not fail). The table keeps the empty cell. */
+  blank?: (row: T) => boolean;
   /** Tailwind width classes for the column: "w-40", "min-w-48". */
   width?: string;
   /** Classes for the column's header and cells beyond its width. The table's scroll box is a
@@ -42,6 +48,9 @@ interface DataTableProps<T> {
   expand?: (row: T) => ReactNode;
   /** What the arrow reveals, read with the row: "risk checks". */
   expandLabel?: string;
+  /** Show cards above phone width too: a table whose cells hold long text does not fit a
+   * narrow page as columns. */
+  cards?: boolean;
 }
 
 /** The set of opened row keys and a toggle for one of them. */
@@ -89,7 +98,7 @@ function onActivate(run: () => void) {
  * face, rows virtualised past 100, and on a phone one card per row showing the `primary`
  * columns with the rest behind "More".
  */
-export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActionLabel = "Open details", empty, expand, expandLabel = "details" }: DataTableProps<T>) {
+export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActionLabel = "Open details", empty, expand, expandLabel = "details", cards = false }: DataTableProps<T>) {
   const phone = useMediaQuery(PHONE);
   const [openRows, toggleRow] = useOpenRows();
   const data = useMemo(() => rows.map((value): Boxed => ({ value })), [rows]);
@@ -113,7 +122,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
   const sorted = table.getRowModel().rows.map((row) => row.original.value as T);
 
   if (rows.length === 0 && empty) return <>{empty}</>;
-  if (phone) {
+  if (phone || cards) {
     return <Cards label={label} columns={columns} rows={sorted} rowKey={rowKey} onRowClick={onRowClick} rowActionLabel={rowActionLabel} expand={expand} />;
   }
 
@@ -237,31 +246,46 @@ interface CardsProps<T> {
   expand?: (row: T) => ReactNode;
 }
 
+/** Cards drawn at first and added by each "Show more": a phone has no windowed list (the
+ * desktop's `VirtualTable` needs a fixed row height, which a card does not have), so a long
+ * table is shown a screenful at a time and the count says how much is left. */
+const CARD_PAGE = 50;
+
 /** The phone form of a table: one card per row, the `primary` columns up front, the rest and
- * any expanded detail behind "More". */
+ * any expanded detail behind "More". Past 50 rows the rest come 50 at a time. */
 export function Cards<T>({ label, columns, rows, rowKey, onRowClick, rowActionLabel, expand }: CardsProps<T>) {
   const [expanded, toggle] = useOpenRows();
+  const [limit, setLimit] = useState(CARD_PAGE);
+  const shown = rows.length > limit ? rows.slice(0, limit) : rows;
+  const left = rows.length - shown.length;
   const primary = columns.filter((column) => column.primary);
-  const [title, ...fields] = primary.length > 0 ? primary : columns.slice(0, 3);
+  const lead = primary.length > 0 ? primary : columns.slice(0, 3);
+  const title = lead.find((column) => column.title) ?? lead[0];
+  const fields = lead.filter((column) => column !== title);
   const rest = columns.filter((column) => column !== title && !fields.includes(column));
   const field = (column: Column<T>, row: T) => (
     <div key={column.id} className="flex items-baseline justify-between gap-3">
       <dt className="shrink-0 text-muted">{column.header}</dt>
-      <dd className="m-0 min-w-0 text-right">{column.cell(row)}</dd>
+      {/* A short value sits at the right edge; one that wraps fills the line and reads from
+          the left, like any paragraph. */}
+      <dd className="m-0 flex min-w-0 justify-end">
+        <span className="min-w-0 text-left">{column.cell(row)}</span>
+      </dd>
     </div>
   );
 
   return (
+    <>
     <ul aria-label={label} className="m-0 flex list-none flex-col p-0 font-data text-data">
-      {rows.map((row) => {
+      {shown.map((row) => {
         const key = rowKey(row);
         const open = expanded.has(key);
         return (
           <li key={key} className="flex flex-col gap-1.5 border-b border-line p-pad last:border-b-0">
             {title && <div className="min-w-0">{title.cell(row)}</div>}
             <dl className="m-0 flex flex-col gap-1">
-              {fields.map((column) => field(column, row))}
-              {open && rest.map((column) => field(column, row))}
+              {fields.filter((column) => !column.blank?.(row)).map((column) => field(column, row))}
+              {open && rest.filter((column) => !column.blank?.(row)).map((column) => field(column, row))}
             </dl>
             {open && expand && <div className="font-ui">{expand(row)}</div>}
             <div className="flex gap-3">
@@ -280,5 +304,16 @@ export function Cards<T>({ label, columns, rows, rowKey, onRowClick, rowActionLa
         );
       })}
     </ul>
+    {left > 0 && (
+      <div className="flex flex-wrap items-center gap-3 border-t border-line p-pad font-data text-data">
+        <button type="button" onClick={() => setLimit((current) => current + CARD_PAGE)} className="inline-flex min-h-8 items-center text-accent underline underline-offset-2">
+          Show {Math.min(CARD_PAGE, left)} more
+        </button>
+        <span className="text-muted">
+          {shown.length} of {rows.length} shown
+        </span>
+      </div>
+    )}
+    </>
   );
 }

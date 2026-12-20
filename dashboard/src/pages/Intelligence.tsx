@@ -12,7 +12,7 @@ export default function Intelligence() {
   if (first) return <Navigate to={first.to} replace />;
   return (
     <EmptyState icon="lock" title={hasIntelligence(me) ? "Intelligence is not part of your access" : "Your plan does not include intelligence"}>
-      {hasIntelligence(me) ? "It needs the calls, themes or news section, which the owner grants in Settings, Access." : "Calls, themes and news are switched off for this plan. The owner can change the plan in Settings, Access."}
+      {hasIntelligence(me) ? "It needs the calls, themes or news section, which the owner grants with the sova users access command (in a terminal)." : "Calls, themes and news are switched off for this plan. The owner can change the plan with the sova users access command (in a terminal)."}
     </EmptyState>
   );
 }

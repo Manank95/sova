@@ -1,9 +1,14 @@
 import type { Money } from "../api/types";
 import { THEME_AXES, type Choice, type Theme } from "../theme/sets";
 import { useMe } from "../shell/MeContext";
+import { displayLockReason } from "../shell/useDisplaySync";
 import { useTheme } from "../theme/ThemeProvider";
-import { Badge, Button, cx, DataTable, MoneyText, Panel, Pct, RangeBar, Sparkline, StatusDot, useToast, type Column } from "../ui";
+import { Badge, Button, cx, DataTable, Icon, MoneyText, Panel, Pct, RangeBar, Sparkline, StatusDot, useToast, type Column } from "../ui";
+import { TimeChart, type ChartSeries } from "../ui/lazy";
 import { Prose } from "../ui/Prose";
+import { SettingsFrame } from "./settings/SettingsFrame";
+
+const LOCK_ID = "display-locked";
 
 const AXIS_LABEL: Record<keyof Theme, string> = {
   mode: "Mode",
@@ -17,12 +22,14 @@ const AXIS_LABEL: Record<keyof Theme, string> = {
 interface AxisProps<K extends keyof Theme> {
   axis: K;
   choices: readonly Choice<Theme[K]>[];
+  /** The choices cannot be changed right now; the page says why above them. */
+  locked: boolean;
 }
 
-function Axis<K extends keyof Theme>({ axis, choices }: AxisProps<K>) {
+function Axis<K extends keyof Theme>({ axis, choices, locked }: AxisProps<K>) {
   const { theme, setTheme } = useTheme();
   return (
-    <fieldset className="m-0 min-w-0 border-0 p-0">
+    <fieldset disabled={locked} aria-describedby={locked ? LOCK_ID : undefined} className="m-0 min-w-0 border-0 p-0 disabled:opacity-60">
       <legend className="mb-1.5 p-0 text-ui font-semibold">{AXIS_LABEL[axis]}</legend>
       <div className="flex flex-wrap gap-1.5">
         {choices.map((choice) => {
@@ -31,7 +38,8 @@ function Axis<K extends keyof Theme>({ axis, choices }: AxisProps<K>) {
             <label
               key={choice.value}
               className={cx(
-                "flex min-w-36 flex-1 cursor-pointer flex-col rounded-control border px-2.5 py-1.5 has-focus-visible:outline-2 has-focus-visible:outline-signal",
+                "flex min-w-36 flex-1 flex-col rounded-control border px-2.5 py-1.5 has-focus-visible:outline-2 has-focus-visible:outline-signal",
+                !locked && "cursor-pointer",
                 chosen ? "border-text bg-raised" : "border-line hover:border-muted",
               )}
             >
@@ -68,6 +76,13 @@ const SAMPLE_ROWS: SampleRow[] = [
   { name: "Sample row B", value: { amount: "57914.00", currency: "INR" }, change: -1.27, used: 6 },
 ];
 const SAMPLE_TREND = [4, 6, 5, 8, 7, 9, 12, 11, 14, 13, 17];
+// Thirty invented sessions for the chart: a line against a dashed reference, as the
+// performance charts draw a strategy against its benchmark.
+const SAMPLE_DAYS = Array.from({ length: 30 }, (_, index) => `2026-01-${String(index + 1).padStart(2, "0")}T00:00:00Z`);
+const SAMPLE_CHART: ChartSeries[] = [
+  { id: "sample", kind: "line", tone: "accent", unit: "percent", points: SAMPLE_DAYS.map((t, index) => ({ t, value: Math.round((index * 0.11 + Math.sin(index / 2.4) * 0.9) * 100) / 100 })) },
+  { id: "reference", kind: "line", tone: "text", dashed: true, unit: "percent", points: SAMPLE_DAYS.map((t, index) => ({ t, value: Math.round((index * 0.06 + Math.cos(index / 3.1) * 0.5 - 0.5) * 100) / 100 })) },
+];
 const SAMPLE_COLUMNS: Column<SampleRow>[] = [
   { id: "name", header: "Name", primary: true, cell: (row) => row.name, sortValue: (row) => row.name },
   { id: "value", header: "Value", primary: true, align: "right", cell: (row) => <MoneyText value={row.value} />, sortValue: (row) => Number(row.value.amount) },
@@ -104,6 +119,12 @@ function Preview() {
           </span>
           <Sparkline values={SAMPLE_TREND} label="Sample rising trend line" />
         </div>
+        {/* The same chart component the performance and instrument pages use: it reads the
+            theme's variables, so it shows what a palette, mode or font does to a chart. */}
+        <figure className="m-0 flex flex-col gap-1">
+          <TimeChart label="Sample chart: an invented line against a dashed reference line, in percent, over thirty days" series={SAMPLE_CHART} height={180} />
+          <figcaption className="text-data text-muted">Sample chart: a solid line against a dashed reference. The figures are invented.</figcaption>
+        </figure>
         <Prose>
           <p>
             Reports are set in a reading serif at seventeen pixels with generous leading, because the long reports run to
@@ -119,22 +140,26 @@ function Preview() {
   );
 }
 
-/** Settings, Display: choose the look; every choice applies at once and is kept on this device. */
+/**
+ * Settings, Display: choose the look. Every choice applies at once, is kept in this browser
+ * (so the next load paints it before anything is fetched) and is saved to the viewer's own
+ * account, so it follows them to another browser (`shell/useDisplaySync`). While an admin
+ * previews someone the choices are off: the server refuses the save, and a look chosen on
+ * someone else's screen would not be the admin's own.
+ */
 export default function SettingsDisplay() {
   const me = useMe();
   const { resetTheme } = useTheme();
   const toast = useToast();
+  const locked = displayLockReason(me);
   return (
-    <div className="flex flex-col gap-gap p-pad">
-      <header className="flex flex-wrap items-end gap-3">
-        <div className="min-w-0 flex-1">
-          <h1 className="m-0 text-title font-semibold">Display</h1>
-          <p className="m-0 max-w-measure text-ui text-muted">
-            Changes apply as you choose them and are remembered in this browser. Gain, loss and the amber signal mean the same
-            in every palette.
-          </p>
-        </div>
+    <SettingsFrame
+      page="display"
+      lead="Changes apply as you choose them, are saved to your account and are remembered in this browser. Gain, loss and the amber signal mean the same in every palette."
+      action={
         <Button
+          disabled={locked !== null}
+          aria-describedby={locked ? LOCK_ID : undefined}
           onClick={() => {
             resetTheme();
             toast("Display reset to the night desk defaults");
@@ -142,20 +167,27 @@ export default function SettingsDisplay() {
         >
           Reset display
         </Button>
-      </header>
+      }
+    >
+      {locked && (
+        <p id={LOCK_ID} role="note" className="m-0 flex max-w-3xl items-start gap-1.5 rounded-control border border-line bg-raised px-2 py-1 text-ui">
+          <Icon name="eye" className="mt-0.5 shrink-0 text-info" />
+          <span className="min-w-0">{locked}</span>
+        </p>
+      )}
       <div className="grid gap-gap xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] xl:items-start">
         <Panel title="Look">
           <div className="flex flex-col gap-4">
-            <Axis axis="mode" choices={THEME_AXES.mode} />
-            <Axis axis="palette" choices={THEME_AXES.palette} />
-            <Axis axis="font" choices={THEME_AXES.font} />
-            <Axis axis="radius" choices={THEME_AXES.radius} />
-            <Axis axis="density" choices={THEME_AXES.density} />
-            {me.sections.includes("news") && <Axis axis="ticker" choices={THEME_AXES.ticker} />}
+            <Axis axis="mode" choices={THEME_AXES.mode} locked={locked !== null} />
+            <Axis axis="palette" choices={THEME_AXES.palette} locked={locked !== null} />
+            <Axis axis="font" choices={THEME_AXES.font} locked={locked !== null} />
+            <Axis axis="radius" choices={THEME_AXES.radius} locked={locked !== null} />
+            <Axis axis="density" choices={THEME_AXES.density} locked={locked !== null} />
+            {me.sections.includes("news") && <Axis axis="ticker" choices={THEME_AXES.ticker} locked={locked !== null} />}
           </div>
         </Panel>
         <Preview />
       </div>
-    </div>
+    </SettingsFrame>
   );
 }

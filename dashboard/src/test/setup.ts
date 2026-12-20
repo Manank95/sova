@@ -1,5 +1,13 @@
 import { cleanup } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, vi } from "vitest";
+
+// The chart library draws on a canvas, which jsdom lacks (it throws from a rendering callback
+// after the test has moved on). Every test gets a stand-in that carries the chart's label;
+// a test that looks at what a view hands the chart mocks the module itself.
+vi.mock("../ui/TimeChart", () => ({
+  default: (props: { label: string }) => createElement("div", { role: "img", "aria-label": props.label, "data-chart": "" }),
+}));
 
 // jsdom has no matchMedia. Tests choose the viewport with `setViewport("phone" | "desktop")`.
 let phone = false;
@@ -21,6 +29,8 @@ vi.stubGlobal("matchMedia", (query: string) => ({
     if (query.includes("prefers-reduced-motion")) return reducedMotion;
     // The chat dock sits beside the page from 1440 px: the desktop of these tests is that wide.
     if (query.includes("min-width: 1440px")) return !phone;
+    // Under 1024 px the open chat dock is modal: a phone is, the desktop of these tests is not.
+    if (query.includes("max-width: 1023px")) return phone;
     return phone && query.includes("max-width: 639px");
   },
   addEventListener: () => undefined,

@@ -1,7 +1,5 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect, type RouterHistory } from "@tanstack/react-router";
-import { createElement } from "react";
 import { Shell } from "./shell/Shell";
-import type { IconName } from "./ui";
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
 /** A search param limited to a known set; anything else falls back to "absent". */
@@ -143,6 +141,14 @@ const settingsDisplay = createRoute({
   getParentRoute: () => root,
   path: "/settings/display",
   component: lazyRouteComponent(() => import("./pages/SettingsDisplay")),
+});
+
+// The Access screen itself is built with logins in P6; until then the page says how people
+// are managed and lists them read-only for the owner (M7).
+const settingsAccess = createRoute({
+  getParentRoute: () => root,
+  path: "/settings/access",
+  component: lazyRouteComponent(() => import("./pages/SettingsAccess")),
 });
 
 const settings = createRoute({
@@ -324,21 +330,70 @@ const chat = createRoute({
   component: lazyRouteComponent(() => import("./pages/Chat")),
 });
 
-const PendingPage = lazyRouteComponent(() => import("./pages/Pending"));
-
-/** A destination that a later milestone builds: an honest empty state, no sample data. */
-function pending<TPath extends string>(path: TPath, title: string, milestone: string, icon: IconName, body: string) {
-  return createRoute({
-    getParentRoute: () => root,
-    path,
-    component: () => createElement(PendingPage, { title, milestone, icon, body }),
-  });
+// ---- operations (M7, admin). The open tab, the open job, the cost view and every audit-log
+// filter are in the address, so a view (and a search hit) is a link. Its own chunk.
+export const OPS_TABS = ["jobs", "doctor", "cost", "quality", "audit", "activity"] as const;
+export type OpsTab = (typeof OPS_TABS)[number];
+export const COST_RANGES = ["today", "7d", "30d", "month"] as const;
+export const COST_BY = ["agent", "model", "day", "user"] as const;
+export const ACTIVITY_GROUPS = ["runs", "trading", "calls", "news", "review", "audit"] as const;
+const whole = (value: unknown): number | undefined => {
+  const number = within(value, 1, Number.MAX_SAFE_INTEGER);
+  return number !== undefined && Number.isInteger(number) ? number : undefined;
+};
+/** A filter value as the API accepts it: trimmed, at most `max` characters. */
+const short = (value: unknown, max: number): string | undefined => {
+  const trimmed = typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
+  return trimmed === "" ? undefined : trimmed.slice(0, max);
+};
+export interface OpsSearch {
+  tab?: OpsTab;
+  /** Jobs: the job whose run history is open. */
+  job?: string;
+  /** Cost: absent is today, by agent. */
+  range?: (typeof COST_RANGES)[number];
+  by?: (typeof COST_BY)[number];
+  /** Audit log filters. `actor`: a kind (user, agent, system, risk_engine) or an exact id;
+   * `action`: exact, or a prefix ending in `*`; `since` / `until`: YYYY-MM-DD (UTC days);
+   * `id`: one pasted row id. */
+  actor?: string;
+  action?: string;
+  object_type?: string;
+  object_id?: string;
+  since?: string;
+  until?: string;
+  id?: number;
+  /** Audit log: the row whose before / after / context is open. */
+  row?: number;
+  /** Activity: the group of kinds shown; absent is all of them. */
+  kinds?: (typeof ACTIVITY_GROUPS)[number];
 }
+const ops = createRoute({
+  getParentRoute: () => root,
+  path: "/ops",
+  validateSearch: (search: Record<string, unknown>): OpsSearch => ({
+    tab: oneOf(search.tab, OPS_TABS),
+    job: short(search.job, 100),
+    range: oneOf(search.range, COST_RANGES),
+    by: oneOf(search.by, COST_BY),
+    actor: short(search.actor, 100),
+    action: short(search.action, 100),
+    object_type: short(search.object_type, 60),
+    object_id: short(search.object_id, 100),
+    since: day(search.since),
+    until: day(search.until),
+    id: whole(search.id),
+    row: whole(search.row),
+    kinds: oneOf(search.kinds, ACTIVITY_GROUPS),
+  }),
+  component: lazyRouteComponent(() => import("./pages/Ops")),
+});
 
 const routeTree = root.addChildren([
   desk,
   settings,
   settingsDisplay,
+  settingsAccess,
   strategies,
   strategy,
   portfolio,
@@ -355,8 +410,7 @@ const routeTree = root.addChildren([
   review,
   skillVersion,
   chat,
-  pending("/ops", "Operations", "M7", "operations", "Jobs, cost by agent and model, data quality and the audit log. Worker health and today's model spend are in the top bar now."),
-  pending("/settings/access", "Access", "M7", "settings", "Who sees which sections, report kinds and amounts, and each person's plan."),
+  ops,
 ]);
 
 /** The app's router. Tests pass a memory history; the browser uses the address bar. */

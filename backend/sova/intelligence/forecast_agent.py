@@ -37,7 +37,7 @@ for persistence therefore does not mean it forecasts better. The gate is therefo
 in `intelligence/forecast_eval.py` on like-for-like metrics computed on read from `attrs`:
 a THREE-WAY Brier from each model's P(up) / P(neutral) / P(down) (`three_way_probs`, the
 same CDF reading as `confidence` but unclamped and for all three classes) and the CRPS of
-the stored quantile path at h (`sova forecast compare`, `GET /api/v0/forecast/compare`).
+the stored quantile path at h (`sova forecast compare`, `GET /api/v1/ops/forecast/compare`).
 `confidence` stays as defined above so the existing scorer / calibration table keep
 working. Nothing reads the forecasts until `forecast_eval.gate_status` says PASS.
 

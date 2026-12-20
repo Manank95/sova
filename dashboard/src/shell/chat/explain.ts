@@ -77,7 +77,7 @@ export function explainStreamError(error: ChatErrorEvent): string {
 }
 
 /** The label under a reply that did not end as a complete answer; null when it did. */
-export function endLabel(end: TurnEnd | "running"): string | null {
+export function endLabel(end: TurnEnd | "running" | "abandoned"): string | null {
   switch (end) {
     case "cancelled":
       return "Cancelled. What was written before the stop is kept.";
@@ -92,7 +92,9 @@ export function endLabel(end: TurnEnd | "running"): string | null {
     case "stopping":
       return "Stopping";
     case "running":
-      return "This reply was still being written when the conversation was loaded.";
+      return "Still being written. It is not streamed to this view: the conversation is read again every 3 seconds until the reply is finished.";
+    case "abandoned":
+      return "This reply stopped responding before it finished. Send your message again.";
     default:
       return null;
   }

@@ -1051,12 +1051,26 @@ def test_a_stop_with_no_text_says_why_and_a_failure_after_a_draft_does_not_say_n
     assert "Nothing was changed" not in message and message.endswith(loop.FAILED_AFTER_DRAFT)
 
 
-def test_the_conversation_taint_fetches_one_row_and_gives_the_same_answer(db_session):
+def test_the_conversation_taint_is_one_column_and_gives_the_same_answer(db_session):
+    """P5 M7 (migration 0018): the taint is `chat_sessions.read_untrusted_at`, stamped by
+    the transaction that stores the calls. Same cases as the search over stored calls it
+    replaced."""
+    from sqlalchemy import select
+
+    from sova.models import ChatSession
+
     s = _book(db_session)
     owner = _owner_of(db_session, s.portfolio)
     sid = _session(db_session, owner)
     ident = uuid.UUID(sid)
-    assert loop._read_untrusted(db_session, ident) is False
+
+    def tainted() -> bool:
+        at = db_session.execute(
+            select(ChatSession.read_untrusted_at).where(ChatSession.id == ident)
+        ).scalar_one()
+        return at is not None
+
+    assert tainted() is False
     # A trusted tool, an unknown tool and a FAILED untrusted call do not taint.
     script = [
         {"tools": [call("book_summary"), call("no_such_tool"), call("events", limit=10**6)]},
@@ -1064,9 +1078,21 @@ def test_the_conversation_taint_fetches_one_row_and_gives_the_same_answer(db_ses
     ]
     events, _, _ = _turn(db_session, owner, sid, "hello", script)
     assert [r.ok for r in _of(events, "tool_result")] == [True, False, False]
-    assert loop._read_untrusted(db_session, ident) is False
+    assert tainted() is False
     # A successful one does, for the rest of the conversation.
     _turn(db_session, owner, sid, "news?", [{"tools": [call("events", limit=1)]}, {"text": "ok"}])
-    assert loop._read_untrusted(db_session, ident) is True
+    assert tainted() is True
+    first = db_session.execute(
+        select(ChatSession.read_untrusted_at).where(ChatSession.id == ident)
+    ).scalar_one()
     _, _, turn = _turn(db_session, owner, sid, "thanks", [{"text": "ok"}])
     assert turn.policy.session_tainted is True
+    # Set once: a later turn that reads fetched text again does not move it.
+    _turn(db_session, owner, sid, "more?", [{"tools": [call("events", limit=1)]}, {"text": "ok"}])
+    again = db_session.execute(
+        select(ChatSession.read_untrusted_at).where(ChatSession.id == ident)
+    ).scalar_one()
+    assert again == first
+    assert loop.read_untrusted([{"name": "events", "ok": True}]) is True
+    assert loop.read_untrusted([{"name": "events", "ok": False}]) is False
+    assert loop.read_untrusted([{"name": "book_summary", "ok": True}]) is False

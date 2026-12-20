@@ -140,9 +140,12 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
     );
   }
 
+  // Beside the docked chat the table is narrow: Unscorable and Evidence leave it so that
+  // "Followed calls, paper P&L" stays in view. A row's own detail still has its calls.
+  const NARROW = "hidden @min-[68rem]:table-cell";
   const th = "h-row border-b border-line px-2 text-data font-normal whitespace-nowrap text-muted";
   return (
-    <div className="sv-scroll relative overflow-x-auto">
+    <div className="sv-scroll @container relative overflow-x-auto">
       <table aria-label="Scoreboard" className="w-full border-collapse font-data text-data">
         <thead>
           <tr>
@@ -153,9 +156,9 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
             <th scope="col" className={cx(th, "text-left")}>Brier, lower is better</th>
             {!versions && <th scope="col" className={cx(th, "text-left")}>Against its baseline, paired</th>}
             <th scope="col" className={cx(th, "text-right")}>Open</th>
-            <th scope="col" className={cx(th, "text-right")}>Unscorable</th>
-            {!versions && <th scope="col" className={cx(th, "text-left")}>Followed calls, paper P&L</th>}
-            {!versions && <th scope="col" className={cx(th, "text-left")}>Evidence</th>}
+            <th scope="col" className={cx(th, NARROW, "text-right")}>Unscorable</th>
+            {!versions && <th scope="col" className={cx(th, "text-left whitespace-normal")}>Followed calls, paper P&L</th>}
+            {!versions && <th scope="col" className={cx(th, NARROW, "text-left")}>Evidence</th>}
           </tr>
         </thead>
         <tbody>
@@ -167,11 +170,11 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
                 <td className="px-2 py-1 text-right align-top whitespace-nowrap"><Scored row={row} /></td>
                 <td className="px-2 py-1 text-right align-top">{hit(row)}</td>
                 <td className="px-2 py-1 align-top"><Brier row={row} reference={data.reference_brier} /></td>
-                {!versions && <td className="max-w-[26rem] min-w-52 px-2 py-1 align-top"><Against row={row} /></td>}
+                {!versions && <td className="max-w-80 min-w-52 px-2 py-1 align-top"><Against row={row} /></td>}
                 <td className="px-2 py-1 text-right align-top">{row.open}</td>
-                <td className="px-2 py-1 text-right align-top">{row.unscorable}</td>
-                {!versions && <td className="px-2 py-1 align-top whitespace-nowrap"><Followed row={row} by={filters.by} delayed={followedWithheld(data.notes)} /></td>}
-                {!versions && <td className="max-w-72 min-w-40 px-2 py-1 align-top text-muted">{row.evidence.text}</td>}
+                <td className={cx(NARROW, "px-2 py-1 text-right align-top")}>{row.unscorable}</td>
+                {!versions && <td className="max-w-56 min-w-36 px-2 py-1 align-top"><Followed row={row} by={filters.by} delayed={followedWithheld(data.notes)} /></td>}
+                {!versions && <td className={cx(NARROW, "max-w-72 min-w-40 px-2 py-1 align-top text-muted")}>{row.evidence.text}</td>}
               </tr>
               {opens && open === row.key && (
                 <tr className="border-b border-line bg-bg">

@@ -58,7 +58,7 @@ export function UserMenu() {
           {users.isPending && <MenuNote>Loading people</MenuNote>}
           {users.isError && <MenuNote>The list of people did not load. Close and reopen this menu to retry.</MenuNote>}
           {users.isSuccess && others.length === 0 && (
-            <MenuNote>No one else has an account yet. Adding people arrives with Settings, Access (M7).</MenuNote>
+            <MenuNote>No one else has an account yet. The owner adds people with the sova users add command (in a terminal); the Access screen arrives with logins.</MenuNote>
           )}
           {others.map((user) => (
             <MenuItem key={user.id} onSelect={() => viewAs(user.id)}>

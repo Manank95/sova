@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { chatSessionsQuery, deleteChatSession } from "../../api/chat";
-import type { ChatSessionOut } from "../../api/types";
+import { chatSessionQuery, chatSessionsQuery, deleteChatSession, MAX_TITLE_CHARS, renameChatSession } from "../../api/chat";
+import { ApiError } from "../../api/client";
+import type { ChatSessionDetail, ChatSessionOut } from "../../api/types";
 import { formatRelative } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
-import { Button, Dialog, Icon, IconButton, Menu, MenuItem, MenuNote, MenuSeparator, Untrusted, useToast } from "../../ui";
+import { Button, Dialog, Icon, IconButton, isolate, Menu, MenuItem, MenuNote, MenuSeparator, TextField, Untrusted, useToast } from "../../ui";
+import { useMe } from "../MeContext";
 import { ToolsDialog } from "./ToolsDialog";
 import { useChat } from "./useChat";
 
@@ -71,9 +73,99 @@ export function DeleteSessionDialog({ session, onClose }: DeleteDialogProps) {
   );
 }
 
+/** Why a conversation cannot be renamed right now, or null. The server refuses the rename
+ * while another person is previewed (chat as a whole is off then; this is the second lock). */
+export function renameLockReason(viewingAs: boolean): string | null {
+  return viewingAs ? "Renaming is off while you preview another person: the conversations shown are not yours to change. Exit the preview first." : null;
+}
+
+/** Why the server refused a rename, in plain words; its own sentence follows as text. */
+function renameFailure(error: unknown): string {
+  const said = error instanceof Error && error.message ? ` The server said: ${error.message}.` : "";
+  if (error instanceof ApiError && error.status === 422) return `The name was not accepted: after the server removes what it does not keep, it must be 1 to ${MAX_TITLE_CHARS} characters.${said}`;
+  if (error instanceof ApiError && error.status === 404) return "This conversation no longer exists; it may have been deleted in another tab. Nothing was renamed.";
+  if (error instanceof ApiError && error.status === 403) return `Not renamed: chat is not available to this account right now, or another person is being previewed.${said}`;
+  if (error instanceof ApiError && error.status === null) return "The Sova API did not answer, so the name was not changed. Try again.";
+  return `The conversation was not renamed.${said} Try again.`;
+}
+
+/**
+ * Renames one conversation (`PATCH /chat/sessions/{id}`). Only the name changes: the messages,
+ * the cost and the audit trail are untouched, and the rename itself is not audited. The server
+ * trims and cleans the name; the list and the header then show the name it stored.
+ */
+export function RenameSessionDialog({ session, onClose }: DeleteDialogProps) {
+  const client = useQueryClient();
+  const me = useMe();
+  const toast = useToast();
+  const [title, setTitle] = useState(session.title);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const locked = renameLockReason(Boolean(me.viewing_as));
+  const trimmed = title.trim();
+  // Counted as the server counts: code points, so an emoji is one character, not two.
+  const length = [...trimmed].length;
+  const over = length > MAX_TITLE_CHARS;
+  const ready = !locked && !busy && length > 0 && !over && trimmed !== session.title;
+  const save = async () => {
+    if (!ready) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const stored = await renameChatSession(session.id, trimmed);
+      // What the server stored, in both places that show a title, without a refetch.
+      client.setQueryData<ChatSessionOut[]>(chatSessionsQuery.queryKey, (list) => list?.map((item) => (item.id === stored.id ? { ...item, title: stored.title, updated_at: stored.updated_at } : item)));
+      client.setQueryData<ChatSessionDetail>(chatSessionQuery(session.id).queryKey, (detail) => (detail ? { ...detail, title: stored.title } : detail));
+      toast(stored.title === trimmed ? `Conversation renamed to ${isolate(stored.title)}.` : `Conversation renamed to ${isolate(stored.title)}: the server kept this much of what you typed.`);
+      onClose();
+    } catch (error) {
+      setFailure(renameFailure(error));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()} locked={busy} title="Rename this conversation" description="Changes the name shown in your list of conversations. Nothing else about the conversation changes.">
+      <form
+        className="flex flex-col gap-gap p-pad"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        {locked && (
+          <p role="note" className="m-0 flex items-start gap-1.5 text-ui">
+            <Icon name="eye" className="mt-0.5 shrink-0 text-info" />
+            {locked}
+          </p>
+        )}
+        <TextField
+          label="Name"
+          value={title}
+          onChange={setTitle}
+          help={over ? `Too long by ${length - MAX_TITLE_CHARS} ${length - MAX_TITLE_CHARS === 1 ? "character" : "characters"}; the limit is ${MAX_TITLE_CHARS}.` : length === 0 ? "A name needs at least one character." : `${length} of ${MAX_TITLE_CHARS} characters.`}
+        />
+        {failure && (
+          <p role="alert" className="m-0 flex items-start gap-1.5 text-ui">
+            <Icon name="fault" className="mt-0.5 shrink-0 text-fault" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{failure}</span>
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={!ready}>
+            {busy ? "Saving" : "Save name"}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 /**
  * The dock's header controls: which conversation is open (and a list to switch), a new one,
- * delete, what chat can do. Conversations cannot be renamed: the API has no such call.
+ * rename, delete, what chat can do.
  */
 export function SessionControls({ onLeave }: { onLeave?: () => void }) {
   const { store, state } = useChat();
@@ -81,7 +173,10 @@ export function SessionControls({ onLeave }: { onLeave?: () => void }) {
   const now = useNow();
   const { data } = useQuery(chatSessionsQuery);
   const [deleting, setDeleting] = useState<ChatSessionOut | null>(null);
+  const [renaming, setRenaming] = useState<ChatSessionOut | null>(null);
   const [tools, setTools] = useState(false);
+  const me = useMe();
+  const renameLock = renameLockReason(Boolean(me.viewing_as));
   const sessions = data ?? [];
   const active = sessions.find((session) => session.id === state.activeId);
   return (
@@ -116,11 +211,18 @@ export function SessionControls({ onLeave }: { onLeave?: () => void }) {
         >
           All conversations
         </MenuItem>
+        {active && (
+          <MenuItem disabled={renameLock !== null} onSelect={() => setRenaming(active)}>
+            Rename this conversation
+          </MenuItem>
+        )}
+        {active && renameLock && <MenuNote>{renameLock}</MenuNote>}
         {active && <MenuItem onSelect={() => setDeleting(active)}>Delete this conversation</MenuItem>}
       </Menu>
       <IconButton icon="info" label="What chat can do" onClick={() => setTools(true)} />
       {tools && <ToolsDialog onClose={() => setTools(false)} />}
       {deleting && <DeleteSessionDialog session={deleting} onClose={() => setDeleting(null)} />}
+      {renaming && <RenameSessionDialog session={renaming} onClose={() => setRenaming(null)} />}
     </>
   );
 }

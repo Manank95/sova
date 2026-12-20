@@ -39,7 +39,9 @@ export const DESTINATIONS: readonly Destination[] = [
   { id: "reports", label: "Reports", to: "/reports", icon: "reports", owns: under("/reports"), allowed: (me) => has(me, "reports") },
   // Review: the owner's inbox, and the owner notes of anyone whose plan has memory (M4).
   { id: "review", label: "Review", to: "/review", icon: "review", owns: under("/review"), allowed: (me) => me.is_admin || me.memory === true },
-  { id: "operations", label: "Operations", to: "/ops", icon: "operations", owns: under("/ops"), allowed: (me) => me.is_admin },
+  // Operations is the owner's, acting as themselves: an invited user never has it, and while
+  // an admin previews someone it is not listed either (the API refuses `/ops/*` then).
+  { id: "operations", label: "Operations", to: "/ops", icon: "operations", owns: under("/ops"), allowed: (me) => me.is_admin && !me.viewing_as },
   { id: "settings", label: "Settings", to: "/settings/display", icon: "settings", owns: under("/settings"), allowed: () => true },
 ];
 
