@@ -376,6 +376,44 @@ def _audit(
     return out
 
 
+# P5 M3: what an agent drafted for the owner and what the owner decided about it, and
+# research the owner queued. Read from the audit rows those steps write; admin only.
+REVIEW_ACTIONS = {
+    "proposal.drafted": ("proposal.drafted", "Proposal drafted", ["review"]),
+    "proposal.accepted": ("proposal.accepted", "Proposal accepted", ["review", "desk"]),
+    "proposal.rejected": ("proposal.rejected", "Proposal rejected", ["review"]),
+    "research.queued": ("research.queued", "Research queued", ["jobs"]),
+}
+
+
+def _review(
+    session: Session, since: datetime, until: datetime | None, newest: bool
+) -> list[ActivityItem]:
+    stmt = select(AuditLog).where(AuditLog.ts > since, AuditLog.action.in_(list(REVIEW_ACTIONS)))
+    if until is not None:
+        stmt = stmt.where(AuditLog.ts <= until)
+    out: list[ActivityItem] = []
+    for row in session.execute(_ordered(stmt, AuditLog.ts, newest)).scalars():
+        kind, label, topics = REVIEW_ACTIONS[row.action]
+        after = row.after or {}
+        # Ours only: the action and the ids. The agent's reason and any headline stay in
+        # the proposal itself, which the Review screen renders as untrusted text.
+        what = str(after.get("summary") or after.get("action") or after.get("kind") or "")
+        ref_key = "research_run" if kind == "research.queued" else "proposal"
+        out.append(
+            _item(
+                row.ts,
+                id=f"{kind}:{row.id}",
+                kind=kind,
+                title=label,
+                detail=_clip(what, 160),
+                refs={ref_key: str(row.object_id), "audit": str(row.id)},
+                topics=topics,
+            )
+        )
+    return out
+
+
 def _events(
     session: Session,
     since: datetime,
@@ -490,7 +528,7 @@ def _themes(
 
 
 def _allowed(p: Principal, kind: str) -> bool:
-    if kind.startswith("run.") or kind == "audit":
+    if kind.startswith(("run.", "proposal.", "research.")) or kind == "audit":
         return p.is_admin
     if kind.startswith("prediction."):
         return p.can_see("calls")
@@ -548,6 +586,8 @@ def collect(
         items += _runs(session, since, until, newest)
     if p.is_admin and wants("audit"):
         items += _audit(session, since, until, newest)
+    if p.is_admin and wants("proposal.", "research."):
+        items += _review(session, since, until, newest)
     if intelligence and p.can_see("calls") and wants("prediction."):
         items += _predictions(session, *engine_window, shift=shift, cutoff=cutoff)
     if intelligence and p.can_see("news") and wants("event."):

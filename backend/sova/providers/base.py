@@ -4,7 +4,7 @@ AWS-managed services by swapping adapters, never rewriting the core.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -95,6 +95,139 @@ class LLMProvider(ABC):
 
     @abstractmethod
     def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+# ------------------------------------------------------- LLM: tools and streaming
+# A second, optional capability beside `LLMProvider.chat` (P5 M3, the chat dock). Nothing
+# that calls `chat()` is affected: an adapter that can run a tool-using, streamed turn
+# also subclasses `ToolChatProvider`; the others do not, and `require_tool_chat` says so.
+#
+# Message list for `stream_chat` (a superset of the `chat()` shape):
+#   {"role": "system", "content": str, "cache": bool}
+#   {"role": "user", "content": str}
+#   {"role": "assistant", "content": str}                    a turn from stored history
+#   <the dict a StopEvent returned as `message`>             this turn's assistant step,
+#       {"role": "assistant", "content": str, "tool_calls": [{id, name, arguments}],
+#        "provider": name, "native": <the provider's own content blocks>}
+#   {"role": "tool", "results": [{"id", "name", "content": str, "is_error": bool}]}
+# The assistant step is passed back as it was returned: `native` keeps what the provider
+# needs to see again (Anthropic thinking blocks and their signatures, Bedrock reasoning
+# blocks). An adapter given a step another provider wrote (the backup took over inside
+# a turn) rebuilds it from `content` and `tool_calls`.
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    # The parsed arguments; None when the model's JSON could not be parsed (`invalid`
+    # then says why and `raw` holds what was received). The caller validates the
+    # arguments against the tool's own schema before running anything.
+    arguments: dict[str, Any] | None
+    raw: str = ""
+    invalid: str | None = None
+
+
+@dataclass
+class TextDelta:
+    text: str
+
+
+@dataclass
+class ToolCallEvent:
+    call: ToolCall
+
+
+@dataclass
+class UsageEvent:
+    """Tokens of ONE model call, in the split the cost ledger prices. `partial` is the
+    early reading some providers give (Anthropic: the input side, at message start), so
+    a call abandoned mid-stream can still be metered; the final event replaces it."""
+
+    model: str
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    provider: str = ""
+    partial: bool = False
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    def as_usage(self) -> dict[str, int]:
+        return {
+            "input": self.tokens_in,
+            "output": self.tokens_out,
+            "cache_read": self.cache_read_tokens,
+            "cache_write": self.cache_write_tokens,
+        }
+
+
+# Stop reasons, provider-neutral. Anything else a provider reports is passed through.
+STOP_END = "end_turn"
+STOP_TOOLS = "tool_use"
+STOP_MAX_TOKENS = "max_tokens"
+STOP_REFUSAL = "refusal"
+
+
+@dataclass
+class StopEvent:
+    reason: str
+    message: dict[str, Any] = field(default_factory=dict)  # append to the message list
+    detail: str | None = None  # a refusal's category / explanation
+
+
+ChatEvent = TextDelta | ToolCallEvent | UsageEvent | StopEvent
+
+
+# The only stop reason on which a caller may run the tool calls of a reply. Under any
+# other (the output limit, a refusal, a context-window stop, a paused turn, a malformed
+# tool call) a tool input can be incomplete and still parse, so adapters hand on NO
+# tool call, and the chat loop checks again.
+RUNNABLE_STOP = STOP_TOOLS
+
+
+class ToolChatUnsupported(RuntimeError):
+    """The selected provider cannot run a tool-using, streamed turn."""
+
+
+class ChatStreamError(RuntimeError):
+    """The provider's stream broke the protocol (it ended without a stop reason). The
+    message is ours and safe to show; it never quotes model output."""
+
+
+class ToolChatProvider(ABC):
+    """One model call of a tool loop, streamed. Yields, in order: `TextDelta`s as the
+    text arrives, one `ToolCallEvent` per COMPLETE tool call, `UsageEvent` (possibly a
+    partial one first), and last a `StopEvent` whose `message` is the assistant step to
+    append before the tool results. Outage fallback and model-id dialects behave as in
+    `chat()`. A refusal is a `StopEvent(reason="refusal")`, not an exception: the text
+    already streamed has reached the reader."""
+
+    name: str
+
+    @abstractmethod
+    def stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSpec],
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> Iterator[ChatEvent]: ...
+
+
+def require_tool_chat(provider: Any) -> ToolChatProvider:
+    if isinstance(provider, ToolChatProvider):
+        return provider
+    name = getattr(provider, "name", type(provider).__name__)
+    raise ToolChatUnsupported(
+        f"the '{name}' provider cannot run chat tools: chat needs a provider with tool "
+        "use and streaming (SOVA_LLM_PROVIDER=anthropic or bedrock)"
+    )
 
 
 # ------------------------------------------------------------------ Source check

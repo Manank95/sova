@@ -122,6 +122,11 @@ class AgentRun(Base):
     tokens_out: Mapped[int | None] = mapped_column(Integer)
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
     error: Mapped[str | None] = mapped_column(Text)
+    # Whose usage this is (metering, P5 plan §4). Set for chat turns; NULL for the
+    # shared engine's runs, which belong to nobody in particular.
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), index=True
+    )
 
     __table_args__ = (
         CheckConstraint("trigger IN ('schedule','event','manual','message')", name="trigger"),

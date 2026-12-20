@@ -2658,8 +2658,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.set_defaults(fn=cmd_calls)
 
+    p = sub.add_parser(
+        "mcp",
+        help="serve Sova's tools to an MCP client over stdio (read + propose; no listener)",
+    )
+    p.add_argument(
+        "--allow-launch",
+        action="store_true",
+        help="also offer the launch tier (queue a research swarm for the worker)",
+    )
+    p.set_defaults(fn=cmd_mcp)
+
     args = parser.parse_args(argv)
     return args.fn(args)
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """`sova mcp [--allow-launch]`: the tool registry as an MCP server on stdin / stdout
+    (sova/tools/mcp_server.py). For an MCP client's config, e.g. Claude Code:
+    `claude mcp add sova -- sova mcp`. It opens no socket; the caller is the owner; every
+    call is audited as `mcp.tool_called`. Nothing is printed to stdout but the protocol."""
+    from sova.tools import mcp_server
+
+    return mcp_server.main(allow_launch=bool(args.allow_launch))
 
 
 if __name__ == "__main__":

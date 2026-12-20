@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
+import { useDockedChat } from "../shell/chat/ChatUi";
 import { useMe } from "../shell/MeContext";
+import { cx } from "../ui";
 import { destinationsFor } from "../shell/nav";
 import { EmptyState, Panel, SkeletonRows } from "../ui";
 import { Attention } from "./desk/Attention";
@@ -26,8 +28,16 @@ function Loading({ title }: { title: string }) {
  * The operating picture (plan §6.1): is anything wrong, what did the book do, what is waiting.
  * On a phone the order is summary, attention, strategies, today, themes, calls maturing.
  */
+// Two columns from 1024 px of viewport; with the chat docked beside the page, only when the
+// page itself is wide enough for the strategy board beside the right column.
+const SPLIT = {
+  viewport: { grid: "lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start", column: "lg:flex lg:min-w-0 lg:flex-col lg:gap-gap" },
+  page: { grid: "@min-[86rem]:grid @min-[86rem]:grid-cols-[minmax(0,1fr)_20rem] @min-[86rem]:items-start", column: "@min-[86rem]:flex @min-[86rem]:min-w-0 @min-[86rem]:flex-col @min-[86rem]:gap-gap" },
+};
+
 export default function Desk() {
   const me = useMe();
+  const split = SPLIT[useDockedChat() ? "page" : "viewport"];
   if (!me.sections.includes("performance")) {
     const first = destinationsFor(me)[0];
     return (
@@ -43,8 +53,8 @@ export default function Desk() {
     <div className="flex flex-col gap-gap p-pad">
       <h1 className="sr-only">Desk</h1>
       <KpiStrip />
-      <div className="flex flex-col gap-gap lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
-        <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-gap">
+      <div className={cx("flex flex-col gap-gap", split.grid)}>
+        <div className={cx("contents", split.column)}>
           <div className="order-2 min-w-0">
             <StrategyBoard />
           </div>
@@ -56,7 +66,7 @@ export default function Desk() {
             </div>
           )}
         </div>
-        <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-gap">
+        <div className={cx("contents", split.column)}>
           <div className="order-1">
             <Attention />
           </div>

@@ -18,7 +18,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-import sova
 from sova.api.v1 import (
     access,
     activity,
@@ -27,6 +26,7 @@ from sova.api.v1 import (
     desk,
     history,
     news,
+    ops,
     reports,
     rows,
     search,
@@ -71,7 +71,6 @@ from sova.api.v1.schemas import (
     FillPage,
     InstrumentDetail,
     LedgerPage,
-    LlmBudget,
     LotPage,
     MarketSession,
     Me,
@@ -107,7 +106,6 @@ from sova.api.v1.schemas import (
     TreemapNode,
     UserCreate,
     UserWithAccess,
-    WorkerHealth,
 )
 from sova.api.v1.schemas import (
     Performance as PerformanceOut,
@@ -848,30 +846,11 @@ async def activity_stream(request: Request, p: Caller) -> StreamingResponse:
 # --------------------------------------------------------------------------------- ops
 @router.get("/ops/health", response_model=OpsHealth)
 def ops_health(p: Admin) -> OpsHealth:
-    from sova.intelligence.cost import spend_today
-    from sova.worker import heartbeat as hb
-
-    settings = get_settings()
-    now = datetime.now(UTC)
-    beat = hb.read_heartbeat(hb.heartbeat_path(settings))
-    age = hb.heartbeat_age(beat, now)
-    problems = hb.problems_of(beat)
     with session_scope() as session:
-        spent = float(spend_today(session, now, settings=settings).total_usd)
-        running = activity.running(session, now)
-    return OpsHealth(
-        version=sova.__version__,
-        database="up",
-        worker=WorkerHealth(
-            healthy=hb.is_fresh(beat, now=now) and not problems,
-            heartbeat_at=hb.heartbeat_time(beat),
-            age_seconds=age.total_seconds() if age is not None else None,
-            problems=problems,
-        ),
-        llm=LlmBudget(
-            today_usd=round(spent, 4),
-            budget_usd=float(settings.llm_daily_budget_usd or 0),
-            hard_stop=bool(settings.llm_budget_hard_stop),
-        ),
-        running=running,
-    )
+        return ops.health(session, get_settings())
+
+
+# ------------------------------------------------- chat, proposals, research (P5 M3)
+from sova.api.v1.chat_routes import router as _chat_router  # noqa: E402
+
+router.include_router(_chat_router)

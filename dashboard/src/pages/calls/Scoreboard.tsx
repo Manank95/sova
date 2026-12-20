@@ -110,7 +110,7 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
 
   const th = "h-row border-b border-line px-2 text-data font-normal whitespace-nowrap text-muted";
   return (
-    <div className="relative overflow-x-auto">
+    <div className="sv-scroll relative overflow-x-auto">
       <table aria-label="Scoreboard" className="w-full border-collapse font-data text-data">
         <thead>
           <tr>

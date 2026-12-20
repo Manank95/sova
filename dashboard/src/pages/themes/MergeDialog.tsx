@@ -7,6 +7,21 @@ import { ConfirmDialog, Untrusted } from "../../ui";
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const facts = (side: DuplicateSide) => `${plural(side.events, "event", "events")}, ${plural(side.open_calls, "open call", "open calls")}`;
 
+/**
+ * What a theme merge does to the end and what it leaves behind. `dropped` is the theme that
+ * goes dormant and its open calls, when the screen knows them.
+ */
+export function mergeWords(dropped: { ref: string; openCalls: number } | null): string {
+  const left = dropped
+    ? dropped.openCalls > 0
+      ? `Its ${plural(dropped.openCalls, "open call", "open calls")} and its watch items stay under ${dropped.ref}'s id, with its analyses and GDELT readings.`
+      : `${dropped.ref} has no open call; its watch items, analyses and GDELT readings stay under its id.`
+    : "The dropped theme's open calls, watch items, analyses and GDELT readings stay under its own id.";
+  // Only said when there are such calls (or when their number is not known).
+  const scoring = !dropped || dropped.openCalls > 0 ? " Those calls keep scoring and keep counting toward the dropped theme's exposure, which is not capped once it is dormant." : "";
+  return `The dropped theme's events are filed under the kept theme (events it already has are skipped) and the kept theme's first-seen and last-event dates widen to cover both. The dropped theme goes dormant, is marked as merged, and is never offered to the theme map again. ${left}${scoring} A theme that still has open positions or unfilled buys bought for its calls cannot be the one dropped. There is no un-merge.`;
+}
+
 interface MergeDialogProps {
   /** The pair as the panel showed it when Merge was pressed. */
   pair: ThemeDuplicate;
@@ -48,20 +63,12 @@ export function MergeDialog({ pair, live, onClose }: MergeDialogProps) {
   const kept = keep ? pair[keep] : null;
   const dropped = keep ? pair[other(keep)] : null;
   const check = keep ? checkOf(pair, keep) : null;
-  const left =
-    dropped && check
-      ? check.drop_open_calls > 0
-        ? `Its ${plural(check.drop_open_calls, "open call", "open calls")} and its watch items stay under ${dropped.theme.ref}'s id, with its analyses and GDELT readings.`
-        : `${dropped.theme.ref} has no open call; its watch items, analyses and GDELT readings stay under its id.`
-      : "The dropped theme's open calls, watch items, analyses and GDELT readings stay under its own id.";
-  // Only said when there are such calls (or before a side is chosen, when it is not known).
-  const scoring = !check || check.drop_open_calls > 0 ? " Those calls keep scoring and keep counting toward the dropped theme's exposure, which is not capped once it is dormant." : "";
   return (
     <ConfirmDialog
       open
       onOpenChange={(open) => !open && onClose()}
       title="Merge two themes"
-      description={`The dropped theme's events are filed under the kept theme (events it already has are skipped) and the kept theme's first-seen and last-event dates widen to cover both. The dropped theme goes dormant, is marked as merged, and is never offered to the theme map again. ${left}${scoring} A theme that still has open positions or unfilled buys bought for its calls cannot be the one dropped. There is no un-merge.`}
+      description={mergeWords(dropped && check ? { ref: dropped.theme.ref, openCalls: check.drop_open_calls } : null)}
       confirmLabel="Merge themes"
       danger
       ready={keep !== null && check?.allowed === true}

@@ -1147,6 +1147,11 @@ def overdue_positions(session, portfolio: Portfolio | None = None, now: datetime
     return follow_report(session, portfolio, now=now)["overdue"]
 
 
+def overdue_for(session, portfolio: Portfolio, now: datetime | None = None):
+    """`overdue_positions` of a portfolio the caller already holds; creates nothing."""
+    return report_for(session, portfolio, now=now)["overdue"]
+
+
 def overdue_readonly(session, now: datetime | None = None) -> list[dict[str, Any]] | None:
     """`overdue_positions` for `sova doctor`, which must not write: None when the
     strategy row or the default paper portfolio does not exist yet (`follow_report`
@@ -1165,7 +1170,7 @@ def overdue_readonly(session, now: datetime | None = None) -> list[dict[str, Any
     ).scalar_one_or_none()
     if portfolio is None:
         return None
-    return follow_report(session, portfolio, strategy_key=KEY, now=now)["overdue"]
+    return report_for(session, portfolio, strategy_key=KEY, now=now)["overdue"]
 
 
 def render_overdue(rows: list[dict[str, Any]]) -> list[str]:
@@ -1217,10 +1222,24 @@ def follow_report(
     by risk, and the realised plus open P&L of the followed positions in the portfolio's
     base currency, net of the fees on the fills. Read-only. `since` filters on the
     prediction's `registered_at`. `calls` in the result has one row per call."""
+    return report_for(
+        session, portfolio or pf.ensure_default_portfolio(session), strategy_key, since, now
+    )
+
+
+def report_for(
+    session,
+    portfolio: Portfolio,
+    strategy_key: str = KEY,
+    since: datetime | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """`follow_report` for a portfolio the caller already holds. It creates nothing: a
+    read path that has a principal (the Desk's attention list, a chat tool) calls this,
+    so it can never reach the get-or-create of the default portfolio."""
     from datetime import UTC
 
     now = now or datetime.now(UTC)
-    portfolio = portfolio or pf.ensure_default_portfolio(session)
     base = portfolio.base_currency
     row = session.execute(select(Strategy).where(Strategy.key == strategy_key)).scalar_one_or_none()
     report: dict[str, Any] = {

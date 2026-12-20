@@ -1,6 +1,7 @@
 """All ORM models. Importing this module registers every table on Base.metadata."""
 
 from sova.models.audit import AuditLog, IdempotencyKey
+from sova.models.chat import ChatMessage, ChatSession, Proposal
 from sova.models.decision import DecisionShadow
 from sova.models.fundamentals import FundamentalsSnapshot
 from sova.models.intelligence import (
@@ -47,6 +48,8 @@ __all__ = [
     "IdempotencyKey",
     "Backtest",
     "Bar",
+    "ChatMessage",
+    "ChatSession",
     "CorporateAction",
     "Claim",
     "Decision",
@@ -69,6 +72,7 @@ __all__ = [
     "PortfolioSnapshot",
     "Position",
     "Prediction",
+    "Proposal",
     "PredictionEvidence",
     "RiskLimit",
     "Signal",

@@ -68,6 +68,8 @@ export function withPlan(me: Me): Me {
   return { ...me, sections: me.sections.filter((section) => !INTELLIGENCE_SECTIONS.includes(section)) };
 }
 
+/** Chat exists for a viewer whose plan includes it, acting as themselves: the server refuses
+ * chat while another person is being previewed, so no chat control is shown then. */
 export function chatEnabled(me: Me): boolean {
-  return me.capabilities.chat?.enabled === true;
+  return me.capabilities.chat?.enabled === true && !me.viewing_as;
 }

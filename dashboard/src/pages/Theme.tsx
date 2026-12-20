@@ -8,6 +8,7 @@ import { formatDate, formatRelative, formatShortStamp, humanize } from "../lib/f
 import { useNow } from "../lib/useNow";
 import type { ThemeTab } from "../router";
 import { useChainParam } from "../shell/audit/chainRef";
+import { AskButton } from "../shell/chat/ChatUi";
 import { useMe } from "../shell/MeContext";
 import { DataTable, EmptyState, ErrorState, Icon, Panel, SkeletonRows, TabPanel, Tabs, Untrusted } from "../ui";
 import { THEME_LEDGER_COLUMNS } from "./calls/ledgerColumns";
@@ -209,9 +210,12 @@ function Page() {
           </Link>
         </nav>
         {/* Model-written title: text only. */}
-        <h1 className="m-0 text-title font-semibold [overflow-wrap:anywhere]">
-          <Untrusted>{data.title}</Untrusted>
-        </h1>
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
+          <h1 className="m-0 min-w-0 flex-1 basis-60 text-title font-semibold [overflow-wrap:anywhere]">
+            <Untrusted>{data.title}</Untrusted>
+          </h1>
+          <AskButton refs={[{ kind: "theme", id: data.id }]} />
+        </div>
         <Facts theme={data} />
       </div>
       <Tabs label="Theme sections" value={tab} onValueChange={(value) => void navigate({ search: { tab: value === "overview" ? undefined : (value as ThemeTab) } })} tabs={tabs}>

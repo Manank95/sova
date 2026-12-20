@@ -42,12 +42,30 @@ import json
 import logging
 import os
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sova.providers.base import LLMProvider, LLMRefusal, LLMResponse
+from sova.providers.base import (
+    RUNNABLE_STOP,
+    STOP_REFUSAL,
+    ChatEvent,
+    ChatStreamError,
+    LLMProvider,
+    LLMRefusal,
+    LLMResponse,
+    StopEvent,
+    TextDelta,
+    ToolCall,
+    ToolCallEvent,
+    ToolChatProvider,
+    ToolChatUnsupported,
+    ToolSpec,
+    UsageEvent,
+)
 from sova.providers.llm.model_ids import to_anthropic_model_id, to_bedrock_model_id
+from sova.providers.llm.tool_calls import parse_tool_call
 
 log = logging.getLogger(__name__)
 
@@ -183,12 +201,38 @@ def classify_outage(exc: BaseException) -> tuple[str, str] | None:
     return None
 
 
+# Error types an SSE `error` event can carry in the middle of a stream that mean "not
+# now", not "your request is wrong". The SDK raises them as a plain APIStatusError.
+STREAM_TRANSIENT_TYPES = ("overloaded_error", "api_error", "rate_limit_error", "timeout_error")
+
+
+def classify_stream_outage(exc: BaseException) -> tuple[str, str] | None:
+    """`classify_outage` plus what only a stream can do: fail after the response
+    started. An `overloaded_error` (or similar) event and a connection that drops or
+    stalls while the body is read are outages; `chat()` does not use this."""
+    found = classify_outage(exc)
+    if found is not None:
+        return found
+    import anthropic
+    import httpx2
+
+    if isinstance(exc, anthropic.APIStatusError):
+        body = exc.body if isinstance(exc.body, dict) else {}
+        error = body.get("error") if isinstance(body.get("error"), dict) else body
+        kind = str((error or {}).get("type") or "")
+        if kind in STREAM_TRANSIENT_TYPES:
+            return "transient", f"{kind} while the reply was streaming"
+    if isinstance(exc, httpx2.TransportError | httpx2.StreamError):
+        return "transient", f"the stream was interrupted ({type(exc).__name__})"
+    return None
+
+
 def outage_reason(exc: BaseException) -> str | None:
     found = classify_outage(exc)
     return found[1] if found else None
 
 
-class AnthropicLLM(LLMProvider):
+class AnthropicLLM(LLMProvider, ToolChatProvider):
     name = "anthropic"
 
     def __init__(
@@ -284,19 +328,112 @@ class AnthropicLLM(LLMProvider):
         marked += [b for t in turns for b in t["content"] if "cache_control" in b]
         for block in marked[:-MAX_CACHE_BREAKPOINTS]:
             del block["cache_control"]
+        return self._request(model, max_tokens, system, turns)
+
+    def _wire_cap(self, model: str, max_tokens: int | None) -> int:
         if max_tokens is None:
-            cap = self._default_max_tokens
-        else:
-            # A caller's cap was tuned in Haiku 4.5 tokens for the ANSWER alone. On the
-            # wire it is scaled for the newer tokenizer (~30 % more tokens for the same
-            # text) and gets headroom for thinking, which shares max_tokens.
-            scale = 1.0 if model.startswith(OLD_TOKENIZER_PREFIXES) else self._scale
-            cap = int(int(max_tokens) * scale + 0.999) + self._headroom
-        request: dict[str, Any] = {"model": model, "max_tokens": cap, "messages": turns}
+            return self._default_max_tokens
+        # A caller's cap was tuned in Haiku 4.5 tokens for the ANSWER alone. On the
+        # wire it is scaled for the newer tokenizer (~30 % more tokens for the same
+        # text) and gets headroom for thinking, which shares max_tokens.
+        scale = 1.0 if model.startswith(OLD_TOKENIZER_PREFIXES) else self._scale
+        return int(int(max_tokens) * scale + 0.999) + self._headroom
+
+    def _request(
+        self, model: str, max_tokens: int | None, system: list[dict], turns: list[dict]
+    ) -> dict[str, Any]:
+        request: dict[str, Any] = {
+            "model": model,
+            "max_tokens": self._wire_cap(model, max_tokens),
+            "messages": turns,
+        }
         if system:
             request["system"] = system
         if self._effort and supports_effort(model):
             request["output_config"] = {"effort": self._effort}
+        return request
+
+    def build_tool_request(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSpec],
+        model: str,
+        max_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """`messages.stream` keyword arguments for one call of a tool loop (the message
+        shapes are in providers/base.py). Render order on the wire is tools, system,
+        messages, so a `cache` flag on a system block caches the tool definitions with
+        it. The tool list and its order must not change between calls of a conversation,
+        or the cached prefix is lost.
+
+        `eager_input_streaming` is deliberately not set: the tool inputs here are a few
+        short fields, and with the default buffering the API validates each input
+        against the schema before it arrives. The caller still validates."""
+        system: list[dict[str, Any]] = []
+        turns: list[dict[str, Any]] = []
+
+        def push(role: str, blocks: list[Any]) -> None:
+            if not blocks:
+                return
+            if turns and turns[-1]["role"] == role:
+                turns[-1]["content"].extend(blocks)
+            else:
+                turns.append({"role": role, "content": list(blocks)})
+
+        for m in messages:
+            role, text = m.get("role"), m.get("content") or ""
+            if role == "tool":
+                push(
+                    "user",
+                    [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": r["id"],
+                            "content": r.get("content") or "(no output)",
+                            **({"is_error": True} if r.get("is_error") else {}),
+                        }
+                        for r in m.get("results") or []
+                    ],
+                )
+                continue
+            if role == "assistant" and (m.get("native") is not None or m.get("tool_calls")):
+                if m.get("provider") == self.name and m.get("native") is not None:
+                    # As the API returned it: thinking blocks must come back unchanged.
+                    push("assistant", list(m["native"]))
+                    continue
+                blocks: list[Any] = [{"type": "text", "text": text}] if text.strip() else []
+                blocks += [
+                    {
+                        "type": "tool_use",
+                        "id": c["id"],
+                        "name": c["name"],
+                        "input": c.get("arguments") or {},
+                    }
+                    for c in m.get("tool_calls") or []
+                ]
+                push("assistant", blocks)
+                continue
+            if not isinstance(text, str) or not text.strip():
+                continue
+            block: dict[str, Any] = {"type": "text", "text": text}
+            if self._prompt_cache and m.get("cache"):
+                block["cache_control"] = dict(CACHE_CONTROL)
+            if role == "system":
+                system.append(block)
+            elif role in ("user", "assistant"):
+                push(role, [block])
+        marked = [b for b in system if "cache_control" in b]
+        marked += [
+            b for t in turns for b in t["content"] if isinstance(b, dict) and "cache_control" in b
+        ]
+        for extra in marked[:-MAX_CACHE_BREAKPOINTS]:
+            del extra["cache_control"]
+        request = self._request(model, max_tokens, system, turns)
+        if tools:
+            request["tools"] = [
+                {"name": t.name, "description": t.description, "input_schema": t.input_schema}
+                for t in tools
+            ]
         return request
 
     # --------------------------------------------------------------------- chat
@@ -450,6 +587,207 @@ class AnthropicLLM(LLMProvider):
             cache_read_tokens=getattr(usage, "cache_read_input_tokens", None),
             cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None),
             raw={"stopReason": stop_reason, "provider": self.name},
+        )
+
+    # ------------------------------------------------------------ tools, streamed
+    def _stream_backup(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSpec],
+        model: str,
+        max_tokens: int | None,
+        reason: str,
+        kind: str = "transient",
+    ) -> Iterator[ChatEvent]:
+        if not isinstance(self._backup, ToolChatProvider):
+            raise ToolChatUnsupported(
+                f"anthropic is unavailable ({reason}) and the backup provider cannot run chat tools"
+            )
+        for event in self._backup.stream_chat(
+            messages,
+            tools,
+            model=to_bedrock_model_id(model, like=self._backup_model),
+            max_tokens=max_tokens,
+        ):
+            if isinstance(event, UsageEvent):
+                event.raw.update(
+                    provider=self._backup.name,
+                    backup_for=self.name,
+                    backup_requested=model,
+                    backup_reason=reason,
+                    backup_kind=kind,
+                )
+            yield event
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSpec],
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> Iterator[ChatEvent]:
+        """One streamed model call with tools (`ToolChatProvider`).
+
+        The raw event stream is read here, not the SDK's accumulated snapshot: the
+        snapshot parses a tool input permissively (`{"limit": 3, "query": "abc` becomes
+        `{"limit": 3}`), and a tool must never run on input the model did not finish.
+        Each tool input is the concatenated `input_json_delta` text, parsed strictly; and
+        tool calls are handed on ONLY when the reply stopped with `tool_use`.
+
+        Outages follow `chat()`: a failure a retry will not fix soon is remembered and
+        answered by the Bedrock backup, here including a stream that breaks part-way (an
+        `overloaded_error` event, a dropped connection) - but only while no text of this
+        call has reached the reader. After that the error is raised and the caller ends
+        the turn."""
+        target = to_anthropic_model_id(model) if model else self._chat_model
+        if self.backup_active():
+            yield from self._stream_backup(
+                messages,
+                tools,
+                target,
+                max_tokens,
+                _OUTAGE["reason"] or "outage",
+                _OUTAGE["kind"] or "transient",
+            )
+            return
+        request = self.build_tool_request(messages, tools, target, max_tokens)
+        sent = False  # text has reached the reader: too late to start over elsewhere
+        finished = False
+        kind = reason = ""
+        blocks: dict[int, dict[str, Any]] = {}
+        billed, stop, stop_details = target, None, None
+        usage: dict[str, int] = {}
+        try:
+            with self._get_client().messages.create(stream=True, **request) as stream:
+                for event in stream:
+                    etype = getattr(event, "type", None)
+                    if etype == "message_start":
+                        message = getattr(event, "message", None)
+                        billed = getattr(message, "model", None) or billed
+                        early = getattr(message, "usage", None)
+                        if early is not None:
+                            self._merge_usage(usage, early)
+                            yield self._usage_event(usage, billed, partial=True)
+                    elif etype == "content_block_start":
+                        block = event.content_block
+                        entry: dict[str, Any] = {"type": getattr(block, "type", None)}
+                        if entry["type"] == "tool_use":
+                            entry |= {"id": block.id, "name": block.name, "json": ""}
+                        elif entry["type"] == "text":
+                            entry["text"] = getattr(block, "text", "") or ""
+                        elif entry["type"] == "thinking":
+                            entry |= {
+                                "thinking": getattr(block, "thinking", "") or "",
+                                "signature": getattr(block, "signature", "") or "",
+                            }
+                        else:  # redacted thinking and anything newer: kept as received
+                            entry["raw"] = block.to_dict() if hasattr(block, "to_dict") else block
+                        blocks[event.index] = entry
+                    elif etype == "content_block_delta":
+                        entry = blocks.setdefault(event.index, {"type": "text", "text": ""})
+                        delta = event.delta
+                        dtype = getattr(delta, "type", None)
+                        if dtype == "text_delta":
+                            entry["text"] = entry.get("text", "") + delta.text
+                            if delta.text:
+                                sent = True
+                                yield TextDelta(delta.text)
+                        elif dtype == "input_json_delta":
+                            entry["json"] = entry.get("json", "") + (delta.partial_json or "")
+                        elif dtype == "thinking_delta":
+                            entry["thinking"] = entry.get("thinking", "") + (delta.thinking or "")
+                        elif dtype == "signature_delta":
+                            entry["signature"] = delta.signature
+                    elif etype == "message_delta":
+                        stop = getattr(event.delta, "stop_reason", None) or stop
+                        stop_details = getattr(event.delta, "stop_details", None) or stop_details
+                        self._merge_usage(usage, getattr(event, "usage", None))
+                finished = True
+        except Exception as exc:
+            found = classify_stream_outage(exc)
+            if found is None:
+                raise
+            kind, reason = found
+            self._record_outage(exc, kind, reason)
+            if self._backup is None or sent:
+                raise
+        if not finished:  # an outage before any text was sent: the backup answers
+            yield from self._stream_backup(messages, tools, target, max_tokens, reason, kind)
+            return
+        self._record_success()
+        if stop is None:
+            raise ChatStreamError("the model's reply ended without a stop reason")
+
+        runnable = stop == RUNNABLE_STOP
+        text = ""
+        native: list[dict[str, Any]] = []
+        calls: list[ToolCall] = []
+        for _, entry in sorted(blocks.items()):
+            if entry["type"] == "text":
+                text += entry["text"]
+                if entry["text"].strip():  # the API refuses an empty text block
+                    native.append({"type": "text", "text": entry["text"]})
+            elif entry["type"] == "thinking":
+                native.append(
+                    {
+                        "type": "thinking",
+                        "thinking": entry["thinking"],
+                        "signature": entry["signature"],
+                    }
+                )
+            elif entry["type"] == "tool_use":
+                call = parse_tool_call(entry["id"], entry["name"], entry.get("json") or "")
+                calls.append(call)
+                native.append(
+                    {
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.name,
+                        "input": call.arguments or {},
+                    }
+                )
+            elif entry.get("raw") is not None:
+                native.append(entry["raw"])
+        if runnable:
+            for call in calls:
+                yield ToolCallEvent(call)
+        yield self._usage_event(usage, billed)
+        detail = None
+        if stop == STOP_REFUSAL:
+            detail = getattr(stop_details, "explanation", None) or getattr(
+                stop_details, "category", None
+            )
+        message: dict[str, Any] = {"role": "assistant", "content": text, "provider": self.name}
+        if runnable:
+            message["tool_calls"] = [
+                {"id": c.id, "name": c.name, "arguments": c.arguments or {}} for c in calls
+            ]
+            message["native"] = native
+        yield StopEvent(reason=stop, message=message, detail=detail)
+
+    @staticmethod
+    def _merge_usage(into: dict[str, int], usage: Any) -> None:
+        """`message_start` carries the input side, `message_delta` the output count (and
+        on some replies the input side again): a later non-null value replaces."""
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ):
+            value = getattr(usage, key, None)
+            if value is not None:
+                into[key] = int(value)
+
+    def _usage_event(self, usage: dict[str, int], model: str, partial: bool = False) -> UsageEvent:
+        return UsageEvent(
+            model=model,
+            tokens_in=usage.get("input_tokens") or 0,
+            tokens_out=usage.get("output_tokens") or 0,
+            cache_read_tokens=usage.get("cache_read_input_tokens") or 0,
+            cache_write_tokens=usage.get("cache_creation_input_tokens") or 0,
+            provider=self.name,
+            partial=partial,
         )
 
     # ---------------------------------------------------------------- embeddings

@@ -227,6 +227,22 @@ const report = createRoute({
   component: lazyRouteComponent(() => import("./pages/Report")),
 });
 
+const REVIEW_TABS = ["waiting", "history"] as const;
+const review = createRoute({
+  getParentRoute: () => root,
+  path: "/review",
+  validateSearch: (search: Record<string, unknown>): { tab?: (typeof REVIEW_TABS)[number] } => ({ tab: oneOf(search.tab, REVIEW_TABS) }),
+  component: lazyRouteComponent(() => import("./pages/Review")),
+});
+
+// Chat history. `session` names the open conversation ("new": one not started yet).
+const chat = createRoute({
+  getParentRoute: () => root,
+  path: "/chat",
+  validateSearch: (search: Record<string, unknown>): { session?: string } => ({ session: text(search.session) }),
+  component: lazyRouteComponent(() => import("./pages/Chat")),
+});
+
 const PendingPage = lazyRouteComponent(() => import("./pages/Pending"));
 
 /** A destination that a later milestone builds: an honest empty state, no sample data. */
@@ -255,7 +271,8 @@ const routeTree = root.addChildren([
   map,
   reports,
   report,
-  pending("/review", "Review", "M4", "review", "One inbox for everything waiting on your yes or no: memory proposals, staged skill versions, parameter and allocation proposals."),
+  review,
+  chat,
   pending("/ops", "Operations", "M7", "operations", "Jobs, cost by agent and model, data quality and the audit log. Worker health and today's model spend are in the top bar now."),
   pending("/settings/access", "Access", "M7", "settings", "Who sees which sections, report kinds and amounts, and each person's plan."),
 ]);

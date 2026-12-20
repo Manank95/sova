@@ -351,6 +351,29 @@ class Settings(BaseSettings):
     # P5 M2: the dashboard ticker (`GET /api/v1/events/ticker`) and the activity feed's
     # `event.triaged` items show triaged events at or above this importance.
     news_ticker_min_importance: float = 0.5
+    # P5 M3: the chat dock (sova/chat). One turn = one user message and the model calls
+    # and tool calls that answer it. The caps are hard: a turn that reaches one stops and
+    # says so. Chat spend counts toward SOVA_LLM_DAILY_BUDGET_USD, and chat is refused
+    # while that budget is used up.
+    chat_max_tool_calls: int = 8  # tool calls per turn
+    chat_max_steps: int = 6  # model calls per turn
+    # Output tokens per model call. A compliant answer (two to six sentences or a short
+    # table, the skill's own budget) is 150-600 tokens; the cap sits above that so a
+    # normal answer is never cut (lessons/0023).
+    chat_max_output_tokens: int = 1200
+    chat_turn_timeout_s: float = 90.0  # wall clock per turn, checked between steps
+    # The owner's monthly chat allowance in USD; 0 = unlimited. Other users get theirs
+    # from their plan (`chat.monthly_usd`); with none set they have none.
+    chat_owner_monthly_usd: float = 0.0
+    chat_history_messages: int = 12  # earlier messages of the session sent with a turn
+    chat_history_chars: int = 16000
+    # The no-tools document reader's reply: 8 findings of <= 240 characters and 12
+    # figures are about 700 tokens; the cap is above that.
+    chat_reader_max_tokens: int = 1000
+    # Research swarms the OWNER asks for (dashboard, chat, `sova mcp --allow-launch`), per
+    # UTC day, on top of the worker's own budget and per-pass cap. Each is about $0.14.
+    # 0 = owner-requested launches are off.
+    research_owner_daily_cap: int = 6
 
     @field_validator("paper_deferred_fill")
     @classmethod

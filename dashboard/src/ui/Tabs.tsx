@@ -14,12 +14,12 @@ interface TabsProps {
 export function Tabs({ value, onValueChange, label, tabs, children }: TabsProps) {
   return (
     <RadixTabs.Root value={value} onValueChange={onValueChange}>
-      <RadixTabs.List aria-label={label} className="flex gap-1 overflow-x-auto border-b border-line">
+      <RadixTabs.List aria-label={label} className="flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--sv-line)]">
         {tabs.map((tab) => (
           <RadixTabs.Trigger
             key={tab.value}
             value={tab.value}
-            className="-mb-px h-control border-b-2 border-transparent px-3 text-ui whitespace-nowrap text-muted hover:text-text data-[state=active]:border-text data-[state=active]:font-semibold data-[state=active]:text-text"
+            className="h-control border-b-2 border-transparent px-3 text-ui whitespace-nowrap text-muted hover:text-text data-[state=active]:border-text data-[state=active]:font-semibold data-[state=active]:text-text"
           >
             {tab.label}
           </RadixTabs.Trigger>

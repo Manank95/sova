@@ -9,7 +9,7 @@ export { Button, IconButton } from "./Button";
 export { CapBar } from "./CapBar";
 export { cx } from "./cx";
 export { DataTable, type Column } from "./DataTable";
-export { ConfirmDialog, Dialog, Drawer, GuardedDialog } from "./Dialog";
+export { ConfirmDialog, Dialog, Drawer, focusAfterDialog, focusPage, GuardedDialog } from "./Dialog";
 export { RangeField, Segmented, SelectField, TextField } from "./Field";
 export { GroupedTable, type TableGroup } from "./GroupedTable";
 export { Icon, type IconName } from "./Icon";

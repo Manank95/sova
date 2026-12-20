@@ -844,3 +844,26 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
 - **Settings.** `SOVA_NEWS_TICKER_MIN_IMPORTANCE` (default 0.5) is the floor for the ticker and
   for `event.triaged` items in the activity feed.
 - **Migration** `0012_news_stream_indexes`: six concurrent indexes on `events` (about 14 MB).
+
+## P5 dashboard, milestone M3: chat (2026-12-20)
+
+- **Using it.** The chat dock opens from the top bar, `Ctrl/Cmd + .` or the palette; `/chat`
+  lists past conversations; `/review` holds action proposals waiting for you. Chat is the agent
+  `chat.default` (model routing as for every agent: `sova agents set-model chat.default <id>`);
+  reports are read by `chat.reader`. Skills `agent.chat` and `agent.chat_reader` are seed files.
+- **What it costs.** Each turn is one `agent_runs` row with the user, tokens and cost; it counts
+  toward `SOVA_LLM_DAILY_BUDGET_USD` and is refused when the budget is used up. Caps per turn:
+  `SOVA_CHAT_MAX_TOOL_CALLS` (8), `SOVA_CHAT_MAX_STEPS` (6), `SOVA_CHAT_MAX_OUTPUT_TOKENS` (1200),
+  `SOVA_CHAT_TURN_TIMEOUT_S` (90). `SOVA_CHAT_OWNER_MONTHLY_USD` (0 = no monthly limit for the
+  owner). `sova cost today --by agent` shows chat beside the other agents.
+- **Research launches** from the dashboard, chat or `sova mcp --allow-launch` are queued on the bus
+  for the worker's swarm consumer (owner priority; the worker's expiry and storyline guard still
+  apply); at most `SOVA_RESEARCH_OWNER_DAILY_CAP` (6) per UTC day.
+- **`sova mcp`** gives an MCP client (Claude Code, Kiro, a desktop app) the same tools over stdio as
+  the owner; see README "sova mcp: what it exposes, and to whom". Every call writes an
+  `mcp.tool_called` audit row.
+- **Migration** `0013_chat`. New dependency `mcp` (MIT) and its packages in `backend/uv.lock`.
+- **The compose worker image** was built on 2026-12-06 and does not contain the P5 code. Nothing
+  in P5 needs it (the API runs from the host venv and the swarm message shape is unchanged), but
+  the batched `call_follower.follow_report` and the other shared changes reach the worker only
+  after `make worker-up` rebuilds it — the owner's call.

@@ -1,0 +1,191 @@
+"""Propose- and launch-tier tools. Neither changes the fund.
+
+- `propose_action` writes a `proposals` row (`sova.api.v1.proposals.draft`) and nothing
+  else: the owner accepts or rejects it in Review.
+- `propose_memory` is the hook for memory proposals (P5 M4). No memory store exists yet,
+  so the tool stays hidden until `register_memory_proposer` is called.
+- `launch_research` queues a research swarm for the worker
+  (`sova.api.v1.research.queue_swarm`).
+
+Both callers add their own gate on top of `need`: the chat loop (sova/chat/policy.py)
+and the MCP server (`--allow-launch`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, Literal
+
+from pydantic import Field
+from sqlalchemy.orm import Session
+
+from sova.api.v1 import proposals, research
+from sova.api.v1.access import Principal
+from sova.config import get_settings
+from sova.tools.base import ORIGIN, Need, Tool, ToolArgs, ToolError, ToolResult, ref
+
+
+class EvidenceRef(ToolArgs):
+    kind: str = Field(max_length=40, description="event, prediction, decision, order, ...")
+    id: str = Field(max_length=100)
+
+
+class ProposeActionArgs(ToolArgs):
+    action: Literal["pause", "resume", "flatten", "set_target", "theme_merge"]
+    strategy: str | None = Field(
+        default=None, max_length=100, description="pause, resume, flatten, set_target"
+    )
+    target_pct: float | None = Field(default=None, ge=0, le=100, description="set_target only")
+    keep: str | None = Field(default=None, max_length=60, description="theme_merge: theme id")
+    drop: str | None = Field(default=None, max_length=60, description="theme_merge: theme id")
+    reason: str = Field(
+        min_length=10, max_length=600, description="why, in your words, with the figures"
+    )
+    evidence: list[EvidenceRef] = Field(
+        default_factory=list, max_length=12, description="the rows this rests on"
+    )
+
+
+def _params(args: ProposeActionArgs) -> dict[str, Any]:
+    if args.action == "theme_merge":
+        return {"keep": args.keep or "", "drop": args.drop or ""}
+    params: dict[str, Any] = {"strategy": args.strategy or ""}
+    if args.action == "set_target":
+        if args.target_pct is None:
+            raise ToolError("set_target needs target_pct", code="422")
+        params["target_pct"] = args.target_pct
+    return params
+
+
+def propose_action(session: Session, p: Principal, args: ProposeActionArgs) -> ToolResult:
+    origin = ORIGIN.get()
+    row, created = proposals.draft(
+        session,
+        p,
+        args.action,
+        _params(args),
+        args.reason,
+        [e.model_dump() for e in args.evidence],
+        created_by_kind=origin.kind,
+        created_by_id=origin.id,
+    )
+    note = (
+        "Drafted. Nothing has changed: the owner accepts or rejects it in Review."
+        if created
+        else "The same proposal is already waiting for the owner; no second one was written."
+    )
+    return ToolResult(
+        {
+            "proposal_id": str(row.id),
+            "status": row.status,
+            "summary": row.summary,
+            "request": (row.payload or {}).get("request"),
+            "drafted_against": row.expected,
+        },
+        refs=[ref("proposal", row.id, row.summary)],
+        notes=[note],
+        effect={
+            "kind": "proposal",
+            "proposal_id": str(row.id),
+            "action": args.action,
+            "summary": row.summary,
+            "status": row.status,
+            "created": created,
+        },
+    )
+
+
+# ------------------------------------------------------------------- memory (M4)
+class ProposeMemoryArgs(ToolArgs):
+    kind: Literal["preference", "decision", "correction", "fact"]
+    text: str = Field(min_length=3, max_length=500)
+
+
+_memory_proposer: Callable[[Session, Principal, ProposeMemoryArgs], ToolResult] | None = None
+
+
+def register_memory_proposer(
+    fn: Callable[[Session, Principal, ProposeMemoryArgs], ToolResult] | None,
+) -> None:
+    """M4 calls this with the function that writes a `proposed` memory. Until then the
+    tool is not listed anywhere."""
+    global _memory_proposer
+    _memory_proposer = fn
+
+
+def propose_memory(session: Session, p: Principal, args: ProposeMemoryArgs) -> ToolResult:
+    if _memory_proposer is None:
+        raise ToolError("memory is not available yet", code="501")
+    return _memory_proposer(session, p, args)
+
+
+# -------------------------------------------------------------------------- launch
+class LaunchResearchArgs(ToolArgs):
+    event_id: str = Field(max_length=60, description="the stored event to research")
+    reason: str = Field(min_length=3, max_length=400, description="why this is worth a swarm")
+
+
+def launch_research(session: Session, p: Principal, args: LaunchResearchArgs) -> ToolResult:
+    origin = ORIGIN.get()
+    done = research.queue_swarm(
+        session, p, get_settings(), args.event_id, args.reason, via=origin.via
+    )
+    return ToolResult(
+        {"run_id": done.detail, "state": "queued", "event_id": args.event_id},
+        refs=[ref("research_run", done.detail, "research swarm (queued)")],
+        notes=[
+            "Queued for the worker's next intelligence pass, inside the daily budget and "
+            "the per-pass cap. It has not run yet."
+        ],
+        effect={
+            "kind": "launch",
+            "run_id": done.detail,
+            "event_id": args.event_id,
+            "audit_id": done.audit_id,
+        },
+    )
+
+
+ACTION_TOOLS: list[Tool] = [
+    Tool(
+        name="propose_action",
+        description=(
+            "Draft an owner action for the owner to accept or reject in Review: pause, "
+            "resume or flatten a strategy, set a strategy's allocation target, or merge "
+            "two themes. It changes nothing by itself. Call it only when the user asks "
+            "for the action in this message, and give the figures you rest on as "
+            "evidence. Risk limits and allocation bounds cannot be proposed."
+        ),
+        input_model=ProposeActionArgs,
+        tier="propose",
+        need=Need(admin=True),
+        output_untrusted=False,
+        handler=propose_action,
+    ),
+    Tool(
+        name="propose_memory",
+        description="Propose something to remember about the owner's preferences.",
+        input_model=ProposeMemoryArgs,
+        tier="propose",
+        need=Need(admin=True),
+        output_untrusted=False,
+        handler=propose_memory,
+        enabled=lambda: _memory_proposer is not None,
+    ),
+    Tool(
+        name="launch_research",
+        description=(
+            "Ask for a research swarm on one stored event. It costs model spend, so the "
+            "user confirms it before anything is queued. Call it only when the user asks "
+            "for research on that event in this message. Limits: a few launches per UTC "
+            "day in total (refused with research_daily_cap once used up), and it is "
+            "refused after untrusted content (news, reports, analysis) has been read "
+            "since the user's request."
+        ),
+        input_model=LaunchResearchArgs,
+        tier="launch",
+        need=Need(admin=True, capability="agents"),
+        output_untrusted=False,
+        handler=launch_research,
+    ),
+]

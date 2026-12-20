@@ -28,7 +28,7 @@ export default function VirtualTable<T>({ label, head, rows, rowKey, renderRow, 
   const before = items[0]?.start ?? 0;
   const after = virtualizer.getTotalSize() - (items[items.length - 1]?.end ?? 0);
   return (
-    <div ref={scroller} className="max-h-[70dvh] overflow-auto">
+    <div ref={scroller} className="sv-scroll @container max-h-[70dvh] overflow-auto">
       <table aria-label={label} aria-rowcount={rows.length} className="w-full border-collapse font-data text-data">
         {head}
         <tbody>

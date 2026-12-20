@@ -23,6 +23,7 @@ import type {
   Performance,
   PortfolioSummary,
   PositionsOut,
+  ProposalsOut,
   RangeKey,
   RiskLimitsOut,
   SearchOut,
@@ -61,6 +62,11 @@ export const keys = {
   themes: ["themes"] as const,
   news: ["news"] as const,
   reports: ["reports"] as const,
+  // M3. Proposals sit under "review", so the `review` activity topic refetches them; a
+  // research run sits under "ops", which the `jobs` topic refetches.
+  proposals: ["review", "proposals"] as const,
+  chat: ["chat"] as const,
+  researchRun: (id: string) => ["ops", "research", id] as const,
 };
 
 export const meQuery = queryOptions({
@@ -281,3 +287,11 @@ export const searchQuery = (q: string, kinds?: string) =>
     queryFn: ({ signal }) => getJson<SearchOut>(v1(`/search${query({ q, kinds, limit: 6 })}`), signal),
     staleTime: 30_000,
   });
+
+/** Every proposal, newest first, with the count still open. Admin only. Here and not with the
+ * chat client: the shell's Review count asks for it on every page. */
+export const proposalsQuery = queryOptions({
+  queryKey: keys.proposals,
+  queryFn: ({ signal }) => getJson<ProposalsOut>(v1("/proposals?limit=200"), signal),
+  staleTime: 30_000,
+});

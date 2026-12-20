@@ -1,0 +1,105 @@
+import { useQuery } from "@tanstack/react-query";
+import { getRouteApi, Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { chatSessionsQuery } from "../api/chat";
+import { explainError } from "../api/errors";
+import type { ChatSessionOut } from "../api/types";
+import { formatStamp } from "../lib/format";
+import { useChatUi } from "../shell/chat/ChatUi";
+import { Conversation } from "../shell/chat/Conversation";
+import { DeleteSessionDialog, sessionTitle } from "../shell/chat/SessionControls";
+import { useChat } from "../shell/chat/useChat";
+import { useMe } from "../shell/MeContext";
+import { Button, cx, EmptyState, ErrorState, IconButton, SkeletonRows, Untrusted } from "../ui";
+
+const route = getRouteApi("/chat");
+
+function History({ current }: { current: string | null }) {
+  const navigate = route.useNavigate();
+  const { store } = useChat();
+  const { data, error, isPending, refetch } = useQuery(chatSessionsQuery);
+  const [deleting, setDeleting] = useState<ChatSessionOut | null>(null);
+  return (
+    <section aria-label="Conversations" className="flex min-h-0 min-w-0 flex-col gap-2">
+      <Button
+        icon="chat"
+        className="self-start"
+        onClick={() => {
+          store.select(null);
+          void navigate({ search: { session: "new" } });
+        }}
+      >
+        New conversation
+      </Button>
+      {isPending && <SkeletonRows rows={5} label="Loading your conversations" />}
+      {error && <ErrorState compact explanation={explainError(error, "Your conversations")} onRetry={() => void refetch()} />}
+      {data && data.length === 0 && (
+        <EmptyState compact title="No conversations yet">
+          Each conversation you start, here or in the dock, is kept in this list until you delete it.
+        </EmptyState>
+      )}
+      <ul className="m-0 flex min-h-0 list-none flex-col gap-1 overflow-y-auto p-0">
+        {(data ?? []).map((session) => (
+          <li key={session.id} className={cx("flex items-start gap-1 rounded-control border border-line", session.id === current && "border-text bg-raised")}>
+            <Link to="/chat" search={{ session: session.id }} aria-current={session.id === current ? "true" : undefined} className="flex min-w-0 flex-1 flex-col px-2.5 py-1.5">
+              <Untrusted className="truncate text-ui font-semibold">{sessionTitle(session)}</Untrusted>
+              <span className="font-data text-data text-muted">
+                {formatStamp(session.updated_at)}, {session.messages ?? 0} {session.messages === 1 ? "message" : "messages"}
+                {session.pending_launch && ", a research launch waits for confirmation"}
+                {!session.actions_enabled && ", read only"}
+              </span>
+            </Link>
+            <IconButton icon="close" label={`Delete the conversation ${sessionTitle(session)}`} onClick={() => setDeleting(session)} />
+          </li>
+        ))}
+      </ul>
+      {deleting && <DeleteSessionDialog session={deleting} onClose={() => setDeleting(null)} />}
+    </section>
+  );
+}
+
+/**
+ * Chat history: every conversation of the viewer, and the open one in full. The address names
+ * the conversation (`?session=`), so a link from Review opens the chat that drafted a proposal.
+ */
+export default function Chat() {
+  const me = useMe();
+  const chat = useChatUi();
+  const { store, state } = useChat();
+  const { session } = route.useSearch();
+  useEffect(() => {
+    if (!chat.available || !session) return;
+    store.select(session === "new" ? null : session);
+  }, [chat.available, session, store]);
+
+  if (!chat.available) {
+    return me.viewing_as ? (
+      <EmptyState icon="chat" title="Chat is not available while previewing another person">
+        A conversation belongs to the person who has it, so it cannot be opened or continued from a preview. Exit the preview to use your own chat.
+      </EmptyState>
+    ) : (
+      <EmptyState icon="lock" title="Chat is not part of your plan">
+        Chat spends on a model for every message, so the owner switches it on per person with a monthly allowance, in Settings, Access.
+      </EmptyState>
+    );
+  }
+  const opened = session !== undefined;
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-gap p-pad">
+      <h1 className="m-0 text-title font-semibold">Chat</h1>
+      <div className="grid min-h-0 flex-1 gap-gap lg:grid-cols-[18rem_minmax(0,1fr)]">
+        <div className={cx("min-h-0", opened && "hidden lg:block")}>
+          <History current={state.activeId} />
+        </div>
+        <section aria-label="Conversation" className={cx("min-h-0 min-w-0 flex-col rounded-panel border border-line bg-surface", opened ? "flex" : "hidden lg:flex")}>
+          <p className="m-0 border-b border-line px-pad py-1 text-data lg:hidden">
+            <Link to="/chat" search={{}} className="underline underline-offset-2">
+              All conversations
+            </Link>
+          </p>
+          <Conversation pageContext={false} />
+        </section>
+      </div>
+    </div>
+  );
+}

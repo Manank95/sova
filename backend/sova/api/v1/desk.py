@@ -383,7 +383,7 @@ def _past_horizon(session: Session, p: Principal, now: datetime) -> list[Attenti
         # rolled back and the rest of this request's reads go on (lessons/0012). Without
         # it the session would be left in a failed transaction.
         with session.begin_nested():
-            rows = call_follower.overdue_positions(session, portfolio_for(session, p), now=now)
+            rows = call_follower.overdue_for(session, portfolio_for(session, p), now=now)
     except Exception:  # the report is a convenience here, never a reason to fail the Desk
         return []
     late = [

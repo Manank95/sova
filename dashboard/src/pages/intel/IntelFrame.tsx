@@ -35,14 +35,14 @@ export function IntelFrame({ page, title, lead, bare = false, children }: IntelF
         </header>
       )}
       {pages.length > 0 && (
-        <nav aria-label="Intelligence" className="flex gap-1 overflow-x-auto border-b border-line print:hidden">
+        <nav aria-label="Intelligence" className="flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--sv-line)] print:hidden">
           {pages.map((entry) => (
             <Link
               key={entry.id}
               to={entry.to}
               aria-current={entry.id === page ? "page" : undefined}
               className={cx(
-                "-mb-px inline-flex h-control shrink-0 items-center border-b-2 px-3 text-ui whitespace-nowrap",
+                "inline-flex h-control shrink-0 items-center border-b-2 px-3 text-ui whitespace-nowrap",
                 entry.id === page ? "border-text font-semibold text-text" : "border-transparent text-muted hover:text-text",
               )}
             >

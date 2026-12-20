@@ -11,10 +11,26 @@ import functools
 import json
 import logging
 import time
+from collections.abc import Iterator
 from typing import Any
 
-from sova.providers.base import LLMProvider, LLMResponse
+from sova.providers.base import (
+    RUNNABLE_STOP,
+    STOP_REFUSAL,
+    ChatEvent,
+    ChatStreamError,
+    LLMProvider,
+    LLMResponse,
+    StopEvent,
+    TextDelta,
+    ToolCall,
+    ToolCallEvent,
+    ToolChatProvider,
+    ToolSpec,
+    UsageEvent,
+)
 from sova.providers.llm.model_ids import to_bedrock_model_id
+from sova.providers.llm.tool_calls import parse_tool_call
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +97,7 @@ def with_retry(fn, *, attempts: int = 4, base_delay: float = 1.0, sleep=None):
     raise RuntimeError("unreachable")
 
 
-class BedrockLLM(LLMProvider):
+class BedrockLLM(LLMProvider, ToolChatProvider):
     name = "bedrock"
 
     def __init__(
@@ -211,6 +227,241 @@ class BedrockLLM(LLMProvider):
             cache_write_tokens=usage.get("cacheWriteInputTokens"),
             raw=raw,
         )
+
+    # ------------------------------------------------------------ tools, streamed
+    def build_tool_request(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSpec],
+        model: str,
+        max_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """`converse_stream` keyword arguments (without `modelId`) for one call of a tool
+        loop; the message shapes are in providers/base.py."""
+        cache_ok = self._prompt_cache and supports_prompt_cache(model)
+        system: list[dict[str, Any]] = []
+        turns: list[dict[str, Any]] = []
+
+        def push(role: str, blocks: list[dict[str, Any]]) -> None:
+            if not blocks:
+                return
+            if turns and turns[-1]["role"] == role:
+                turns[-1]["content"].extend(blocks)
+            else:
+                turns.append({"role": role, "content": list(blocks)})
+
+        for m in messages:
+            role, text = m.get("role"), m.get("content") or ""
+            if role == "tool":
+                push(
+                    "user",
+                    [
+                        {
+                            "toolResult": {
+                                "toolUseId": r["id"],
+                                "content": [{"text": r.get("content") or "(no output)"}],
+                                "status": "error" if r.get("is_error") else "success",
+                            }
+                        }
+                        for r in m.get("results") or []
+                    ],
+                )
+                continue
+            if role == "assistant" and (m.get("native") is not None or m.get("tool_calls")):
+                if m.get("provider") == self.name and m.get("native") is not None:
+                    push("assistant", list(m["native"]))  # reasoning blocks come back as sent
+                    continue
+                blocks: list[dict[str, Any]] = [{"text": text}] if text.strip() else []
+                blocks += [
+                    {
+                        "toolUse": {
+                            "toolUseId": c["id"],
+                            "name": c["name"],
+                            "input": c.get("arguments") or {},
+                        }
+                    }
+                    for c in m.get("tool_calls") or []
+                ]
+                push("assistant", blocks)
+                continue
+            if not isinstance(text, str) or not text.strip():
+                continue
+            blocks = [{"text": text}]
+            if cache_ok and m.get("cache"):
+                blocks.append({"cachePoint": {"type": "default"}})
+            if role == "system":
+                system.extend(blocks)
+            elif role in ("user", "assistant"):
+                push(role, blocks)
+        kwargs: dict[str, Any] = {"messages": turns}
+        if system:
+            kwargs["system"] = system
+        if tools:
+            kwargs["toolConfig"] = {
+                "tools": [
+                    {
+                        "toolSpec": {
+                            "name": t.name,
+                            "description": t.description,
+                            "inputSchema": {"json": t.input_schema},
+                        }
+                    }
+                    for t in tools
+                ]
+            }
+        if max_tokens is not None:
+            kwargs["inferenceConfig"] = {"maxTokens": int(max_tokens)}
+        return kwargs
+
+    def _converse_stream(self, model: str, kwargs: dict[str, Any]) -> tuple[str, Any]:
+        """Open a ConverseStream with `model`; on an account-entitlement refusal fall
+        back once (the same rule and the same memory as `_converse`)."""
+        try:
+            resp = with_retry(lambda: self._client.converse_stream(modelId=model, **kwargs))
+        except Exception as exc:
+            fallback = self._fallback_model
+            if not (fallback and fallback != model and is_entitlement_denial(exc)):
+                raise
+            first_time = model not in self._unavailable_since
+            self._unavailable_since[model] = self._clock()
+            log.log(
+                logging.WARNING if first_time else logging.INFO,
+                "bedrock model %s is not available for this account; using fallback %s "
+                "(re-probing the primary every %ds)",
+                model,
+                fallback,
+                self._fallback_cooldown_s,
+            )
+            return fallback, with_retry(
+                lambda: self._client.converse_stream(modelId=fallback, **kwargs)
+            )
+        if self._unavailable_since.pop(model, None) is not None:
+            log.warning("bedrock model %s is available again; fallback no longer used", model)
+        return model, resp
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[ToolSpec],
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> Iterator[ChatEvent]:
+        """One streamed Converse call with tools (`ToolChatProvider`). The entitlement
+        fallback applies when the stream is opened, as in `chat()`; an error event inside
+        the stream raises (botocore turns it into the matching exception)."""
+        requested = to_bedrock_model_id(model, like=self._chat_model) if model else self._chat_model
+        model = self.effective_model(requested)
+        kwargs = self.build_tool_request(messages, tools, model, max_tokens)
+        model, resp = self._converse_stream(model, kwargs)
+
+        blocks: dict[int, dict[str, Any]] = {}  # content block index -> what it holds
+        stop: str | None = None
+        usage: dict[str, Any] = {}
+        events = resp.get("stream") or []
+        try:
+            for event in events:
+                if "contentBlockStart" in event:
+                    start = event["contentBlockStart"]
+                    tool = (start.get("start") or {}).get("toolUse")
+                    if tool:
+                        blocks[start.get("contentBlockIndex", len(blocks))] = {
+                            "kind": "tool",
+                            "id": tool.get("toolUseId"),
+                            "name": tool.get("name"),
+                            "json": "",
+                        }
+                elif "contentBlockDelta" in event:
+                    part = event["contentBlockDelta"]
+                    index = part.get("contentBlockIndex", 0)
+                    delta = part.get("delta") or {}
+                    if "text" in delta:
+                        block = blocks.setdefault(index, {"kind": "text", "text": ""})
+                        block["text"] += delta["text"]
+                        if delta["text"]:
+                            yield TextDelta(delta["text"])
+                    elif "toolUse" in delta:
+                        block = blocks.setdefault(index, {"kind": "tool", "json": ""})
+                        block["json"] += delta["toolUse"].get("input") or ""
+                    elif "reasoningContent" in delta:
+                        block = blocks.setdefault(index, {"kind": "reasoning", "text": ""})
+                        reasoning = delta["reasoningContent"]
+                        block["text"] += reasoning.get("text") or ""
+                        if reasoning.get("signature"):
+                            block["signature"] = reasoning["signature"]
+                        if reasoning.get("redactedContent") is not None:
+                            block["redacted"] = reasoning["redactedContent"]
+                elif "messageStop" in event:
+                    stop = event["messageStop"].get("stopReason") or stop
+                elif "metadata" in event:
+                    usage = event["metadata"].get("usage") or {}
+        finally:
+            # Also when the caller stops reading (a cancelled turn closes this generator):
+            # the event stream holds the HTTP connection until it is closed.
+            close = getattr(events, "close", None)
+            if callable(close):
+                close()
+        if stop is None:
+            raise ChatStreamError("the model's reply ended without a stop reason")
+
+        # Bedrock has no `refusal` stop reason; a blocked reply is the nearest thing.
+        reason = STOP_REFUSAL if stop in ("guardrail_intervened", "content_filtered") else stop
+        runnable = reason == RUNNABLE_STOP  # never on max_tokens, malformed_*, anything else
+        native: list[dict[str, Any]] = []
+        calls: list[ToolCall] = []
+        text = ""
+        for _, block in sorted(blocks.items()):
+            if block["kind"] == "text":
+                text += block["text"]
+                if block["text"].strip():  # a blank text block is refused when sent back
+                    native.append({"text": block["text"]})
+            elif block["kind"] == "reasoning":
+                if "redacted" in block:
+                    native.append({"reasoningContent": {"redactedContent": block["redacted"]}})
+                elif block.get("signature"):
+                    native.append(
+                        {
+                            "reasoningContent": {
+                                "reasoningText": {
+                                    "text": block["text"],
+                                    "signature": block["signature"],
+                                }
+                            }
+                        }
+                    )
+            else:
+                call = parse_tool_call(block.get("id"), block.get("name"), block.get("json") or "")
+                calls.append(call)
+                native.append(
+                    {
+                        "toolUse": {
+                            "toolUseId": call.id,
+                            "name": call.name,
+                            "input": call.arguments or {},
+                        }
+                    }
+                )
+        if runnable:
+            for call in calls:
+                yield ToolCallEvent(call)
+        raw_usage: dict[str, Any] = {"stopReason": stop}
+        if model != requested:
+            raw_usage["fallback_from"] = requested  # the cost row carries the model billed
+        yield UsageEvent(
+            model=model,
+            tokens_in=usage.get("inputTokens") or 0,
+            tokens_out=usage.get("outputTokens") or 0,
+            cache_read_tokens=usage.get("cacheReadInputTokens") or 0,
+            cache_write_tokens=usage.get("cacheWriteInputTokens") or 0,
+            provider=self.name,
+            raw=raw_usage,
+        )
+        message: dict[str, Any] = {"role": "assistant", "content": text, "provider": self.name}
+        if runnable:
+            message["tool_calls"] = [
+                {"id": c.id, "name": c.name, "arguments": c.arguments or {}} for c in calls
+            ]
+            message["native"] = native
+        yield StopEvent(reason=reason, message=message, detail=stop if reason != stop else None)
 
     def _invoke_embed(self, body_json: str) -> Any:
         return self._client.invoke_model(modelId=self._embed_model, body=body_json)

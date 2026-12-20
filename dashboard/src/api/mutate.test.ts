@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mutate, pauseStrategy, setBounds, setRiskLimit } from "./mutate";
+import { acceptProposal, mutate, pauseStrategy, setBounds, setRiskLimit } from "./mutate";
 
 function respond(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -114,5 +114,30 @@ describe("an action without a strategy", () => {
     await expect(mutate(client, request, "k-1")).rejects.toMatchObject({ uncertain: true, status: 503 });
     vi.stubGlobal("fetch", async () => respond(409, { detail: "x" }));
     await expect(mutate(client, request, "k-2")).rejects.toMatchObject({ uncertain: false });
+  });
+});
+
+describe("a refused proposal", () => {
+  const refuse = async (detail: string) => {
+    vi.stubGlobal("fetch", async () => respond(409, { detail }));
+    return mutate(new QueryClient(), acceptProposal("pr-1", "agreed"), "attempt-1").then(
+      () => "",
+      (error: Error) => error.message,
+    );
+  };
+
+  it("says a stale one cannot be accepted, once, with what moved", async () => {
+    const message = await refuse("stale proposal: the state it was drafted against has changed (status: 'paper' -> 'paused'). Reject it and ask again.");
+    expect(message).toBe("This proposal no longer matches the current state and cannot be accepted (the state it was drafted against has changed (status: 'paper' -> 'paused')). Reject it and ask again.");
+    expect(message).not.toContain("..");
+  });
+
+  it("says an inconsistent one no longer matches what it would do", async () => {
+    const message = await refuse("inconsistent proposal: the stored request does not match its payload.");
+    expect(message).toBe("This proposal no longer matches what it would do and cannot be accepted (the stored request does not match its payload). Reject it and ask again.");
+  });
+
+  it("never doubles the server's closing stop", async () => {
+    expect(await refuse("this event is already waiting for a research slot (run r-1).")).not.toContain("..");
   });
 });

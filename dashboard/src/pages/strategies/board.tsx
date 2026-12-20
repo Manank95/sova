@@ -128,16 +128,22 @@ function Trend({ row }: { row: StrategyRow }) {
 
 const amount = (value: { amount: string | null } | null | undefined) => (value?.amount ? Number(value.amount) : undefined);
 
+/** The board is about 1060 px wide in full. Narrower (the Desk at 1440 px, or any page beside
+ * the docked chat) it leaves out columns that a strategy's own page repeats instead of hiding
+ * the rest behind a scroll: the sparkline and the next run first, then the calls. */
+const WIDE_ONLY = "hidden @min-[67rem]:table-cell";
+const MID_ONLY = "hidden @min-[58rem]:table-cell";
+
 const COLUMNS: Column<StrategyRow>[] = [
   { id: "strategy", header: "Strategy", primary: true, cell: (row) => <Name row={row} />, sortValue: (row) => row.key },
   { id: "allocation", header: "Allocation", primary: true, cell: (row) => <Allocation row={row} />, sortValue: (row) => row.target_pct ?? undefined },
   { id: "day", header: "Today", align: "right", cell: (row) => (row.day_pnl ? <MoneyText value={row.day_pnl} signed /> : null), sortValue: (row) => amount(row.day_pnl) },
   { id: "pnl", header: "Total P&L", primary: true, align: "right", cell: (row) => <Total row={row} />, sortValue: (row) => amount(row.total_pnl) ?? row.return_on_bucket_pct ?? undefined },
-  { id: "trend", header: "Trend", cell: (row) => <Trend row={row} /> },
+  { id: "trend", header: "Trend", cell: (row) => <Trend row={row} />, className: WIDE_ONLY },
   { id: "positions", header: "Positions", align: "right", cell: (row) => <Positions row={row} />, sortValue: (row) => row.positions_open ?? undefined },
   { id: "decision", header: "Last decision", cell: (row) => <LastDecision row={row} />, sortValue: (row) => row.last_decision?.at },
-  { id: "calls", header: "Calls", cell: (row) => <Calls row={row} />, sortValue: (row) => row.calls?.scored },
-  { id: "next", header: "Next run", cell: (row) => <NextRun at={row.next_run} />, sortValue: (row) => row.next_run ?? undefined },
+  { id: "calls", header: "Calls", cell: (row) => <Calls row={row} />, sortValue: (row) => row.calls?.scored, className: MID_ONLY },
+  { id: "next", header: "Next run", cell: (row) => <NextRun at={row.next_run} />, sortValue: (row) => row.next_run ?? undefined, className: WIDE_ONLY },
 ];
 
 /** One row per strategy, sortable; a row opens the strategy's page. Used by the Desk and by

@@ -8,6 +8,7 @@ import type { ReportOut } from "../api/types";
 import { formatStamp } from "../lib/format";
 import { Button, EmptyState, ErrorState, SkeletonRows } from "../ui";
 import { Markdown } from "../ui/lazy";
+import { AskButton } from "../shell/chat/ChatUi";
 import { useMe } from "../shell/MeContext";
 import { PLAIN_TEXT_FROM, withoutSection, withoutTitle } from "./reports/reportBody";
 import { kindLabel, reportDay, sizeWords } from "./reports/reportRef";
@@ -145,6 +146,7 @@ export default function Report() {
             )}
           </p>
         </div>
+        <AskButton refs={[{ kind: "report", id: data.id }]} className="print:hidden" />
         <Button onClick={() => window.print()} className="print:hidden">
           Print
         </Button>

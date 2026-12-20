@@ -7,6 +7,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import type { IconName } from "../ui";
 import type { PaletteGroup, PaletteItem } from "../ui/CommandPalette";
 import { useChainParam } from "./audit/chainRef";
+import { useChatUi } from "./chat/ChatUi";
 import { canControl, useStrategyAction, type StrategyActionKind } from "./controls";
 import { useMe } from "./MeContext";
 import { destinationsFor } from "./nav";
@@ -51,6 +52,7 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
   const viewAs = useViewAs();
   const chain = useChainParam();
   const act = useStrategyAction();
+  const chat = useChatUi();
   const { theme, setTheme } = useTheme();
   const [raw, setRaw] = useState("");
   const parsed = useMemo(() => parseQuery(raw), [raw]);
@@ -74,9 +76,11 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
       icon: destination.icon,
     }));
     if (me.sections.includes("portfolio")) pages.push({ value: "goto:allocation", label: "Allocation", keywords: ["target", "bounds", "capital", "portfolio"], icon: "portfolio" });
+    if (chat.available) pages.push({ value: "goto:chat", label: "Chat history", keywords: ["conversations", "assistant", "ask"], icon: "chat" });
     const actions: PaletteItem[] = [
       { value: "action:mode", label: `Switch to ${nextMode}`, keywords: ["theme", "dark", "light", "night", "day"], icon: nextMode === "day" ? "sun" : "moon" },
     ];
+    if (chat.available) actions.push({ value: "action:chat", label: chat.open ? "Close chat" : "Open chat", keywords: ["ask", "assistant", "question"], icon: "chat" });
     if (me.viewing_as) actions.push({ value: "action:exit-preview", label: "Exit preview", keywords: ["view as"], icon: "eye" });
     if (owner) {
       for (const user of people.data ?? []) {
@@ -98,9 +102,11 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
   }
 
   const fresh = asks && search.data?.q === settled.text ? search.data : undefined;
+  // The chat agents are part of chat: without it in the plan, they are not offered either.
+  const shown = (kind: SearchKind, id: string) => chat.available || kind !== "agent" || !id.startsWith("chat.");
   const found: PaletteGroup[] = (fresh?.groups ?? []).map((group) => ({
     label: KIND_LABEL[group.kind],
-    items: group.hits.map((hit) => {
+    items: group.hits.filter((hit) => shown(group.kind, hit.ref.id)).map((hit) => {
       const target = hitTarget(group.kind, hit);
       const value = `hit:${group.kind}:${hit.ref.id}`;
       targets.set(value, target);
@@ -129,6 +135,8 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
     else if (target?.type === "agent") void navigate({ to: "/calls", search: { row: target.key } });
     else if (value === "action:mode") setTheme({ mode: nextMode });
     else if (value === "action:exit-preview") viewAs(null);
+    else if (value === "action:chat") chat.toggle();
+    else if (value === "goto:chat") void navigate({ to: "/chat", search: {} });
     else if (value === "goto:allocation") void navigate({ to: "/portfolio", search: { tab: "allocation" } });
     else if (value.startsWith("viewas:")) viewAs(value.slice("viewas:".length));
     else if (value.startsWith("control:")) {

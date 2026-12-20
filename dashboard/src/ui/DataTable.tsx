@@ -22,6 +22,9 @@ export interface Column<T> {
   primary?: boolean;
   /** Tailwind width classes for the column: "w-40", "min-w-48". */
   width?: string;
+  /** Classes for the column's header and cells beyond its width. The table's scroll box is a
+   * container, so a column can leave a narrow table: "hidden @min-[67rem]:table-cell". */
+  className?: string;
 }
 
 interface DataTableProps<T> {
@@ -131,7 +134,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
               key={column.id}
               scope="col"
               aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined}
-              className={cx("h-row border-b border-line px-2 text-data font-normal whitespace-nowrap text-muted", right ? "text-right" : "text-left", column.width)}
+              className={cx("h-row border-b border-line px-2 text-data font-normal whitespace-nowrap text-muted", right ? "text-right" : "text-left", column.width, column.className)}
             >
               {column.sortValue ? (
                 <button
@@ -181,7 +184,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
             </td>
           )}
           {columns.map((column) => (
-            <td key={column.id} className={cx("px-2 py-0.5 align-middle", column.align === "right" && "text-right", column.width)}>
+            <td key={column.id} className={cx("px-2 py-0.5 align-middle", column.align === "right" && "text-right", column.width, column.className)}>
               {column.cell(row)}
             </td>
           ))}
@@ -215,7 +218,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
   // `relative`: the scroll box is the containing block of visually hidden labels in its cells,
   // so a very wide row cannot push them (and the document's width) out past the page.
   return (
-    <div className="relative overflow-x-auto">
+    <div className="sv-scroll @container relative overflow-x-auto">
       <table aria-label={label} className="w-full border-collapse font-data text-data">
         {head}
         <tbody>{sorted.map(renderRow)}</tbody>

@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Drawer, SkeletonRows } from "../ui";
 import { NOUN, useChainParam } from "./audit/chainRef";
+import { AskButton } from "./chat/ChatUi";
 
 const Chain = lazy(() => import("./audit/Chain"));
 
@@ -18,6 +19,12 @@ export function AuditDrawer() {
       onOpenChange={(open) => !open && close()}
       title={`Why this ${(Object.hasOwn(NOUN, current.kind) ? NOUN[current.kind] : "row")} exists`}
       description="From the source document to the lot, in the order it happened."
+      // The drawer covers the page, so asking closes it: the chat opens with this row pinned.
+      actions={
+        <span onClick={close}>
+          <AskButton refs={[current]} />
+        </span>
+      }
     >
       <Suspense fallback={<SkeletonRows rows={6} label="Loading the audit chain" />}>
         <Chain key={`${current.kind}:${current.id}`} target={current} />

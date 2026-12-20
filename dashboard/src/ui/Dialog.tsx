@@ -12,8 +12,17 @@ const openers = new WeakMap<Element, HTMLElement | null>();
 /** The last element known to have opened a dialog from outside any dialog. */
 let lastOpener: HTMLElement | null = null;
 
+/** Set while something outside the dialogs (the chat dock) should take focus when the open
+ * dialog closes, instead of the dialog's opener. Used once. */
+let focusNext: (() => HTMLElement | null) | null = null;
+
+/** The next dialog to close sends focus to `target` instead of back to its opener. */
+export function focusAfterDialog(target: () => HTMLElement | null): void {
+  focusNext = target;
+}
+
 /** Where focus goes when the element that opened a dialog is gone: the page's heading. */
-function focusPage(): void {
+export function focusPage(): void {
   const heading = document.querySelector<HTMLElement>("#page h1");
   const target = heading ?? document.querySelector<HTMLElement>("#page");
   if (!target) return;
@@ -49,6 +58,12 @@ function useFocusReturn(initialFocus?: (content: HTMLElement) => HTMLElement | n
     },
     onCloseAutoFocus: (event: Event) => {
       event.preventDefault();
+      const claimed = focusNext?.();
+      focusNext = null;
+      if (claimed?.isConnected) {
+        claimed.focus();
+        return;
+      }
       const target = opener.current;
       if (target && target.isConnected && target !== document.body) target.focus();
       else focusPage();
@@ -59,7 +74,8 @@ function useFocusReturn(initialFocus?: (content: HTMLElement) => HTMLElement | n
 interface DialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  title: string;
+  /** Usually text; a node when part of it is a name we did not write (`Untrusted`). */
+  title: ReactNode;
   description?: ReactNode;
   /** Hide the title visually (a command palette); it is still announced. */
   hideTitle?: boolean;
@@ -116,12 +132,15 @@ interface DrawerProps {
   onOpenChange: (open: boolean) => void;
   title: string;
   description?: ReactNode;
+  /** Controls in the header, before the close button. */
+  actions?: ReactNode;
   children: ReactNode;
 }
 
 /** The right-side detail drawer: opens over the page; a full-screen sheet on a phone. */
-export function Drawer({ open, onOpenChange, title, description, children }: DrawerProps) {
-  const focus = useFocusReturn();
+export function Drawer({ open, onOpenChange, title, description, actions, children }: DrawerProps) {
+  // Focus starts on Close, as it did before the header held other controls.
+  const focus = useFocusReturn(actions ? (content) => content.querySelector<HTMLElement>("header button[aria-label='Close']") : undefined);
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
@@ -138,6 +157,7 @@ export function Drawer({ open, onOpenChange, title, description, children }: Dra
                 <RadixDialog.Description className="m-0 mt-0.5 text-ui text-muted">{description}</RadixDialog.Description>
               )}
             </div>
+            {actions}
             <RadixDialog.Close asChild>
               <IconButton icon="close" label="Close" />
             </RadixDialog.Close>
@@ -155,7 +175,7 @@ const FIELD = "rounded-control border border-line bg-bg p-2 text-ui text-text";
 interface ActionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  title: string;
+  title: ReactNode;
   /** What will happen, in one or two sentences. */
   description: ReactNode;
   /** The verb on the button, the same one the trigger used: "Pause strategy". */

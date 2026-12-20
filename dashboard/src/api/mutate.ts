@@ -1,13 +1,13 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { apiUrl, failureDetail, requestHeaders, v1 } from "./client";
 import { keys } from "./queries";
-import type { BoundsBody, MutationResult, ReasonBody, RiskLimitBody, TargetBody, ThemeMergeBody } from "./types";
+import type { BoundsBody, MutationResult, ReasonBody, ResearchRunBody, RiskLimitBody, TargetBody, ThemeMergeBody } from "./types";
 
 /** One owner action: where it goes, what it says, and which strategy it touches. */
 export interface MutationRequest {
   method: "POST" | "PUT";
   path: string;
-  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody;
+  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody | ResearchRunBody;
   /** The strategy whose screens must refetch afterwards. */
   strategy?: string;
   /** Further query groups this action changes, beyond the fund's own. */
@@ -65,6 +65,33 @@ export const mergeThemes = (body: ThemeMergeBody): MutationRequest => ({
   touches: [keys.themes],
 });
 
+/**
+ * Accepts a proposal an agent drafted: the server runs the action it names (pause, resume,
+ * flatten, set target, theme merge) as the owner, with the owner's own reason. Refused (409)
+ * when it was already decided, has expired, or the state it was drafted against has moved.
+ */
+export const acceptProposal = (id: string, reason: string, strategy?: string): MutationRequest => ({
+  method: "POST",
+  path: v1(`/proposals/${enc(id)}/accept`),
+  body: { reason },
+  strategy,
+  touches: [keys.themes],
+});
+
+export const rejectProposal = (id: string, reason: string): MutationRequest => ({
+  method: "POST",
+  path: v1(`/proposals/${enc(id)}/reject`),
+  body: { reason },
+});
+
+/** Queues one research swarm on a stored event for the worker. `detail` of the result is the run id. */
+export const queueResearch = (eventId: string, reason: string): MutationRequest => ({
+  method: "POST",
+  path: v1("/research/runs"),
+  body: { kind: "swarm", event_id: eventId, reason },
+  touches: [["ops"], keys.news],
+});
+
 /** A refused or failed action, already put in plain words for the dialog. */
 class MutationError extends Error {
   readonly status: number | null;
@@ -81,10 +108,24 @@ class MutationError extends Error {
 }
 
 /** What a refusal means and what to do next. `detail` is the server's own sentence. */
+/** The server's sentence without its own closing stop, so ours does not double it. */
+const sentence = (text: string) => text.trim().replace(/[.\s]+$/, "");
+
+/** What a refused proposal says moved, without the prefix and the advice ours already gives. */
+const proposalDetail = (detail: string) => sentence(detail.replace(/^(stale|inconsistent) proposal:\s*/, "").replace(/\.?\s*(Reject|Dismiss) it and ask again\.?\s*$/i, ""));
+
 function explainMutation(status: number | null, detail: string): string {
-  const said = detail ? ` The server said: ${detail}.` : "";
+  const said = detail ? ` The server said: ${sentence(detail)}.` : "";
   if (status === null) return "No answer from the API, so it is not known whether this went through. Try again: the same request is never applied twice.";
   if (status === 403) return `Not allowed. Only the owner can do this, and not while previewing another person: exit the preview first.${said}`;
+  if (status === 409 && (detail.startsWith("stale proposal:") || detail.startsWith("inconsistent proposal:"))) {
+    const what = detail.startsWith("stale") ? "the current state" : "what it would do";
+    const moved = proposalDetail(detail);
+    return `This proposal no longer matches ${what} and cannot be accepted${moved ? ` (${moved})` : ""}. Reject it and ask again.`;
+  }
+  if (status === 409 && detail.startsWith("this event is already waiting")) return `Nothing was queued: this event is already waiting for a research slot.${said}`;
+  if (status === 429 && detail.startsWith("research_daily_cap")) return `Nothing was queued: today's owner-requested research launches are used up. More are possible after 00:00 UTC.${said}`;
+  if (status === 429) return `Nothing was changed: a limit is reached.${said}`;
   if (status === 409) return `Nothing was changed, because the state is no longer what this screen showed. The current values have been reloaded: check them and try again.${said}`;
   if (status === 422 && detail.startsWith("idempotency_key_reused")) return "The first attempt may already have been applied. Reload to see the current state before trying again.";
   if (status === 422) return `Nothing was changed, because the request was not accepted: a value is out of bounds, the typed name does not match, or the key is unknown.${said}`;

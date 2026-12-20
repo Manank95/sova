@@ -231,6 +231,12 @@ ActivityKind = Literal[
     # that was analysed, re-activated or merged (section `themes`).
     "event.triaged",
     "theme.updated",
+    # P5 M3 (admin only): an owner action an agent drafted and what the owner decided
+    # (topic `review`); research the owner queued for the worker (topic `jobs`).
+    "proposal.drafted",
+    "proposal.accepted",
+    "proposal.rejected",
+    "research.queued",
 ]
 
 
@@ -1647,3 +1653,283 @@ class ReportOut(ReportEntry):
     next_date: str | None
     changes: list[str] = Field(default_factory=list)
     changes_from: str | None = None  # the heading the lines were taken from
+
+
+# ------------------------------------------------------------- chat (P5 M3, plan §8)
+class ChatRef(BaseModel):
+    """A row an answer or a tool result points at. `n` is its number in the session: the
+    answer text cites it as `[n]`. `label` can be a headline: render it as untrusted
+    text. `flagged` marks an event triage flagged as a possible prompt injection."""
+
+    n: int | None = None
+    kind: str
+    id: str
+    label: str = ""
+    untrusted: bool = False
+    flagged: bool = False
+
+
+class ChatToolCall(BaseModel):
+    """What a tool call did, in short. Never the tool's raw output."""
+
+    id: str
+    name: str
+    tier: Literal["read", "propose", "launch"]
+    args: str = ""  # a one-line summary of the arguments
+    ok: bool = True
+    summary: str = ""
+    refs: list[ChatRef] = Field(default_factory=list)
+    truncated: bool = False
+    ms: int = 0
+
+
+class ChatMessageOut(BaseModel):
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+    status: Literal["running", "complete", "cancelled", "error"]
+    created_at: datetime
+    refs: list[ChatRef] = Field(default_factory=list)  # the rows the answer cites
+    tool_calls: list[ChatToolCall] = Field(default_factory=list)
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    cost_usd: float | None = None
+    agent_run_id: str | None = None
+
+
+class ChatPendingLaunch(BaseModel):
+    """A launch the agent asked for. It runs only if the user's next message carries
+    `confirm_launch` with this token."""
+
+    token: str
+    tool: str
+    summary: str
+    event_id: str | None = None
+    created_at: datetime
+
+
+class ChatSessionOut(BaseModel):
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    actions_enabled: bool
+    messages: int = 0
+    pending_launch: ChatPendingLaunch | None = None
+
+
+class ChatSessionDetail(ChatSessionOut):
+    items: list[ChatMessageOut] = Field(default_factory=list)  # oldest first
+    truncated: bool = False  # older messages exist than the ones returned
+
+
+class ChatSessionCreate(BaseModel):
+    title: str = Field(default="", max_length=200)
+    # False: this conversation can read but never draft a proposal or ask for a launch.
+    actions_enabled: bool = True
+
+
+class ChatContextRef(BaseModel):
+    kind: str = Field(max_length=40)
+    id: str = Field(max_length=100)
+
+
+class ChatContext(BaseModel):
+    """What the user is looking at: the dashboard route and the rows on screen."""
+
+    route: str = Field(default="", max_length=300)
+    refs: list[ChatContextRef] = Field(default_factory=list, max_length=20)
+
+
+class ChatMessageBody(BaseModel):
+    content: str = Field(min_length=1, max_length=8000)
+    context: ChatContext | None = None
+    # The token of the session's pending launch: the user's explicit "yes, run it".
+    confirm_launch: str | None = Field(default=None, max_length=100)
+
+
+class ChatUsage(BaseModel):
+    """Chat spend for this user. Amounts are model costs in USD (list prices), not
+    portfolio amounts. `month_allowance_usd` None = no monthly limit."""
+
+    month_since: datetime
+    month_spent_usd: float
+    month_allowance_usd: float | None
+    month_remaining_usd: float | None
+    month_turns: int
+    # All of Sova's model spend today and the daily budget that caps it (0 = none). The
+    # system's figures: an admin gets them, everyone else gets null.
+    today_spent_usd: float | None
+    daily_budget_usd: float | None
+    daily_hard_stop: bool | None
+    available: bool  # False when the next message would be refused
+    reason: str = ""  # why not, in plain words
+    reason_code: Literal[
+        "", "no_chat", "preview", "daily_budget", "monthly_allowance", "no_allowance"
+    ] = ""
+    model: str | None = None
+    key_source: Literal["sova", "user"] = "sova"
+    byo_key_allowed: bool = False
+
+
+# The server-sent events of POST /chat/sessions/{id}/messages, in the order they can
+# arrive. Each is one SSE message: `event: <name>` and `data: <the model below as JSON>`.
+class ChatTextEvent(BaseModel):
+    delta: str
+
+
+class ChatToolCallEvent(BaseModel):
+    id: str
+    name: str
+    tier: Literal["read", "propose", "launch"]
+    args: str = ""
+
+
+class ChatToolResultEvent(BaseModel):
+    id: str
+    name: str
+    ok: bool
+    summary: str = ""
+    refs: list[ChatRef] = Field(default_factory=list)
+    truncated: bool = False
+    ms: int = 0
+
+
+class ChatCitationEvent(BaseModel):
+    refs: list[ChatRef]  # the rows the finished answer cites, by [n]
+
+
+class ChatProposalEvent(BaseModel):
+    proposal_id: str
+    action: str
+    summary: str
+    status: str
+
+
+class ChatLaunchEvent(BaseModel):
+    """`needs_confirmation`: send the next message with `confirm_launch = token`.
+    `queued`: `run_id` is the research run (`GET /research/runs/{id}`)."""
+
+    status: Literal["needs_confirmation", "queued", "refused"]
+    summary: str = ""
+    token: str | None = None
+    run_id: str | None = None
+    event_id: str | None = None
+
+
+class ChatUsageEvent(BaseModel):
+    tokens_in: int
+    tokens_out: int
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float
+    model: str | None = None
+    estimated: bool = False  # a call stopped mid-stream is metered from what was seen
+    month_spent_usd: float
+    month_allowance_usd: float | None = None
+    month_remaining_usd: float | None = None
+
+
+class ChatErrorEvent(BaseModel):
+    code: str
+    message: str
+
+
+class ChatDoneEvent(BaseModel):
+    session_id: str
+    user_message_id: str
+    message_id: str  # the assistant message
+    status: Literal["complete", "cancelled", "error"]
+    stop_reason: str = ""
+    agent_run_id: str | None = None
+
+
+class ChatStreamEvents(BaseModel):
+    """Not a payload: the event names of the chat stream and the model each carries."""
+
+    text: ChatTextEvent | None = None
+    tool_call: ChatToolCallEvent | None = None
+    tool_result: ChatToolResultEvent | None = None
+    citation: ChatCitationEvent | None = None
+    proposal: ChatProposalEvent | None = None
+    launch: ChatLaunchEvent | None = None
+    usage: ChatUsageEvent | None = None
+    error: ChatErrorEvent | None = None
+    done: ChatDoneEvent | None = None
+
+
+# ---- proposals and research
+ProposalAction = Literal["pause", "resume", "flatten", "set_target", "theme_merge"]
+
+
+class ProposalOut(BaseModel):
+    id: str
+    kind: Literal["action", "param", "allocation"]
+    action: str  # payload.action: pause | resume | flatten | set_target | theme_merge
+    # Computed from the payload that would run, on every read; a theme merge names both
+    # themes by title (model-written: render as untrusted text).
+    summary: str
+    # What it acts on: a strategy (id = key), or the two themes of a merge with their
+    # current titles ("keep: ...", "drop: ...").
+    targets: list[ChatRef] = Field(default_factory=list)
+    reason: str  # the agent's reason; model-written
+    evidence: list[ChatRef] = Field(default_factory=list)
+    status: Literal["proposed", "accepted", "rejected", "expired"]
+    request: dict[str, Any]  # {method, path, body}: what accepting will send, less the reason
+    expected: dict[str, Any]  # the state it was drafted against
+    # Open proposals only: has that state moved? Accepting a stale one is refused (409).
+    stale: bool | None = None
+    stale_detail: str = ""
+    created_at: datetime
+    created_by_kind: str
+    created_by_id: str | None = None
+    chat_session_id: str | None = None
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    decision_reason: str | None = None
+    audit_id: int | None = None  # the audit row of the action it became
+
+
+class ProposalsOut(BaseModel):
+    items: list[ProposalOut]
+    open: int  # proposals awaiting a decision, whatever the filter
+
+
+class ResearchRunBody(BaseModel):
+    """Queue research for the worker. `swarm`: a research swarm on one stored event."""
+
+    kind: Literal["swarm"] = "swarm"
+    event_id: str = Field(max_length=60)
+    reason: Reason
+
+
+class ResearchRunOut(BaseModel):
+    id: str
+    kind: Literal["swarm"]
+    state: Literal["queued", "opened", "skipped"]
+    detail: str = ""
+    event_id: str
+    event_title: str  # untrusted
+    needs_human_review: bool = False
+    priority: float | None = None
+    requested_by: str | None = None
+    requested_via: str | None = None
+    queued_at: datetime
+    claimed_at: datetime | None = None
+    swarm_run_id: str | None = None  # the orchestrator's agent run, once it started
+    swarm_status: str | None = None
+    predictions: list[str] = Field(default_factory=list)
+
+
+class ChatCancelOut(BaseModel):
+    ok: bool = True
+    running: bool  # False: no reply was being written, so there was nothing to stop
+
+
+class ChatToolInfo(BaseModel):
+    """A tool this caller's chat can use (what the dock lists under "what can I ask")."""
+
+    name: str
+    tier: Literal["read", "propose", "launch"]
+    description: str
+    untrusted_output: bool = False

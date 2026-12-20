@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { StrategyDetail, StrategyEvidence } from "../../api/types";
 import { formatDate, formatPct, formatRelative, formatStamp, humanize } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
+import { AskButton } from "../../shell/chat/ChatUi";
 import { canControl, useStrategyAction } from "../../shell/controls";
 import { useMe } from "../../shell/MeContext";
 import { AllocationBar, Badge, Button, MoneyText, Pct, StatusDot } from "../../ui";
@@ -108,7 +109,10 @@ export function Header({ detail }: { detail: StrategyDetail }) {
             )}
           </p>
         </div>
-        <Controls detail={detail} />
+        <div className="flex flex-col items-start gap-1 sm:items-end">
+          <Controls detail={detail} />
+          <AskButton refs={[{ kind: "strategy", id: detail.key }]} />
+        </div>
       </div>
 
       <div className="grid gap-x-8 gap-y-3 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">

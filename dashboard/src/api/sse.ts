@@ -7,21 +7,22 @@ export interface SseEvent {
 /**
  * Incremental parser for a text/event-stream body read with fetch (EventSource cannot send the
  * bearer token or X-Sova-View-As). Feed it decoded chunks in any split; it returns the events
- * completed by that chunk. Comment lines and unknown fields are ignored.
+ * completed by that chunk. Comment lines and unknown fields are ignored. Pass `last` with the
+ * final chunk: a lone "\r" at the very end is then a line end, not half of "\r\n".
  */
-export function createSseParser(): (chunk: string) => SseEvent[] {
+export function createSseParser(): (chunk: string, last?: boolean) => SseEvent[] {
   let buffer = "";
   let event = "";
   let data: string[] = [];
 
-  return (chunk) => {
+  return (chunk, last = false) => {
     buffer += chunk;
     const out: SseEvent[] = [];
     for (;;) {
       const end = buffer.search(/\r\n|\n|\r/);
       if (end === -1) break;
       // A lone "\r" at the very end may be the first half of "\r\n": wait for more.
-      if (buffer[end] === "\r" && end === buffer.length - 1) break;
+      if (buffer[end] === "\r" && end === buffer.length - 1 && !last) break;
       const line = buffer.slice(0, end);
       buffer = buffer.slice(end + (buffer.startsWith("\r\n", end) ? 2 : 1));
 

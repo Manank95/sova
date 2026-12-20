@@ -48,6 +48,8 @@ AGENT_REGISTRY: dict[str, tuple[str, str]] = {
     "research.synthesizer": ("Synthesizer", "research"),
     "strategy_elicitor": ("Strategy elicitor", "strategy"),
     "decision.llm": ("Decision-model LLM adapter (sova decision probe)", "research"),
+    "chat.default": ("Chat (the dashboard's conversational agent)", "orchestrator"),
+    "chat.reader": ("Chat document reader (no tools)", "research"),
 }
 
 

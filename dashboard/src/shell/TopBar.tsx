@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import type { FeedStatus } from "../api/activityFeed";
 import { deskAttentionQuery, opsHealthQuery } from "../api/queries";
 import { formatSpan } from "../lib/format";
 import { useTheme } from "../theme/ThemeProvider";
 import { Badge, cx, Icon, IconButton, StatusDot, Tooltip } from "../ui";
+import { useChatUi } from "./chat/ChatUi";
 import { useMe } from "./MeContext";
-import { chatEnabled } from "./nav";
+import { useOpenProposals } from "./proposals/useOpenProposals";
 import { SessionRibbon } from "./SessionRibbon";
 import { UserMenu } from "./UserMenu";
 
@@ -70,13 +71,22 @@ function WorkerStatus({ feed }: { feed: FeedStatus }) {
   );
 }
 
+/** Attention items of the Desk plus the proposals waiting in Review. It leads to the Desk's
+ * list, or to Review when proposals are all that waits. */
 function AttentionCount() {
   const { data } = useQuery(deskAttentionQuery);
-  const count = data?.length ?? 0;
-  const label = count === 0 ? "Nothing needs attention" : `${count} ${count === 1 ? "item needs" : "items need"} attention`;
+  const items = data?.length ?? 0;
+  const proposals = useOpenProposals();
+  const count = items + proposals;
+  const parts = [
+    ...(items > 0 ? [`${items} ${items === 1 ? "item needs" : "items need"} attention`] : []),
+    ...(proposals > 0 ? [`${proposals} ${proposals === 1 ? "proposal waits" : "proposals wait"} in Review`] : []),
+  ];
+  const label = parts.length === 0 ? "Nothing needs attention" : parts.join(", ");
+  const review = items === 0 && proposals > 0;
   return (
     <Tooltip content={label}>
-      <Link to="/" hash="attention" aria-label={label} className="inline-flex h-control items-center gap-1 rounded-control px-1.5 text-data hover:bg-raised">
+      <Link to={review ? "/review" : "/"} hash={review ? undefined : "attention"} aria-label={label} className="inline-flex h-control items-center gap-1 rounded-control px-1.5 text-data hover:bg-raised">
         <Icon name="flag" className={count > 0 ? "text-signal" : "text-muted"} />
         <span className={cx("font-data", count > 0 ? "font-semibold" : "text-muted")}>{count}</span>
       </Link>
@@ -84,13 +94,20 @@ function AttentionCount() {
   );
 }
 
+/** Opens and closes the chat dock. Absent without chat, and on the /chat page (which is the chat). */
+function ChatButton() {
+  const chat = useChatUi();
+  const onChatPage = useRouterState({ select: (state) => state.location.pathname === "/chat" });
+  if (!chat.available || onChatPage) return null;
+  return <IconButton icon="chat" label={chat.open ? "Close chat" : "Open chat"} aria-pressed={chat.open} aria-keyshortcuts="Meta+. Control+." onClick={chat.toggle} className="max-sm:hidden" />;
+}
+
 interface TopBarProps {
   feed: FeedStatus;
   onSearch: () => void;
-  onChat: () => void;
 }
 
-export function TopBar({ feed, onSearch, onChat }: TopBarProps) {
+export function TopBar({ feed, onSearch }: TopBarProps) {
   const me = useMe();
   const { theme, setTheme } = useTheme();
   const night = theme.mode === "night";
@@ -119,7 +136,7 @@ export function TopBar({ feed, onSearch, onChat }: TopBarProps) {
         </button>
         {me.is_admin && <WorkerStatus feed={feed} />}
         {me.sections.includes("performance") && <AttentionCount />}
-        {chatEnabled(me) && <IconButton icon="chat" label="Open chat" onClick={onChat} className="hidden sm:inline-flex" />}
+        <ChatButton />
         <IconButton
           icon={night ? "sun" : "moon"}
           label={night ? "Switch to day" : "Switch to night"}

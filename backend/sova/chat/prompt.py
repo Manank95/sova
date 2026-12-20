@@ -1,0 +1,280 @@
+"""What the chat model is sent: the system blocks, the earlier turns, the user's
+message with what they are looking at, and each tool result.
+
+Layout, in the order the provider renders it (tools, system, messages):
+1. the tool list (stable per user);
+2. the `agent.chat` skill, flagged for prompt caching: identical for every turn of
+   every user, so after the first call it is read from the cache;
+3. a short `viewer` block (who is asking, hidden amounts, plan delay, today's date) and
+   the `memories` block, which M4 fills. Not cached: they differ per user and per day;
+4. earlier turns of the session as plain user / assistant text. Tool output of earlier
+   turns is NOT replayed: an assistant answer carries its sources line instead;
+5. the user's message, preceded by a labelled `page_context` block when the dashboard
+   sent one.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from sova.api.v1.access import Principal, intelligence_delay
+from sova.api.v1.schemas import ChatContext, ChatRef
+from sova.intelligence.skills import load_skills
+from sova.models import ChatMessage
+
+CHAT_SKILL = "agent.chat"
+READER_SKILL = "agent.chat_reader"
+SKILL_MAX_CHARS = 16000  # the whole skill is sent: nothing in it may be cut (lessons/0018)
+SEED_DIR = Path(__file__).resolve().parents[1] / "knowledge" / "seed" / "skills" / "agents"
+CONTEXT_MAX_REFS = 12
+CITATION = re.compile(r"\[(\d{1,4})\]")
+REDACTED = "[redacted key]"
+# What a pasted credential looks like, most specific first. Each entry is (name, pattern);
+# a pattern with a group redacts the group only (the value of `NAME=value`), otherwise
+# the whole match. The list errs toward redacting: a false positive costs the user a
+# retyped sentence, a miss stores a live key in a table and sends it to a model.
+_TOKEN = r"[A-Za-z0-9+/_\-=.~]"
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "private key block",
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
+        ),
+    ),
+    ("anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{8,}")),
+    ("openai key", re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")),
+    ("aws access key id", re.compile(r"\b(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}\b")),
+    ("bedrock api key", re.compile(r"\bABSK[A-Za-z0-9+/=_\-]{20,}")),
+    ("github token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
+    ("slack token", re.compile(r"\bxox[abeprs]-[A-Za-z0-9\-]{10,}")),
+    (
+        "bearer token",
+        re.compile(r"(?i)\bbearer\s+(" + _TOKEN + r"{16,})"),
+    ),
+    (
+        "jwt",
+        re.compile(r"\beyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}"),
+    ),
+    (
+        # NAME=value / name: value where the name says what it is (SOVA_API_TOKEN=...,
+        # aws_secret_access_key = ..., "password": "...").
+        "assignment",
+        re.compile(
+            r"(?i)\b[A-Za-z0-9_.\-]*(?:key|token|secret|password|passwd|credential|authorization)"
+            r"[A-Za-z0-9_.\-]*[\"']?\s*[=:]\s*[\"']?([^\s\"',;]{8,})"
+        ),
+    ),
+    (
+        # A long random-looking run shortly after one of those words, with no `=`.
+        "token after a credential word",
+        re.compile(
+            r"(?i)\b(?:key|token|secret|password|authorization)\b[^\n]{0,24}?"
+            r"(?<![A-Za-z0-9+/_\-=.~])(" + _TOKEN + r"{32,})"
+        ),
+    ),
+)
+
+
+def redact(text: str) -> tuple[str, int]:
+    """(text with credential-like values replaced, how many were replaced)."""
+    count = 0
+
+    def swap(match: re.Match[str]) -> str:
+        nonlocal count
+        whole = match.group(0)
+        if REDACTED in whole and (not match.groups() or match.group(1) in REDACTED):
+            return whole  # already handled by an earlier pattern
+        count += 1
+        if match.groups():
+            start, end = match.start(1) - match.start(0), match.end(1) - match.start(0)
+            return whole[:start] + REDACTED + whole[end:]
+        return REDACTED
+
+    out = text or ""
+    for _, pattern in SECRET_PATTERNS:
+        out = pattern.sub(swap, out)
+    return out, count
+
+
+def redact_secrets(text: str) -> str:
+    """A key pasted into a chat box is not stored and not sent to a model. When anything
+    was replaced, the message says so, so the user knows what the model did not see."""
+    out, count = redact(text)
+    if not count:
+        return out
+    return (
+        f"{out}\n\n[Sova removed {count} credential-like value(s) from this message before "
+        "storing it or sending it to a model. If one was real, treat it as exposed in this "
+        "browser session and rotate it.]"
+    )
+
+
+def skill_text(session: Session, key: str) -> tuple[str, str | None]:
+    """(content, skill_version_id) of the active version; the seed file when the skill
+    has not been seeded into this database yet (`sova seed`), with no version id."""
+    loaded = load_skills(session, [key], max_chars_per_skill=SKILL_MAX_CHARS)
+    if key in loaded.contents:
+        return loaded.contents[key], loaded.version_ids.get(key)
+    path = SEED_DIR / f"{key.removeprefix('agent.')}.md"
+    return path.read_text(), None
+
+
+def memory_block(session: Session, p: Principal) -> str:
+    """The owner's active memories as a labelled block. P5 M4 fills this; until then the
+    block is present and empty, so the skill's reference to it is true."""
+    return "<memories>\n(none yet)\n</memories>"
+
+
+def viewer_block(p: Principal, actions: str, now: datetime | None = None) -> str:
+    now = now or datetime.now(UTC)
+    try:
+        delay = intelligence_delay(p)
+        delay_text = "none" if delay is None else f"{delay.total_seconds() / 3600:g} hours"
+    except (TypeError, ValueError, OverflowError):
+        delay_text = "intelligence is not shown to this user"
+    name = " ".join(p.user.display_name.split())[:60]
+    lines = [
+        "<viewer>",
+        f"user: {name} ({'owner' if p.is_admin else 'invited'}); plan {p.plan}",
+        "amounts: "
+        + (
+            "HIDDEN for this user: answer in percentages, weights and counts"
+            if p.hide_amounts
+            else "visible"
+        ),
+        f"sections: {', '.join(p.sections) or 'none'}",
+        f"intelligence delay: {delay_text}",
+        f"action tools: {actions}",
+        f"today (UTC): {now.date().isoformat()}",
+        "</viewer>",
+    ]
+    return "\n".join(lines)
+
+
+def context_block(context: ChatContext | None) -> str:
+    """What the user is looking at, as a labelled block of a fixed shape: the route and
+    up to CONTEXT_MAX_REFS `kind:id` pairs, with anything but plain characters removed."""
+    if context is None or not (context.route or context.refs):
+        return ""
+
+    def clean(value: str, n: int) -> str:
+        return re.sub(r"[^A-Za-z0-9_.:/?=&%\-~ ]", "", value or "")[:n]
+
+    lines = ["<page_context>"]
+    if context.route:
+        lines.append(f"route: {clean(context.route, 200)}")
+    if context.refs:
+        pairs = [f"{clean(r.kind, 40)}:{clean(r.id, 100)}" for r in context.refs[:CONTEXT_MAX_REFS]]
+        lines.append("on screen: " + ", ".join(pairs))
+    lines.append("</page_context>")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------------ citations
+class RefBook:
+    """Numbers the rows tools return, once per session: the same row keeps its number in
+    every turn, so `[7]` in an old answer still means what it meant."""
+
+    def __init__(self, known: list[dict[str, Any]] | None = None):
+        self._by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        self._by_n: dict[int, dict[str, Any]] = {}
+        for item in known or []:
+            n = item.get("n")
+            if isinstance(n, int) and item.get("kind") and item.get("id"):
+                self._keep(dict(item))
+
+    def _keep(self, item: dict[str, Any]) -> None:
+        self._by_key[(item["kind"], item["id"])] = item
+        self._by_n[item["n"]] = item
+
+    def number(self, refs: list[dict[str, Any]], untrusted: bool) -> list[dict[str, Any]]:
+        out = []
+        for raw in refs:
+            key = (str(raw.get("kind")), str(raw.get("id")))
+            found = self._by_key.get(key)
+            if found is None:
+                found = {
+                    "n": max(self._by_n, default=0) + 1,
+                    "kind": key[0],
+                    "id": key[1],
+                    "label": raw.get("label") or "",
+                    "untrusted": bool(untrusted),
+                    "flagged": bool(raw.get("flagged")),
+                }
+                self._keep(found)
+            elif raw.get("flagged"):
+                found["flagged"] = True
+            out.append(found)
+        return out
+
+    def cited(self, text: str) -> list[dict[str, Any]]:
+        """The numbered rows `text` cites, in order of first mention; a number no tool
+        gave out is not a citation and is left out."""
+        seen: list[int] = []
+        for match in CITATION.finditer(text or ""):
+            n = int(match.group(1))
+            if n in self._by_n and n not in seen:
+                seen.append(n)
+        return [self._by_n[n] for n in seen]
+
+
+def for_model(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Refs as the model sees them: number, kind, id, a short label, the flag."""
+    out = []
+    for r in refs:
+        item = {"n": r["n"], "kind": r["kind"], "id": r["id"]}
+        if r.get("label"):
+            item["label"] = r["label"]
+        if r.get("flagged"):
+            item["needs_human_review"] = True
+        out.append(item)
+    return out
+
+
+def chat_refs(refs: list[dict[str, Any]]) -> list[ChatRef]:
+    return [ChatRef(**{k: v for k, v in r.items() if k in ChatRef.model_fields}) for r in refs]
+
+
+def sources_line(refs: list[dict[str, Any]]) -> str:
+    if not refs:
+        return ""
+    return "\n(sources: " + "; ".join(f"[{r['n']}] {r['kind']}:{r['id']}" for r in refs) + ")"
+
+
+# -------------------------------------------------------------------------- history
+def history(rows: list[ChatMessage], max_messages: int, max_chars: int) -> list[dict[str, Any]]:
+    """Earlier turns, oldest first, newest kept when the budget runs out. A message with
+    no text (a turn that failed before it answered) is skipped, and the list always
+    starts with a user message."""
+    kept: list[dict[str, Any]] = []
+    used = 0
+    for row in reversed(rows):
+        text = (row.content or "").strip()
+        if not text or row.status == "running":
+            continue
+        if row.role == "assistant":
+            text += sources_line(row.refs or [])
+            if row.status == "cancelled":
+                text += "\n(this answer was stopped before it finished)"
+        if len(kept) >= max_messages or used + len(text) > max_chars:
+            break
+        kept.append({"role": row.role, "content": text})
+        used += len(text)
+    kept.reverse()
+    while kept and kept[0]["role"] != "user":
+        kept.pop(0)
+    return kept
+
+
+def known_refs(rows: list[ChatMessage]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        out += [r for r in row.refs or [] if isinstance(r, dict)]
+        for call in row.tool_calls or []:
+            out += [r for r in call.get("refs") or [] if isinstance(r, dict)]
+    return out

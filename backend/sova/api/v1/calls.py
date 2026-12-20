@@ -780,7 +780,7 @@ def _followed(
         # In a savepoint: a statement that fails inside the report would otherwise leave
         # the request's transaction aborted and take the scores down with it.
         with session.begin_nested():
-            report = cf.follow_report(session, portfolio, since=since, now=now)
+            report = cf.report_for(session, portfolio, since=since, now=now)
     except Exception as exc:  # noqa: BLE001 - a missing FX or bar must not hide the scores
         notes.append(f"paper P&L of followed calls is unavailable ({type(exc).__name__})")
         return {}

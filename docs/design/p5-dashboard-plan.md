@@ -637,6 +637,50 @@ Left for later: `limit` on `/themes` (the Desk loads all active themes to show f
 under a delay; graph and map (M6); print checked only as screen emulation; every non-owner
 state was checked with canned identities because the owner is the only user.
 
+## M3 as built (2026-12-20)
+
+Built and verified: a tool registry (`backend/sova/tools/`, 37 tools over the same service
+functions the REST routes call, with the caller's principal), native chat (`backend/sova/chat/`:
+tool loop over SSE, citations, per-turn caps, daily budget stop and monthly allowance per user,
+usage written per turn with the user), action proposals and the Review inbox, owner-requested
+research launches, `sova mcp` (stdio, official MCP SDK), and the dashboard chat dock, `/chat` and
+`/review`. Provider interface gained `ToolChatProvider.stream_chat` for the direct Anthropic and
+Bedrock providers. Migration 0013 (chat sessions, messages, proposals, `agent_runs.user_id`).
+Two fresh-context reviews: 2 must-fixes and 19 should-fixes, all fixed with tests (lessons/0030).
+
+How chat behaves (decided while building; say if any should differ):
+- **Chat never changes anything itself.** It reads, drafts an action proposal (pause, resume,
+  flatten, set target, theme merge) that you accept in Review or from its card through the same
+  confirm dialog as the buttons, and asks to queue research, which runs only when you press
+  "Queue research" in the next message (30-minute life). Bounds, risk limits, users, promotion,
+  orders and the paper gate are not reachable from any tool; a test walks the registry.
+- **Fetched text cannot trigger an action.** Once a tool result carrying fetched or model-written
+  text enters a turn, proposals and launches are refused for the rest of that turn. At most one
+  proposal per turn. Report bodies are read by a second model call with no tools; the chat model
+  sees only its capped findings.
+- **Proposals describe their payload,** never the model's summary; a proposal that no longer
+  matches the current state, or whose stored text disagrees with its payload, cannot be accepted.
+- **Limits:** one running reply per user; 8 tool calls, 6 model steps, 1,200 output tokens and
+  90 s per turn (`SOVA_CHAT_*`); owner-requested research launches capped at 6 per UTC day for the
+  dashboard, chat and `sova mcp` together (`SOVA_RESEARCH_OWNER_DAILY_CAP`). Estimated worst case
+  about $0.05 per turn on Haiku 5.5 against the $3 daily budget.
+- **Secrets** pasted into a message are removed before it is stored or sent, and the message says so.
+- **Transcripts** live in `chat_messages`; `agent_runs` holds ids, tokens and cost per turn, not the
+  text (the plan said "transcript stored as agent runs"). Anyone with database access can read them.
+- `sova mcp` runs as the owner over stdio; read and propose by default, launch with
+  `--allow-launch`, and it refuses a launch once it has returned fetched text in that process.
+  `read_report` gives the external agent the raw report text, labelled untrusted.
+
+Live evidence: one smoke of four read-only turns on Haiku 5.5 ($0.0064): figures matched the
+ledger, a flagged headline was cited and not obeyed, one comparison was wrong and corrected on the
+next turn. Not verified: the dashboard's live stream, cancel, accept and launch requests (only
+canned in tests and screenshots); the Bedrock stream and mid-chat fallback (mock transport only).
+
+Left for later: session rename; which chat is still writing; remaining launches for the day;
+macro-event launches (the worker has no consumer); bring-your-own key storage; memories (M4).
+Tables beside the docked chat at 1440 px still scroll sideways (positions, scoreboard, ledger,
+themes).
+
 ## 14. Still open for the owner
 
 1. Which flow sources (§9) are worth an adapter — asked again at M6 with samples of each feed.

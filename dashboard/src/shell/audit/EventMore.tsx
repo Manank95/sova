@@ -5,6 +5,7 @@ import { formatStamp, humanize } from "../../lib/format";
 import { ImportanceBar, InjectionFlag, SymbolChip, ThemeChip } from "../../pages/news/marks";
 import { carriedBy, swarmWords } from "../../pages/news/words";
 import { ErrorState, SkeletonRows } from "../../ui";
+import { QueueResearch } from "../research/QueueResearch";
 
 const LABEL = "m-0 text-data text-muted";
 const TEXT = "m-0 text-ui break-words";
@@ -72,6 +73,7 @@ export function EventMore({ id }: { id: string }) {
           {note}
         </p>
       ))}
+      <QueueResearch eventId={id} />
     </div>
   );
 }

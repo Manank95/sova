@@ -149,3 +149,32 @@ export type MergeCheck = Schemas["MergeCheck"];
 export type Facet = Schemas["Facet"];
 export type CallFacets = Schemas["CallFacets"];
 export type EventFacets = Schemas["EventFacets"];
+
+// ---- chat, proposals and research (M3). An answer is model text that paraphrases fetched
+// content; a ref's `label` can be a headline; a proposal's `reason` is model-written: render
+// all of them as text only.
+export type ChatRef = Schemas["ChatRef"];
+export type ChatToolCall = Schemas["ChatToolCall"];
+export type ChatMessageOut = Schemas["ChatMessageOut"];
+export type ChatPendingLaunch = Schemas["ChatPendingLaunch"];
+export type ChatSessionOut = Schemas["ChatSessionOut"];
+export type ChatSessionDetail = Schemas["ChatSessionDetail"];
+export type ChatContext = Schemas["ChatContext"];
+export type ChatContextRef = Schemas["ChatContextRef"];
+export type ChatMessageBody = Schemas["ChatMessageBody"];
+export type ChatUsage = Schemas["ChatUsage"];
+export type ChatToolInfo = Schemas["ChatToolInfo"];
+export type ChatTier = ChatToolInfo["tier"];
+export type ChatTextEvent = Schemas["ChatTextEvent"];
+export type ChatToolCallEvent = Schemas["ChatToolCallEvent"];
+export type ChatToolResultEvent = Schemas["ChatToolResultEvent"];
+export type ChatCitationEvent = Schemas["ChatCitationEvent"];
+export type ChatProposalEvent = Schemas["ChatProposalEvent"];
+export type ChatLaunchEvent = Schemas["ChatLaunchEvent"];
+export type ChatUsageEvent = Schemas["ChatUsageEvent"];
+export type ChatErrorEvent = Schemas["ChatErrorEvent"];
+export type ChatDoneEvent = Schemas["ChatDoneEvent"];
+export type ProposalOut = Schemas["ProposalOut"];
+export type ProposalsOut = Schemas["ProposalsOut"];
+export type ResearchRunBody = Schemas["ResearchRunBody"];
+export type ResearchRunOut = Schemas["ResearchRunOut"];

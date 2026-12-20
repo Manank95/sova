@@ -118,10 +118,30 @@ A bare `nohup make worker &` dies with the host and nothing restarts it.
 | `sova decision probe "<text>" \| --event <uuid>` / `sova decision shadow [--limit N]` / `sova decision compare [--days N] [--band 0.6]` (`make decision-probe TEXT=…`, `make decision-shadow`, `make decision-compare`) | Jev (TypeSafe) decision-model trial behind the `DecisionProvider` port: `probe` runs one state through Jev AND the LLM adapter; `shadow` answers the four triage pre-filter questions for triaged events and stores them next to triage's verdict (never changes it); `compare` prints importance correlation, ≥0.6-band precision/recall, type and injection-flag agreement, latency and cost per event, and Brier by importance band (docs/research/jev-typesafe-2026-10.md) | Jev ≈ $0.00005 and ~0.1 s per event (list price $0.042/M input tokens); probe's LLM side ≈ $0.002 |
 | `sova forecast run [--symbols A,B] [--horizon 5] [--refresh] [--dry-run]` / `sova forecast show <symbol>` (`make forecast-run`, `make forecast-show SYMBOL=…`) | Model-only forecasts behind the `ForecastProvider` port: the persistence baseline registers one 5-session prediction per `forecast_core` name (always `neutral`, confidence = its probability of staying inside the 0.5 % band, 10–90 % band in attrs); the worker's `forecast.daily` runs it at 22:40 UTC Mon–Fri; `show` lists calls and outcomes. The TimesFM sidecar that also ran here (`forecast.timesfm`) was removed on 2026-12-05; its stored rows stay (docs/operations.md "Forecast sidecar (removed 2026-12-05)") | $0; instant, bars refresh ≈ 5 s |
 | `sova forecast compare [--days N] [--symbols A,B] [--json]` (`make forecast-compare [DAYS=…] [SYMBOLS=…]`); also `GET /api/v0/forecast/compare?days=` and `GET /api/v0/forecast/gate` | The TimesFM-vs-null gate over the stored rows (TimesFM stopped writing on 2026-11-22, sidecar removed 2026-12-05), like for like (ledger B36): per agent and per symbol over scored rows a **3-way Brier** from P(up/neutral/down) read off each model's stored decile paths, **CRPS** of the quantile path at the horizon (in % of the last close), 10–90 % band coverage and directional hit rate; the paired TimesFM − persistence difference with a bootstrap 90 % CI; the verdict `NOT_READY` (< 40 scored per agent) / `PASS` (both metrics better, CI excludes 0) / `FAIL`. With no scored rows yet it says so and lists the open predictions' standing labelled *unscored*. Computed on read, nothing stored; `sova forecast show <symbol>` prints each row's context, deciles at h, derived probabilities and the registered call (docs/research/forecast-timesfm-2026-10.md) | $0; instant |
+| `sova mcp [--allow-launch]` | Sova's tool registry as an MCP server on stdin / stdout, for an MCP client on this machine (e.g. `claude mcp add sova -- sova mcp`): the same read tools the dashboard chat uses, plus `propose_action`, which only drafts a proposal for Review. It opens no socket, runs as the owner and audits every call (`mcp.tool_called`). `--allow-launch` adds `launch_research` (queues a research swarm for the worker). Risk limits, allocation bounds, promotion, orders and user admin are not tools | free (the client's model pays) |
 
 Costs assume Claude Haiku 4.5 on Bedrock ($1 / $5 per M tokens; cache reads $0.10) —
 list prices, verify against your bill. Daily ceiling at the default cadence and the budget
 guard: `docs/operations.md` ("What it costs, and the cap").
+
+### `sova mcp`: what it exposes, and to whom
+
+- **Stdio only.** The process talks on stdin / stdout to the MCP client that started it. It
+  opens no socket and listens on nothing. Whoever can start it already has the repository, the
+  database and `.env`; it runs as the owner.
+- **Read and propose by default.** Read tools have no effect; `propose_action` only drafts a
+  proposal the owner accepts or rejects in the dashboard. Risk limits, allocation bounds,
+  promotion, orders and user admin are not tools, with any flag.
+- **`read_report` hands the raw report text to the external agent**, labelled as untrusted
+  data, one part per call. The dashboard chat puts a no-tools reader in between; an MCP client
+  reads the text with its own model, so its own handling of untrusted text is what protects it.
+- **Launch needs `--allow-launch`** and queues a research swarm at once (your client's approval
+  of the tool call is the confirmation). It is capped per UTC day for every door together
+  (`SOVA_RESEARCH_OWNER_DAILY_CAP`, default 6) and is refused once the session has returned any
+  untrusted tool output: launch first, or start a fresh session.
+- **Every call is audited** (`mcp.tool_called`: tool, tier, ok; never the arguments).
+- **Dashboard chat transcripts are plain rows** (`chat_messages`). Anyone with access to the
+  database can read them; deleting a chat hides it from the API and does not erase it.
 
 ### What a research swarm is
 

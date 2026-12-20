@@ -61,3 +61,21 @@
     }
   }
 }
+
+/* A box that scrolls sideways shows its scrollbar: a table cut off at the edge must say there
+   is more. Styling the bar turns off the overlay bars that hide until a scroll starts (WebKit;
+   Chromium also for `scrollbar-color`). */
+@layer components {
+  .sv-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--sv-muted) transparent;
+  }
+  .sv-scroll::-webkit-scrollbar {
+    height: 8px;
+    width: 8px;
+  }
+  .sv-scroll::-webkit-scrollbar-thumb {
+    background: var(--sv-muted);
+    border-radius: var(--sv-radius-control);
+  }
+}
