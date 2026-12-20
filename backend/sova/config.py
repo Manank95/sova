@@ -374,6 +374,17 @@ class Settings(BaseSettings):
     # UTC day, on top of the worker's own budget and per-pass cap. Each is about $0.14.
     # 0 = owner-requested launches are off.
     research_owner_daily_cap: int = 6
+    # P5 M5: the weekly self-improvement review (`review.weekly`, sova/intelligence/review.py).
+    # Saturday 06:00 UTC (crontab weekday 6 = Saturday). It drafts staged skill versions and
+    # parameter / allocation proposals; nothing it writes changes behaviour.
+    cron_review_weekly: str = "0 6 * * 6"
+    review_window_days: int = 7  # "the week": figures marked week_*
+    review_context_days: int = 28  # the calls window every score is read over
+    review_repeat_days: int = 28  # a rejected proposal is not drafted again for this long
+    review_eval_days: int = 365  # backtest window of a parameter proposal (and its halves)
+    # One call's reply: 2 skill drafts of 3 edits (<= 1,500 + 600 characters each) plus 4
+    # parameter and 3 allocation drafts is about 5,500 tokens; the cap sits above it.
+    review_max_tokens: int = 8000
 
     @field_validator("paper_deferred_fill")
     @classmethod

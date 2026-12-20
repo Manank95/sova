@@ -1,12 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import type { ChatRef, ProposalOut } from "../../api/types";
 import { formatStamp } from "../../lib/format";
 import { Badge, Button, Icon, Untrusted } from "../../ui";
 import { RefList } from "../chat/refs";
 import { ProposalTitle } from "./Heading";
 import type { ProposalDecision } from "./ProposalDialogs";
-import { actionWords, blocked, proposedAction } from "./words";
+import { actionWords, blocked, drafter, proposedAction } from "./words";
 
 const ProposalDialog = lazy(() => import("./ProposalDialogs"));
 
@@ -19,6 +19,8 @@ interface ProposalItemProps {
   rejectLabel: string;
   /** Link to the conversation that drafted it (the inbox; a chat card is already in it). */
   showChat?: boolean;
+  /** More about it, after the reason: the weekly review's figures for an allocation (M5). */
+  extra?: ReactNode;
 }
 
 /**
@@ -27,7 +29,7 @@ interface ProposalItemProps {
  * owner's own reason. The dialog works from the proposal as it was when the button was
  * pressed (lessons/0028); a change since then is said and blocks the submit.
  */
-export function ProposalItem({ proposal, onOpenRef, rejectLabel, showChat = false }: ProposalItemProps) {
+export function ProposalItem({ proposal, onOpenRef, rejectLabel, showChat = false, extra }: ProposalItemProps) {
   const [deciding, setDeciding] = useState<ProposalDecision | null>(null);
   const action = proposedAction(proposal);
   const open = proposal.status === "proposed";
@@ -50,12 +52,13 @@ export function ProposalItem({ proposal, onOpenRef, rejectLabel, showChat = fals
       )}
       {proposal.reason && (
         <div>
-          <p className="m-0 text-data text-muted">The assistant's reason (model-written)</p>
+          <p className="m-0 text-data text-muted">{drafter(proposal) === "the assistant" ? "The assistant's reason" : "The weekly reviewer's reason"} (model-written)</p>
           <p className="m-0 text-ui [overflow-wrap:anywhere]">
             <Untrusted>{proposal.reason}</Untrusted>
           </p>
         </div>
       )}
+      {extra}
       {(proposal.evidence ?? []).length > 0 && (
         <div>
           <p className="m-0 mb-0.5 text-data text-muted">Rests on</p>
@@ -72,7 +75,7 @@ export function ProposalItem({ proposal, onOpenRef, rejectLabel, showChat = fals
             </Link>
           </>
         )}
-        {showChat && !proposal.chat_session_id && `, by ${proposal.created_by_kind.replace(/_/g, " ")}`}
+        {showChat && !proposal.chat_session_id && `, by ${proposal.created_by_kind === "agent_run" ? "the weekly review" : proposal.created_by_kind.replace(/_/g, " ")}`}
         {proposal.decided_at && `. ${STATE[proposal.status]} ${formatStamp(proposal.decided_at)}`}
         {typeof proposal.audit_id === "number" && `. Audit entry ${proposal.audit_id} is the action it became`}.
       </p>

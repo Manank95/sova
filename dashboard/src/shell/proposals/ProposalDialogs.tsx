@@ -5,7 +5,7 @@ import { ProposalTitle, titleText } from "./Heading";
 import { RefList, useOpenRef } from "../chat/refs";
 import { QueueMoved, statusSummary, useQueueSnapshot } from "../controlDialogs";
 import { useControl } from "../controls";
-import { actionWords, changedSince, confirmLabel, proposedAction } from "./words";
+import { actionWords, changedSince, confirmLabel, drafter, proposedAction } from "./words";
 
 export interface ProposalDecision {
   decision: "accept" | "reject";
@@ -43,12 +43,12 @@ function AcceptDialog({ proposal, live, onClose }: Omit<ProposalDialogProps, "de
       onConfirm={(reason, attemptKey) => control(acceptProposal(proposal.id, reason, strategy), attemptKey, done)}
     >
       <p className="m-0 text-ui">
-        This was drafted by the assistant. Accepting runs the action as you, with the reason you give below; the server refuses it if the state it was drafted against has changed.
+        This was drafted by {drafter(proposal)}. Accepting runs the action as you, with the reason you give below; the server refuses it if the state it was drafted against has changed.
       </p>
       {(proposal.targets ?? []).length > 0 && <RefList refs={proposal.targets ?? []} onOpen={openRef} label="Acts on" />}
       {proposal.reason && (
         <div className="rounded-control border border-line p-2">
-          <p className="m-0 text-data text-muted">The assistant's reason (model-written, shown as text)</p>
+          <p className="m-0 text-data text-muted">{drafter(proposal) === "the assistant" ? "The assistant's reason" : "The weekly reviewer's reason"} (model-written, shown as text)</p>
           <p className="m-0 text-ui [overflow-wrap:anywhere]">
             <Untrusted>{proposal.reason}</Untrusted>
           </p>

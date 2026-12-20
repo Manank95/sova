@@ -534,6 +534,64 @@ def llm_cost(session: Session, p: Principal, args: CostArgs) -> ToolResult:
     return ToolResult(ops.cost(session, get_settings(), args.days, args.by))
 
 
+class ReviewQueueArgs(ToolArgs):
+    kind: Literal["all", "skill_version", "param", "allocation"] = "all"
+
+
+def review_queue(session: Session, p: Principal, args: ReviewQueueArgs) -> ToolResult:
+    """What the weekly self-improvement review drafted and is waiting for the owner (P5
+    M5): staged skill versions with their evidence, and open parameter and allocation
+    proposals. Read only: activating or accepting is the owner's, in Review."""
+    from sova.api.v1 import proposals, skill_review
+
+    data: dict[str, Any] = {}
+    if args.kind in ("all", "skill_version"):
+        staged = []
+        for row in skill_review.list_skills(session, p).items:
+            if not row.staged:
+                continue
+            for v in skill_review.versions(session, p, row.key).items:
+                if v.status != "staged":
+                    continue
+                d = skill_review.detail(session, p, v.id)
+                staged.append(
+                    {
+                        "id": d.id,
+                        "skill": d.skill,
+                        "version": d.version,
+                        "agent": d.agent,
+                        "model_written": d.model_written,
+                        "evaluated": d.evaluation.evaluated,
+                        "change": d.evaluation.model.change,
+                        "problem": d.evaluation.model.problem,
+                        "facts": [f.model_dump() for f in d.evaluation.facts],
+                        "judge": d.evaluation.judge,
+                        "lines_added": d.diff_added,
+                        "lines_removed": d.diff_removed,
+                        "blocked": d.why_not,
+                    }
+                )
+        data["skill_versions"] = staged
+    for kind in ("param", "allocation"):
+        if args.kind in ("all", kind):
+            listed = proposals.list_proposals(session, p, kind=kind, status="proposed")
+            data[f"{kind}_proposals"] = [
+                item.model_dump(exclude={"request", "chat_session_id", "targets"})
+                for item in listed.items
+            ]
+    return ToolResult(data)
+
+
+def _review_refs(data: Any) -> list[dict[str, Any]]:
+    out = []
+    for row in (data or {}).get("skill_versions") or []:
+        out.append(ref("skill_version", row["id"], f"{row['skill']} v{row['version']}"))
+    for kind in ("param", "allocation"):
+        for row in (data or {}).get(f"{kind}_proposals") or []:
+            out.append(ref("proposal", row["id"], row.get("summary", "")))
+    return out
+
+
 # ------------------------------------------------------------------------ the list
 def _tool(name, description, model, handler, need, untrusted=False, **kw) -> Tool:
     return Tool(
@@ -918,5 +976,20 @@ READ_TOOLS: list[Tool] = [
         llm_cost,
         ADMIN,
         row_cap=30,
+    ),
+    _tool(
+        "review_queue",
+        "What the weekly self-improvement review drafted for the owner: staged skill "
+        "versions (what they change, the figures behind them, how they will be judged) "
+        "and open parameter and allocation proposals with their backtest evidence. Read "
+        "only: you can explain them, never activate or accept them.",
+        ReviewQueueArgs,
+        review_queue,
+        ADMIN,
+        untrusted=True,  # the reviewer's words and the drafted skill text are model-written
+        refs=_review_refs,
+        max_chars=9000,
+        row_cap=10,
+        str_cap=600,
     ),
 ]

@@ -48,6 +48,7 @@ from sova.api.v1.schemas import (
     PredictionDetail,
     ScoreboardOut,
     ScoreboardRow,
+    SkillVersionRef,
     ThemeRef,
 )
 from sova.intelligence.scorer import SCORING_GRACE, STEERED_KEY, is_steered, steered_clause
@@ -64,6 +65,8 @@ from sova.models import (
     Prediction,
     PredictionEvidence,
     Signal,
+    Skill,
+    SkillVersion,
     Strategy,
     Theme,
 )
@@ -592,12 +595,33 @@ _LEAN = defer(Prediction.attrs), defer(Prediction.rationale), defer(Prediction.c
 
 
 def _key_col(by: str):
-    return Prediction.agent_id if by == "agent" else Prediction.strategy_id
+    return {
+        "agent": Prediction.agent_id,
+        "strategy": Prediction.strategy_id,
+        "skill_version": Prediction.skill_version_id,
+    }[by]
 
 
 def _names(session: Session, by: str) -> dict[Any, str]:
+    if by == "skill_version":
+        from sova.intelligence.scorer import skill_version_names
+
+        return skill_version_names(session)
     model = Agent if by == "agent" else Strategy
     return dict(session.execute(select(model.id, model.key)).all())
+
+
+def _skill_version_refs(session: Session) -> dict[str, tuple[SkillVersionRef, str | None]]:
+    """ "<skill> v<n>" -> (the version, the agent whose calls record it) for by=skill_version."""
+    from sova.api.v1.skill_review import ref
+    from sova.intelligence.review_policy import SKILL_AGENTS
+
+    out = {}
+    for v, key in session.execute(
+        select(SkillVersion, Skill.key).join(Skill, Skill.id == SkillVersion.skill_id)
+    ):
+        out[f"{key} v{v.version}"] = (ref(v, key), SKILL_AGENTS.get(key))
+    return out
 
 
 def _in_market(session: Session, rows: list[Prediction], market: str | None) -> list[Prediction]:
@@ -892,12 +916,19 @@ def scoreboard(
                     )
                     if r["agent"]
                 }
+    elif by == "skill_version":
+        notes.append(
+            "one row per skill version the calls record (the role skill of the agent that "
+            "made them); compare a version on trial with the one it replaced. Calls made "
+            "before versions were recorded are not in any row"
+        )
     else:
         notes.append(
             "code baselines and the paper P&L of followed calls are per agent: see by=agent. "
             "null_buy_hold and null_random are return baselines of the backtests, not "
             "callers; they are on each strategy's Backtests tab"
         )
+    versions = _skill_version_refs(session) if by == "skill_version" else {}
     baseline_of = {b: subject for subject, group in BASELINES.items() for b in group}
     rows = []
     for key in sorted(set(table) | set(unscored)):
@@ -930,6 +961,8 @@ def scoreboard(
                 followed=followed.get(key),
                 evidence=_evidence(session, key, by, scored, agent_ids, since_tables, cutoff),
                 steered_n=steered_n.get(key, 0),
+                skill_version=versions[key][0] if key in versions else None,
+                agent=versions[key][1] if key in versions else None,
             )
         )
     rows.sort(key=lambda r: (r.brier is None, r.brier if r.brier is not None else 0.0, r.key))

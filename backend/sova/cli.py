@@ -133,12 +133,9 @@ def cmd_check_llm(args: argparse.Namespace) -> int:
 
 def cmd_skills(args: argparse.Namespace) -> int:
     """List skills/versions or promote a version to active (owner action)."""
-    from datetime import UTC, datetime
-
     from sqlalchemy import select
 
     from sova.models import Skill, SkillVersion
-    from sova.services import audit
 
     with session_scope() as session:
         if args.action == "list":
@@ -163,20 +160,29 @@ def cmd_skills(args: argparse.Namespace) -> int:
         if target is None:
             print(f"no version {args.version} for {args.key}")
             return 1
-        for v in versions:
-            if v.status == "active" and v.id != target.id:
-                v.status = "retired"
-        target.status, target.promoted_at = "active", datetime.now(UTC)
+        # P5 M5: the same path and checks as Review's Activate (a reviewer draft needs the
+        # unevaluated acknowledgement and must pass the content policy; a rejected version
+        # cannot be promoted), audited `skill.activated` with via=cli.
+        from fastapi import HTTPException
+
+        from sova.api.v1 import skill_review
+
+        active = next((v for v in versions if v.status == "active"), None)
+        try:
+            result = skill_review.put_in_force(
+                session,
+                str(target.id),
+                actor_id="owner",
+                reason=getattr(args, "reason", "") or "sova skills promote",
+                expected_active_id=str(active.id) if active else None,
+                unevaluated_ack=bool(getattr(args, "unevaluated_ack", False)),
+                via="cli",
+            )
+        except HTTPException as exc:
+            print(f"refused: {exc.detail}")
+            return 1
         target.evaluation = {**target.evaluation, "promoted_by": "owner", "via": "cli"}
-        audit.record(
-            session,
-            actor_kind="user",
-            actor_id="owner",
-            action="skill.promoted",
-            object_type="skill_version",
-            object_id=str(target.id),
-        )
-        print(f"promoted {args.key} v{args.version} -> active")
+        print(f"promoted {args.key} v{args.version} -> active ({result.detail})")
     return 0
 
 
@@ -372,11 +378,12 @@ def cmd_seed(args: argparse.Namespace) -> int:
     from sova.knowledge.seed_loader import run_seed
 
     with session_scope() as session:
-        report = run_seed(session)
+        report = run_seed(session, force_skills=bool(getattr(args, "force_skills", False)))
     print(
         f"sources={report.sources} instruments={report.instruments} entities={report.entities} "
         f"skills+={report.skills_created} versions+={report.skill_versions_created} "
         f"unchanged={report.skill_versions_unchanged}"
+        + (f" held={report.skill_versions_held}" if report.skill_versions_held else "")
     )
     for note in report.notes:
         print(f"note: {note}")
@@ -2256,6 +2263,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=["list", "promote"])
     p.add_argument("key", nargs="?")
     p.add_argument("--version", type=int)
+    p.add_argument(
+        "--unevaluated-ack",
+        action="store_true",
+        help="promote a reviewer draft that was never measured (same as Review's tick)",
+    )
+    p.add_argument("--reason", default="", help="recorded on the audit row")
     p.set_defaults(fn=cmd_skills)
 
     p = sub.add_parser("calendar", help="market session ribbon, or --year N for holidays")
@@ -2315,6 +2328,11 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_retrodict)
 
     p = sub.add_parser("seed", help="load the domain seed pack")
+    p.add_argument(
+        "--force-skills",
+        action="store_true",
+        help="activate the seed file's version even where the owner chose another one",
+    )
     p.set_defaults(fn=cmd_seed)
 
     p = sub.add_parser(
@@ -2669,6 +2687,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.set_defaults(fn=cmd_mcp)
 
+    _register_review(sub)  # P5 M5
+
     args = parser.parse_args(argv)
     return args.fn(args)
 
@@ -2681,6 +2701,74 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     from sova.tools import mcp_server
 
     return mcp_server.main(allow_launch=bool(args.allow_launch))
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    """`sova review weekly [--dry-run] [--since YYYY-MM-DD] [--estimate]`: the weekly
+    self-improvement review now (sova/intelligence/review.py). It drafts staged skill
+    versions and parameter / allocation proposals for Review; nothing it writes changes
+    behaviour. `--dry-run` makes the same model call and writes nothing but its own run
+    (so its cost is counted). `--estimate` prints the input size and the upper-bound cost
+    and stops before any model call."""
+    import json as _json
+
+    from sova.intelligence import review
+    from sova.intelligence.models import resolve_model
+
+    settings = get_settings()
+    since = None
+    if args.since:
+        since = datetime.fromisoformat(args.since).replace(tzinfo=UTC)
+    if args.estimate:
+        with session_scope() as session:
+            inputs = review.gather(session, settings=settings, since=since)
+            system, _ = review.system_text(session)
+            user = review.render(inputs)
+            model = resolve_model(session, review.AGENT_KEY, settings)
+            session.rollback()
+        est = review.estimate(
+            len(system) + len(user), model, int(settings.review_max_tokens), settings
+        )
+        print(_json.dumps(est, indent=2))
+        print(f"facts={len(inputs.facts)} skills={sorted(inputs.skills)}")
+        print(f"params={sorted(inputs.params)}")
+        for line in inputs.left_out:
+            print(f"left out: {line}")
+        return 0
+    with session_scope() as session:
+        run, output = review.record_manual_run(
+            session, _llm_for(args), dry_run=bool(args.dry_run), since=since, settings=settings
+        )
+    est = output.get("estimate") or {}
+    print(
+        f"run {run.id} {run.status}{' (dry run: nothing written)' if args.dry_run else ''}; "
+        f"model {output.get('_model') or est.get('model')}; "
+        f"estimate <= ${est.get('with_retry_usd')}"
+    )
+    if output.get("error"):
+        print(f"error: {output['error']}")
+        return 1
+    if output.get("skipped"):
+        print(f"skipped: {output['skipped']}")
+        return 0
+    print(f"summary (model-written): {output.get('summary', '')}")
+    key = "would_propose" if args.dry_run else "proposed"
+    print(
+        _json.dumps({key: output.get(key), "refused": output.get("refused")}, indent=2, default=str)
+    )
+    return 0
+
+
+def _register_review(sub) -> None:
+    p = sub.add_parser(
+        "review", help="weekly self-improvement review: drafts for Review, nothing changes"
+    )
+    p.add_argument("action", choices=["weekly"])
+    p.add_argument("--dry-run", action="store_true", help="the model call, nothing written")
+    p.add_argument("--since", default="", help="the 'week' starts here (YYYY-MM-DD)")
+    p.add_argument("--estimate", action="store_true", help="print the cost estimate and stop")
+    p.add_argument("--provider", default="", help="override SOVA_LLM_PROVIDER")
+    p.set_defaults(fn=cmd_review)
 
 
 if __name__ == "__main__":

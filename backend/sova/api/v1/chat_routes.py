@@ -28,6 +28,7 @@ from sova.api.v1.schemas import (
     ChatToolInfo,
     ChatUsage,
     MutationResult,
+    ProposalAccept,
     ProposalsOut,
     ReasonBody,
     ResearchRunBody,
@@ -188,11 +189,12 @@ def _book_errors(p: Principal, exc: Exception) -> HTTPException | None:
 
 @router.post("/proposals/{proposal_id}/accept", response_model=MutationResult)
 def accept_proposal(
-    proposal_id: str, body: ReasonBody, p: AdminWrite, idempotency_key: IdempotencyKey = None
+    proposal_id: str, body: ProposalAccept, p: AdminWrite, idempotency_key: IdempotencyKey = None
 ) -> MutationResult:
     """Run the proposed action through the control it names, as the admin. Refused (409)
     when the proposal was already decided, has expired, or was drafted against a state
-    that has since changed."""
+    that has since changed. A `param` proposal (P5 M5) also needs `expected.value`, the
+    value in force the screen showed; it is applied by `controls.set_strategy_param`."""
     with session_scope() as session:
         try:
             return controls.idempotent(

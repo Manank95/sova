@@ -96,6 +96,7 @@ A bare `nohup make worker &` dies with the host and nothing restarts it.
 | `sova retrodict --as-of 2026-06-10T12:00Z --hours 6 ...` | Replay a historical moment with a time cutoff and score the swarm's own predictions | swarm cost × events |
 | `sova calendar [--market US\|NSE\|...] [--year 2027]` | Session status, next open/close, holidays | free |
 | `sova skills list\|promote <key> <version>` | Versioned skill pack management | free |
+| `sova review weekly [--estimate] [--dry-run] [--since YYYY-MM-DD]` | The weekly self-improvement review now (the worker runs it Saturdays 06:00 UTC): drafts staged skill versions and parameter / allocation proposals for Review; `--dry-run` writes nothing but its run; nothing it writes changes behaviour | one model call, ~$0.01 on Haiku 5.5; backtests seconds each |
 | `sova check-sources` / `sova check-llm` / `sova bars` / `sova seed` | Diagnostics and data loading | free |
 | `sova broker check\|account\|positions [--broker sim\|alpaca_paper]` (`make broker-check`) | Read-only probes of the paper broker (Alpaca paper when keys are set, else the in-process sim); never places an order | free; ~1 s |
 | `sova paper init [--capital 100000 --reserve 20000 --target-pct 10]` (`make paper-init`) | Create the default paper portfolio, strategy rows and a base allocation per strategy | free; instant |

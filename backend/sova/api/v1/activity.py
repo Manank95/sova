@@ -354,7 +354,10 @@ def _audit(
     session: Session, since: datetime, until: datetime | None, newest: bool
 ) -> list[ActivityItem]:
     stmt = select(AuditLog).where(
-        AuditLog.ts > since, or_(*[AuditLog.action.like(f"{x}%") for x in AUDIT_PREFIXES])
+        AuditLog.ts > since,
+        or_(*[AuditLog.action.like(f"{x}%") for x in AUDIT_PREFIXES]),
+        # The review's own kinds (`_review`) are not listed twice.
+        AuditLog.action.notin_(list(REVIEW_ACTIONS)),
     )
     if until is not None:
         stmt = stmt.where(AuditLog.ts <= until)
@@ -382,7 +385,25 @@ REVIEW_ACTIONS = {
     "proposal.accepted": ("proposal.accepted", "Proposal accepted", ["review", "desk"]),
     "proposal.rejected": ("proposal.rejected", "Proposal rejected", ["review"]),
     "research.queued": ("research.queued", "Research queued", ["jobs"]),
+    # P5 M5: the self-improvement loop.
+    "skill.staged": ("skill.staged", "Skill version staged", ["review"]),
+    "skill.activated": ("skill.activated", "Skill version activated", ["review", "calls"]),
+    "skill.rejected": ("skill.rejected", "Skill version rejected", ["review"]),
+    "review.weekly": ("review.weekly", "Weekly review", ["review", "jobs"]),
 }
+
+
+def _review_detail(kind: str, after: dict) -> str:
+    """Ours only: keys, versions and counts, never the reviewer's words."""
+    if kind.startswith("skill."):
+        return f"{after.get('skill') or ''} v{after.get('version') or '?'}".strip()
+    if kind == "review.weekly":
+        return (
+            f"{after.get('skill_versions', 0)} skill version(s), {after.get('params', 0)} "
+            f"parameter and {after.get('allocations', 0)} allocation proposal(s); "
+            f"{after.get('refused', 0)} refused by the policy"
+        )
+    return str(after.get("summary") or after.get("action") or after.get("kind") or "")
 
 
 def _review(
@@ -397,8 +418,14 @@ def _review(
         after = row.after or {}
         # Ours only: the action and the ids. The agent's reason and any headline stay in
         # the proposal itself, which the Review screen renders as untrusted text.
-        what = str(after.get("summary") or after.get("action") or after.get("kind") or "")
-        ref_key = "research_run" if kind == "research.queued" else "proposal"
+        what = _review_detail(kind, after)
+        ref_key = {
+            "research.queued": "research_run",
+            "skill.staged": "skill_version",
+            "skill.activated": "skill_version",
+            "skill.rejected": "skill_version",
+            "review.weekly": "run",
+        }.get(kind, "proposal")
         out.append(
             _item(
                 row.ts,
@@ -574,7 +601,10 @@ def _themes(
 def _allowed(p: Principal, kind: str) -> bool:
     if kind.startswith("memory."):
         return p.has_memory
-    if kind.startswith(("run.", "proposal.", "research.")) or kind == "audit":
+    if kind.startswith(("run.", "proposal.", "research.", "skill.")) or kind in (
+        "audit",
+        "review.weekly",
+    ):
         return p.is_admin
     if kind.startswith("prediction."):
         return p.can_see("calls")
@@ -632,7 +662,7 @@ def collect(
         items += _runs(session, since, until, newest)
     if p.is_admin and wants("audit"):
         items += _audit(session, since, until, newest)
-    if p.is_admin and wants("proposal.", "research."):
+    if p.is_admin and wants("proposal.", "research.", "skill.", "review."):
         items += _review(session, since, until, newest)
     if p.has_memory and wants("memory."):
         items += _memories(session, p, since, until, newest)

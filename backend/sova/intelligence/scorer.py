@@ -237,6 +237,20 @@ def is_steered(attrs: dict | None) -> bool:
     return bool((attrs or {}).get(STEERED_KEY))
 
 
+def skill_version_names(session: Session) -> dict:
+    """skill_version id -> "<skill key> v<version>" (the scoreboard's by=skill_version key)."""
+    from sova.models import Skill, SkillVersion
+
+    return {
+        ident: f"{key} v{version}"
+        for ident, key, version in session.execute(
+            select(SkillVersion.id, Skill.key, SkillVersion.version).join(
+                Skill, Skill.id == SkillVersion.skill_id
+            )
+        )
+    }
+
+
 def calibration_table(
     session: Session,
     group_by: str = "agent",
@@ -265,7 +279,11 @@ def calibration_table(
     `steered` (`all` | `only` | `none`, P5 M4): only the calls made with owner notes in
     the prompt, or only those without (`steered_clause`). None counts every call; the
     allocator passes nothing and keeps doing so."""
-    key_col = Prediction.agent_id if group_by == "agent" else Prediction.strategy_id
+    key_col = {
+        "agent": Prediction.agent_id,
+        "strategy": Prediction.strategy_id,
+        "skill_version": Prediction.skill_version_id,  # P5 M5: a skill version's trial
+    }[group_by]
     # The table reads the outcome, the confidence and the Brier; the registration extras
     # (forecast quantile paths, rationales) are large and not needed, so they stay unread.
     stmt = (
@@ -311,6 +329,8 @@ def calibration_table(
     names = {}
     if group_by == "agent":
         names = {a.id: a.key for a in session.execute(select(Agent)).scalars()}
+    elif group_by == "skill_version":
+        names = skill_version_names(session)
     else:
         names = {s.id: s.key for s in session.execute(select(Strategy)).scalars()}
     out = []

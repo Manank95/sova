@@ -719,12 +719,17 @@ def check_strategies(ctx: DoctorContext) -> list[Check]:
 def check_skills(ctx: DoctorContext) -> list[Check]:
     """Seed drift: a seed skill file whose text differs from the active version in the
     database (sha256 of the file against `skill_versions.params.sha256`). Agents read the
-    database copy, so an edited file changes nothing until `sova seed` runs."""
+    database copy, so an edited file changes nothing until `sova seed` runs.
+
+    Not drift (P5 M5): an active version the OWNER chose (activated in Review or with
+    `sova skills promote`, `promoted_by` set; or a reviewer draft, which has no file hash).
+    `sova seed` keeps such a choice and stages a changed file beside it, so the row only
+    warns when a file's text is in no version at all (`sova seed` has not run)."""
     import hashlib
 
     from sqlalchemy import select
 
-    from sova.knowledge.seed_loader import seed_skill_files
+    from sova.knowledge.seed_loader import owner_chosen, seed_skill_files
     from sova.models import Skill, SkillVersion
 
     files = seed_skill_files()
@@ -732,32 +737,72 @@ def check_skills(ctx: DoctorContext) -> list[Check]:
         return [Check("skills", SKIP, "no seed skills directory")]
     try:
         with ctx.sessions() as session:
-            active = {
-                key: (params or {}).get("sha256")
-                for key, params in session.execute(
-                    select(Skill.key, SkillVersion.params)
-                    .join(SkillVersion, SkillVersion.skill_id == Skill.id)
-                    .where(SkillVersion.status == "active")
+            rows = session.execute(
+                select(Skill.key, SkillVersion).join(
+                    SkillVersion, SkillVersion.skill_id == Skill.id
                 )
-            }
+            ).all()
+            versions: dict[str, list] = {}
+            for key, version in rows:
+                versions.setdefault(key, []).append(
+                    (
+                        version.version,
+                        version.status,
+                        (version.params or {}).get("sha256"),
+                        owner_chosen(version),
+                    )
+                )
     except Exception as exc:
         return [Check("skills", SKIP, f"database unavailable ({type(exc).__name__})")]
-    drift = [
-        key
-        for key, path in files
-        if active.get(key) != hashlib.sha256(path.read_text().encode()).hexdigest()
-    ]
-    if drift:
-        shown = ", ".join(drift[:5]) + (f" and {len(drift) - 5} more" if len(drift) > 5 else "")
+    drift, chosen, waiting, unseeded = [], [], [], []
+    for key, path in files:
+        digest = hashlib.sha256(path.read_text().encode()).hexdigest()
+        mine = versions.get(key, [])
+        if not mine:
+            unseeded.append(key)
+            continue
+        active = next((v for v in mine if v[1] == "active"), None)
+        if active is not None and active[2] == digest:
+            continue
+        if active is not None and active[3]:
+            # The owner's choice; a changed file is drift only until `sova seed` stages it.
+            chosen.append(f"{key} v{active[0]}")
+            staged = next((v for v in mine if v[2] == digest and v[1] == "staged"), None)
+            if staged is not None:
+                waiting.append(f"{key} v{staged[0]}")
+            elif not any(v[2] == digest for v in mine):
+                drift.append(key)
+            continue
+        drift.append(key)
+    tail = f"; owner-chosen: {', '.join(chosen[:5])}" if chosen else ""
+    if waiting:
+        tail += (
+            f"; newer seed text staged behind the owner's choice: {', '.join(waiting[:5])} "
+            "(activate it in Review, or `sova seed --force-skills`)"
+        )
+    if drift or unseeded:
+        said = []
+        if unseeded:
+            said.append(f"{len(unseeded)} not seeded yet: {', '.join(unseeded[:5])}")
+        if drift:
+            shown = ", ".join(drift[:5]) + (f" and {len(drift) - 5} more" if len(drift) > 5 else "")
+            said.append(f"{len(drift)} seed skill file(s) differ from the active version: {shown}")
         return [
             Check(
                 "skills",
                 WARN,
-                f"{len(drift)} seed skill file(s) differ from the active version: {shown}",
-                "sova seed (agents read the database copy until then)",
+                "; ".join(said) + tail,
+                "sova seed (agents read the database copy until then; `--force-skills` "
+                "when a file went back to the text of an older version)",
             )
         ]
-    return [Check("skills", OK, f"{len(files)} seed skills match their active versions")]
+    return [
+        Check(
+            "skills",
+            OK,
+            f"{len(files) - len(chosen)} seed skills match their active versions" + tail,
+        )
+    ]
 
 
 def check_dashboard(ctx: DoctorContext) -> list[Check]:

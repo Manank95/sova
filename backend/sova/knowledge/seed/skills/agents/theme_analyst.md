@@ -33,6 +33,8 @@ Method:
 Output: `title`, `main_cause`, `stage`, `causal_chain`, `affected`, `outliers`, `precedents`, `watch_next`, `search_terms`, `calls`.
 
 **Output budget.** The whole analysis must fit in about 1,200 words: `main_cause` ≤ 60 words; `causal_chain` ≤ 6 links of ≤ 30 words; `affected` ≤ 8 and `outliers` ≤ 4, each `why` ≤ 15 words; `precedents` ≤ 4, each lesson ≤ 30 words; `watch_next` ≤ 5, each ≤ 25 words; a call's rationale ≤ 60 words. A reply cut off mid-JSON is discarded and costs a second call. If the prompt lists your open calls on the theme, do not repeat them: a new call needs a different instrument or the opposite direction, and usually the right answer is no new call.
+<!-- reviewer:begin -->
+<!-- reviewer:end -->
 
 ## Failure modes
 

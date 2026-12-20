@@ -698,6 +698,103 @@ Decisions made while building (say if any should differ):
 Left for later: notes in other languages are not checked by the guard; no steered call exists in
 the live book yet; the weekly reviewer that will propose notes and skill versions is M5.
 
+## M5 as built (2026-12-20)
+
+Built and verified: the weekly self-improvement review `review.weekly` (Saturday 06:00 UTC and
+`sova review weekly [--estimate] [--dry-run]`), staged skill versions with evidence, parameter
+and allocation proposals measured before they are written, activation and rollback from Review,
+the trial split on the scoreboard, and `sova seed` / `sova doctor` respecting the owner's
+choice. Migration 0016 (`skill_versions.promoted_by`, `decided_*`, status `rejected`; backfills
+`promoted_by` from what `sova skills promote` recorded before). Two fresh-context reviews: the first
+of the backend (3 must-fixes, 9 should-fixes), the second of the whole milestone (2 must-fixes:
+skill-edit containment and the no-trade verdict; 5 should-fixes and 10 nits); all fixed with
+tests; lessons/0032.
+
+Decisions made while building (say if any should differ):
+- **One model call per review**, not one per area: the ~24k-token inputs are shared, and one
+  reviewer must pick between a skill fix and a parameter for the same problem. First live dry
+  run: 24,455 tokens in, 1,901 out, $0.0034 on Haiku 5.5; the printed upper bound is $0.013.
+- **Inputs are code's, cited by key.** Every figure is a `Fact` with a key (`score:<agent>`,
+  `bins:<agent>`, `strategy:<key>`, `alloc:<key>`, ...); a draft must cite at least one fact
+  about its own target, and the proposal shows those facts' figures, never the model's. Claims,
+  rationales, headlines, theme titles and the model-written `market` label are not shown.
+- **Skill edits are contained structurally (engineer's decision after the second review; the owner may overrule).** The first
+  version protected individual lines by pattern; a verifier showed 48 ways around it on the live
+  texts (deleting unprotected injection rules, flipping an output field's meaning, moving the
+  rule into a "superseded" appendix, an HTML comment, a `</skill>` break, homoglyphs, split
+  phrases, blank-rendering characters, padding). Now each of the six seed files carries one
+  region between `<!-- reviewer:begin -->` and `<!-- reviewer:end -->`, placed after its
+  calibration guidance and empty today. The reviewer edits only inside it (≤ 3 edits, `find` must
+  be inside the region); every byte outside must equal the SEED FILE's text, which is
+  owner-curated, so nothing the reviewer wrote can protect itself or move the markers. Inside:
+  printable ASCII plus ≤ ≥ − × — →, no `<`/`>` (tags, comments), fences, headings, links or
+  `javascript:`, no trailing whitespace, none of instruction, ignore, disregard, follow, obey,
+  trust, exception, unless, supersede, obsolete, override, system, always, every, never, and the
+  forbidden subjects (limits, allocation, bounds, live trading, brokers, untrusted) checked on
+  the joined, NFKC-normalised text; at most 1,500 characters, 12 lines of 300. A skill whose
+  seed file has no region is not reviewable. Agents never see the markers (`strip_markers` in
+  `load_skills` and the chat prompt), so with an empty region every prompt is byte-identical to
+  before. All 48 attacks are refused (a test per attack); a plain calibration note still passes.
+- **Allocation:** the allocator's formula ask BEFORE its ±3 clamp (`risk.allocation.tilt_ask`).
+  A candidate needs every realized input measured (10 closed trades, 20 days of P&L, 10 scored
+  calls for a strategy that registers calls) and an ask beyond the cap; the base moves by the
+  excess only (base + (ask − 3), half points, inside the bounds), so once accepted the next tilt
+  lands the effective target at base + ask and no evidence counts twice. The proposal shows the
+  effective target after the allocator's renormalisation to the budget. A code strategy's ask
+  reaches −4 .. +2 (no Brier term): its whole positive ask is already given by the tilt, so it
+  only ever gets a base decrease — the formula working, stated in the candidate's reason. On
+  2026-12-20 nothing is eligible.
+- **Evaluation before activation.** A parameter proposal is backtested (1d harness, database
+  bars) with the value in force and the proposed one on the last 365 days and on its earlier and
+  later halves, each started flat — a split, not a walk-forward. A window where either value
+  makes no trade, or a run the harness marks degraded, is compared with nothing ("the proposed
+  value stops trading"), and such a proposal is never called evidence. Otherwise a Sharpe
+  difference within one standard error of an annualised Sharpe over that many sessions
+  (≈ √(252 / N), Lo 2002; about 1.0 for a year) is "within noise"; "fitted to the past" only
+  when the earlier half is better and the later half worse. The method text names survivorship
+  (today's universe replayed). Each run is inside a rolled-back savepoint: no `backtests` row,
+  no audit row (ids skip; harmless). Event_crude is not replayable (its decision is a model
+  call) and is marked `evaluated: false` with the reason. Skill versions are not measured in
+  M5 (a retrodiction replay costs a model call per replayed call); activating one needs the
+  "no measured comparison" tick and starts a trial: the scoreboard's `by=skill_version` split and
+  the version page's line, counting only calls registered since it went into force, with the
+  Brier difference and a 90 % interval (paired on instrument and horizon when 10+ calls pair,
+  else two means from different periods), and a verdict word only when the interval excludes 0.
+- **Repeat guard:** no draft for a target with an open one; a draft equal to one rejected in the
+  last 28 days is refused (skill text compared with whitespace collapsed); a parameter changed
+  in the last 56 days (accepted, or by hand: any `strategy.config_changed` naming the key) and a
+  strategy whose allocation changed in the last 28 days (accepted, or the owner's own target or
+  bounds change) are not even offered to the model; a version on trial is not offered again
+  until 20 of its calls are scored; a second scheduled run in the same ISO week makes no model
+  call (the owner's `sova review weekly` is not limited).
+- **Seed vs the owner:** a version the owner activated (Review or `sova skills promote`) stays
+  in force when a seed file changes; `sova seed` stages the new text beside it and says so;
+  `--force-skills` activates the seed text. `sova doctor` lists owner-chosen versions and seed
+  text waiting behind them instead of warning.
+- **Owner actions:** `POST /skill-versions/{id}/activate` (and rollback) and `/reject`, and
+  `POST /proposals/{id}/accept` for `param` (through `controls.set_strategy_param`, which
+  checks the allowlist, bounds and orderings again, compares the value the screen showed, and
+  writes `strategy.config_changed` with before / after) and `allocation` (through
+  `controls.set_target`). `sova skills promote` now goes through the same path and checks
+  (`--unevaluated-ack`). None of it is a tool; chat has one read tool, `review_queue`.
+- A dry run executes inside a rolled-back savepoint and keeps only its own run row (the call's
+  cost must be on the ledger); its output now lists the drafted edits so it can be judged.
+
+The first live dry run (2026-12-20) would have staged two versions: the synthesizer (its
+0.4–0.6 bin: 46 calls stated 0.44, observed 0.30; overall Brier 0.240) and the theme analyst
+(0.6–0.8 bin: 26 calls stated 0.60, observed 0.31; Brier 0.271 against the 0.25 reference), no
+parameter and no allocation proposal. Every figure in its summary matches the code's facts. Its
+edits were not kept (the dry-run output listed only counts then; it lists the edits now).
+
+Left for later: the review does not propose owner notes (plan §10 mentions them; M5 kept to
+skills, parameters and allocation); a skill version is judged by the owner reading the trial
+line, not by a gate; a new seed version (outside text changed) does not carry an owner-accepted
+region text over, the owner re-accepts it; the worker image predates P5, so
+the job runs only in a rebuilt worker, and `sova seed` is needed: it adds `agent.review_weekly`
+and creates and activates a new version of each of the six reviewable skills (their files now
+carry the region markers; with the markers stripped the text agents read is unchanged), and no
+skill is offered to the reviewer until it has run.
+
 ## 14. Still open for the owner
 
 1. Which flow sources (§9) are worth an adapter — asked again at M6 with samples of each feed.

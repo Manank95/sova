@@ -34,7 +34,8 @@ const within = (value: unknown, lo: number, hi: number): number | undefined => {
   return Number.isFinite(number) && number >= lo && number <= hi ? number : undefined;
 };
 
-const SCORE_BY = ["agent", "strategy"] as const;
+// `skill_version` (M5) is the owner's: the page offers it to an admin only, the API refuses others.
+const SCORE_BY = ["agent", "strategy", "skill_version"] as const;
 export const SINCE = ["30d", "90d", "1y"] as const;
 const THEME_STATUS = ["active", "dormant", "all"] as const;
 const THEME_TABS = ["overview", "events"] as const;
@@ -231,12 +232,22 @@ const report = createRoute({
   component: lazyRouteComponent(() => import("./pages/Report")),
 });
 
-const REVIEW_TABS = ["waiting", "notes", "history"] as const;
+// M5 adds the weekly review's queues: skill versions, parameters and allocation, its runs.
+export const REVIEW_TABS = ["waiting", "skills", "tuning", "runs", "notes", "history"] as const;
+export type ReviewTab = (typeof REVIEW_TABS)[number];
 const review = createRoute({
   getParentRoute: () => root,
   path: "/review",
-  validateSearch: (search: Record<string, unknown>): { tab?: (typeof REVIEW_TABS)[number] } => ({ tab: oneOf(search.tab, REVIEW_TABS) }),
+  validateSearch: (search: Record<string, unknown>): { tab?: ReviewTab } => ({ tab: oneOf(search.tab, REVIEW_TABS) }),
   component: lazyRouteComponent(() => import("./pages/Review")),
+});
+
+// One skill version (M5): its text, the diff against the version in force, its evidence and
+// trial, Activate and Reject. Owner only; its own chunk.
+const skillVersion = createRoute({
+  getParentRoute: () => root,
+  path: "/review/skill-versions/$id",
+  component: lazyRouteComponent(() => import("./pages/SkillVersion")),
 });
 
 // Chat history. `session` names the open conversation ("new": one not started yet).
@@ -276,6 +287,7 @@ const routeTree = root.addChildren([
   reports,
   report,
   review,
+  skillVersion,
   chat,
   pending("/ops", "Operations", "M7", "operations", "Jobs, cost by agent and model, data quality and the audit log. Worker health and today's model spend are in the top bar now."),
   pending("/settings/access", "Access", "M7", "settings", "Who sees which sections, report kinds and amounts, and each person's plan."),

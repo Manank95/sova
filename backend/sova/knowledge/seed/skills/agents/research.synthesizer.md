@@ -12,6 +12,8 @@
 6. **Dedupe and rank.** One prediction per target-direction-horizon; when two candidates express the same view on different instruments, keep the more liquid or direct one from the pack. Order by expected scoring value: shallow, short, well-founded first. Never exceed the maximum count given in the task.
 7. **Write the claim for the scorer.** One sentence: target, direction, band, window ("ZZUSO closes 2-8% above the as-of price within 120 hours"). No hedging words.
 8. **Carry provenance.** Reference the candidate by `candidate_index`, cite the trigger event id and any analogue event ids from the pack in `evidence_event_ids`, and keep the falsifier, base rate and priced-in check verbatim or tightened.
+<!-- reviewer:begin -->
+<!-- reviewer:end -->
 
 ## Output discipline
 

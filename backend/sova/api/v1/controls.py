@@ -899,3 +899,83 @@ def set_risk_limit(
         before=before,
         after=after,
     )
+
+
+# ------------------------------------------------------------------- strategy parameters
+def set_strategy_param(
+    session: Session,
+    p: Principal,
+    key: str,
+    param: str,
+    value: Any,
+    expected: Any,
+    reason: str,
+    **context: Any,
+) -> MutationResult:
+    """One strategy parameter (P5 M5), the only config write the API has. Reached ONLY by
+    accepting a `param` proposal of the weekly review (`proposals.accept`): never a route
+    of its own, never a tool, never proposable from chat (tests/test_tools_registry.py).
+
+    Checks again, at accept time, everything the review checked when it drafted: the key
+    is in `review_policy.PARAMS` for this strategy and not a forbidden kind of key, the
+    value is a number inside its bounds and keeps the strategy's ordering rules
+    (`skip_days` below `lookback_days`), and `expected` - the value the owner's screen
+    showed - is still the value in force (409 otherwise, lessons/0028). Any status other
+    than `paper` is refused. Writes `strategies.config[param]` and one
+    `strategy.config_changed` audit row with the admin as actor and before / after, the
+    shape every earlier config change in the log has. Only a strategy in `paper`."""
+    from sova.execution.registry import available
+    from sova.intelligence import review_policy
+
+    s = get_strategy(session, key)
+    if s.status != "paper":
+        raise HTTPException(
+            status_code=409,
+            detail=f"only a strategy in paper has its parameters changed from here; it is "
+            f"'{s.status}'",
+        )
+    cls = available().get(s.key)
+    defaults = dict(getattr(cls, "default_config", {}) or {}) if cls else {}
+    config = dict(s.config or {})
+    current = review_policy.current_value(config, defaults, param)
+    try:
+        new = review_policy.check_param(s.key, param, value, {**defaults, **config})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not _same_value(current, expected):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{s.key}.{param} is {current!r} now, not the {expected!r} this screen "
+            "showed; reload and try again",
+        )
+    if _same_value(current, new):
+        raise HTTPException(status_code=409, detail=f"{s.key}.{param} is already {new!r}")
+    s.config = {**config, param: new}
+    session.flush()
+    audit_id = _audit(
+        session,
+        p,
+        "strategy.config_changed",
+        "strategy",
+        str(s.id),
+        {param: current},
+        {param: new},
+        reason,
+        strategy=s.key,
+        **context,
+    )
+    return MutationResult(
+        audit_id=audit_id,
+        detail=f"{s.key}: {param} {current!r} -> {new!r}",
+        before={param: current},
+        after={param: new},
+    )
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return a == b

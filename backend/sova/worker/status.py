@@ -162,7 +162,9 @@ def render(
     return "\n".join(out), healthy
 
 
-def repeated_rejections(session, hours: int = 24, min_count: int = 3) -> list[dict]:
+def repeated_rejections(
+    session, hours: int = 24, min_count: int = 3, now: datetime | None = None
+) -> list[dict]:
     """Decisions the risk engine rejected again and again in the last `hours`: one row per
     (strategy, symbol, action, failing check) seen >= `min_count` times. The write path still
     records every rejection (the decisions table is the audit); this is the loud summary
@@ -174,13 +176,18 @@ def repeated_rejections(session, hours: int = 24, min_count: int = 3) -> list[di
 
     from sova.models import Decision, Instrument, Signal, Strategy
 
-    since = datetime.now(UTC) - timedelta(hours=hours)
+    now = now or datetime.now(UTC)
+    since = now - timedelta(hours=hours)
     rows = session.execute(
         select(Decision, Instrument.symbol, Strategy.key)
         .join(Instrument, Instrument.id == Decision.instrument_id)
         .outerjoin(Signal, Signal.id == Decision.signal_id)
         .outerjoin(Strategy, Strategy.id == Signal.strategy_id)
-        .where(Decision.status == "rejected", Decision.created_at >= since)
+        .where(
+            Decision.status == "rejected",
+            Decision.created_at >= since,
+            Decision.created_at <= now,
+        )
     ).all()
     counts: Counter = Counter()
     for d, symbol, strategy_key in rows:

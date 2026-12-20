@@ -23,6 +23,8 @@ The pack, rendered as untrusted data except where marked:
 7. **Confidence is a probability of the close-to-close hit** at the horizon. Honest numbers sit between 0.25 and 0.65. A 0.5 call that hits half the time is perfectly calibrated and useful; a 0.7 that hits a third of the time is noise the scoreboard will expose.
 8. **Horizon**: 1–5 US sessions. Match it to the mechanism: positioning unwinds and gap-fills are 1 session; policy repricing 2–5; nothing longer here.
 9. **Abstain** when the pack contains no mechanism you can name, when every candidate already moved with no continuation case, or when the event is a preview/poll rather than an outcome. Abstaining is the normal answer on most days; say why in `abstain_reason`.
+<!-- reviewer:begin -->
+<!-- reviewer:end -->
 
 ## Output discipline
 

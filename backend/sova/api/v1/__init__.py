@@ -556,13 +556,17 @@ def _read() -> Iterator[Session]:
 @router.get("/scoreboard", response_model=ScoreboardOut)
 def get_scoreboard(
     p: Calls,
-    by: Literal["agent", "strategy"] = "agent",
+    by: Literal["agent", "strategy", "skill_version"] = "agent",
     since: datetime | None = None,
     market: Annotated[str | None, Query(max_length=40)] = None,
     steered: Literal["all", "only", "none"] = "all",
 ) -> ScoreboardOut:
     """`steered`: all calls, `only` those made with owner notes in the prompt (P5 M4), or
-    `none` of them; each row's `steered_n` counts the steered scored calls."""
+    `none` of them; each row's `steered_n` counts the steered scored calls. `by=
+    skill_version` (P5 M5, admin only): one row per skill version the calls record, so a
+    version on trial is compared with the one it replaced."""
+    if by == "skill_version" and (not p.is_admin or p.viewing_as):
+        raise HTTPException(status_code=403, detail="the split by skill version is the owner's")
     with _read() as session:
         return call_views.scoreboard(session, p, by, since, market, steered=steered)
 
@@ -868,3 +872,8 @@ router.include_router(_chat_router)
 from sova.api.v1.memory_routes import router as _memory_router  # noqa: E402
 
 router.include_router(_memory_router)
+
+# --------------------------------------------- skills and the weekly review (P5 M5)
+from sova.api.v1.review_routes import router as _review_router  # noqa: E402
+
+router.include_router(_review_router)

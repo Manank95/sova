@@ -192,3 +192,29 @@ export type MemoryReason = Schemas["MemoryReason"];
 export type MemoryKind = MemoryOut["kind"];
 export type MemoryStatus = MemoryOut["status"];
 export type ChainOwnerNote = Schemas["ChainOwnerNote"];
+
+// ---- the self-improvement loop (M5). A reviewer draft's text, the reviewer's `model` text and
+// a run's `summary` are model-written: render them as text only, isolated in our sentences.
+export type SkillVersionRef = Schemas["SkillVersionRef"];
+export type SkillStatus = SkillVersionRef["status"];
+export type TrialFigures = Schemas["TrialFigures"];
+export type SkillRow = Schemas["SkillRow"];
+export type SkillsOut = Schemas["SkillsOut"];
+export type SkillVersionRow = Schemas["SkillVersionRow"];
+export type SkillVersionsOut = Schemas["SkillVersionsOut"];
+export type DiffLine = Schemas["DiffLine"];
+export type FactBlock = Schemas["FactBlock"];
+export type ReviewModelText = Schemas["ReviewModelText"];
+export type SkillEvaluation = Schemas["SkillEvaluation"];
+export type SkillVersionDetail = Schemas["SkillVersionDetail"];
+export type SkillActivateBody = Schemas["SkillActivateBody"];
+export type ReviewInbox = Schemas["ReviewInbox"];
+export type ReviewRefusal = Schemas["ReviewRefusal"];
+export type ReviewRunOut = Schemas["ReviewRunOut"];
+export type ReviewRunsOut = Schemas["ReviewRunsOut"];
+export type BacktestFigures = Schemas["BacktestFigures"];
+export type EvalWindow = Schemas["EvalWindow"];
+export type ParamEvaluation = Schemas["ParamEvaluation"];
+export type ParamBounds = Schemas["ParamBounds"];
+export type ReviewProposalDetail = Schemas["ReviewProposalDetail"];
+export type ProposalAccept = Schemas["ProposalAccept"];

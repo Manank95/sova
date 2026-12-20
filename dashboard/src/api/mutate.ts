@@ -1,13 +1,13 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { apiUrl, failureDetail, requestHeaders, v1 } from "./client";
 import { keys } from "./queries";
-import type { BoundsBody, MemoryAccept, MemoryCreate, MemoryEdit, MemoryReason, MutationResult, ReasonBody, ResearchRunBody, RiskLimitBody, TargetBody, ThemeMergeBody } from "./types";
+import type { BoundsBody, MemoryAccept, MemoryCreate, MemoryEdit, MemoryReason, MutationResult, ProposalAccept, ReasonBody, ResearchRunBody, RiskLimitBody, SkillActivateBody, TargetBody, ThemeMergeBody } from "./types";
 
 /** One owner action: where it goes, what it says, and which strategy it touches. */
 export interface MutationRequest {
   method: "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
-  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody | ResearchRunBody | MemoryCreate | MemoryEdit | MemoryAccept | MemoryReason;
+  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody | ResearchRunBody | MemoryCreate | MemoryEdit | MemoryAccept | MemoryReason | ProposalAccept | SkillActivateBody;
   /** The strategy whose screens must refetch afterwards. */
   strategy?: string;
   /** Further query groups this action changes, beyond the fund's own. */
@@ -76,6 +76,37 @@ export const acceptProposal = (id: string, reason: string, strategy?: string): M
   body: { reason },
   strategy,
   touches: [keys.themes],
+});
+
+/**
+ * Accepts a parameter proposal of the weekly review (M5). `shown` is the value in force the
+ * dialog showed when it opened: the server refuses (409) when that is no longer the value in
+ * force, so a stale screen cannot apply a change drafted against another one.
+ */
+export const acceptParamProposal = (id: string, reason: string, shown: number | null, strategy?: string): MutationRequest => ({
+  method: "POST",
+  path: v1(`/proposals/${enc(id)}/accept`),
+  body: { reason, expected: { value: shown } },
+  strategy,
+  touches: [keys.calls],
+});
+
+/**
+ * Puts a skill version into force (M5): a staged draft, or a retired one (the rollback).
+ * `expected_active_id` is the version in force the dialog showed when it opened; a draft that
+ * was never measured needs `unevaluated_ack`.
+ */
+export const activateSkillVersion = (id: string, body: SkillActivateBody): MutationRequest => ({
+  method: "POST",
+  path: v1(`/skill-versions/${enc(id)}/activate`),
+  body,
+  touches: [keys.calls],
+});
+
+export const rejectSkillVersion = (id: string, reason: string): MutationRequest => ({
+  method: "POST",
+  path: v1(`/skill-versions/${enc(id)}/reject`),
+  body: { reason },
 });
 
 export const rejectProposal = (id: string, reason: string): MutationRequest => ({

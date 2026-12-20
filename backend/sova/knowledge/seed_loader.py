@@ -10,6 +10,13 @@ Re-running updates YAML-backed rows in place. When a seed markdown file changed,
 a new version is created and ACTIVATED (the previous active version is retired):
 the seed pack is owner-curated and therefore authoritative. Agent-proposed
 changes take a different path (staged -> evidence -> promotion), never this one.
+
+One exception (P5 M5): when the version in force was chosen by the owner - activated
+from Review or with `sova skills promote` (`promoted_by` set), or is not seed content at
+all (a reviewer draft the owner activated) - a changed file is added as a STAGED version
+and the owner's choice stays active; the report says so. `sova seed --force-skills`
+activates the seed file's version anyway (and re-activates it when it already exists).
+A file whose text matches an existing version never creates another one.
 """
 
 from __future__ import annotations
@@ -38,6 +45,8 @@ class SeedReport:
     skill_versions_unchanged: int = 0
     universes: int = 0
     notes: list[str] = field(default_factory=list)
+    # Seed versions staged instead of activated because the owner chose the active one.
+    skill_versions_held: int = 0
 
 
 def _load_yaml(name: str) -> dict:
@@ -192,9 +201,23 @@ def seed_skill_files() -> list[tuple[str, Path]]:
     return files
 
 
-def seed_skills(session: Session, report: SeedReport) -> None:
+def owner_chosen(version: SkillVersion | None) -> bool:
+    """The owner picked this version (Review or `sova skills promote`), or it is not seed
+    content (no file hash): a seed run must not take it out of force by itself."""
+    if version is None:
+        return False
+    # `evaluation.promoted_by`: `sova skills promote` before migration 0016 recorded it there.
+    return (
+        bool(version.promoted_by)
+        or bool((version.evaluation or {}).get("promoted_by"))
+        or not (version.params or {}).get("sha256")
+    )
+
+
+def seed_skills(session: Session, report: SeedReport, force: bool = False) -> None:
     """Seed domain skills (`seed.<stem>`) and agent role skills (`agent.<stem>`
-    from skills/agents/). README.md files are documentation, not skills."""
+    from skills/agents/). README.md files are documentation, not skills. `force`
+    activates the seed file's version even over an owner-chosen one (module docstring)."""
     skills_dir = SEED_DIR / "skills"
     if not skills_dir.exists():
         report.notes.append("no skills/ directory in seed pack")
@@ -214,45 +237,102 @@ def seed_skills(session: Session, report: SeedReport) -> None:
             session.flush()
             report.skills_created += 1
 
-        versions = (
-            session.execute(
+        def read_versions(lock: bool = False, skill_id=skill.id):
+            stmt = (
                 select(SkillVersion)
-                .where(SkillVersion.skill_id == skill.id)
+                .where(SkillVersion.skill_id == skill_id)
                 .order_by(SkillVersion.version.desc())
             )
-            .scalars()
-            .all()
-        )
-        if any(v.params.get("sha256") == digest for v in versions):
+            return session.execute(stmt.with_for_update() if lock else stmt).scalars().all()
+
+        versions = read_versions()
+        same = next((v for v in versions if v.params.get("sha256") == digest), None)
+        if same is not None and not (force and same.status != "active"):
+            report.skill_versions_unchanged += 1
+            continue
+        # Something will change: the same lock order as Review's activation (the skill row,
+        # then its versions), so a seed run and an owner's activation never interleave.
+        session.execute(select(Skill).where(Skill.id == skill.id).with_for_update())
+        versions = read_versions(lock=True)
+        active = next((v for v in versions if v.status == "active"), None)
+        now = datetime.now(UTC)
+        same = next((v for v in versions if v.params.get("sha256") == digest), None)
+        if same is not None:
+            if force and same.status != "active":
+                for v in versions:
+                    if v.status == "active":
+                        v.status = "retired"
+                same.status, same.promoted_at, same.promoted_by = "active", now, None
+                _forced(session, key, active, same)
+                report.notes.append(
+                    f"skill {key}: --force-skills re-activated seed v{same.version}"
+                )
             report.skill_versions_unchanged += 1
             continue
         next_version = (versions[0].version + 1) if versions else 1
-        # Owner-curated seed content is authoritative: activate and retire the
-        # previous active version. (Agent self-improvement uses staged versions.)
-        now = datetime.now(UTC)
-        for v in versions:
-            if v.status == "active":
-                v.status = "retired"
-        session.add(
-            SkillVersion(
-                skill_id=skill.id,
-                version=next_version,
-                content=content,
-                params={"sha256": digest, "source_file": str(path.relative_to(skills_dir))},
-                status="active",
-                parent_version_id=versions[0].id if versions else None,
-                promoted_at=now,
-                evaluation={"origin": "seed pack (owner-curated)"},
+        held = owner_chosen(active) and not force
+        evaluation: dict = {"origin": "seed pack (owner-curated)"}
+        if held:
+            # The owner's choice stays in force; the file's text waits beside it.
+            evaluation["held_back"] = (
+                f"v{active.version} was chosen by the owner and stays active; activate this "
+                "version in Review, or run `sova seed --force-skills`"
             )
+            report.skill_versions_held += 1
+            report.notes.append(
+                f"skill {key}: the seed file changed; staged as v{next_version} because the "
+                f"owner-chosen v{active.version} is active (activate it in Review, or "
+                "`sova seed --force-skills`)"
+            )
+        else:
+            # Owner-curated seed content is authoritative: activate and retire the
+            # previous active version. (Agent self-improvement uses staged versions.)
+            for v in versions:
+                if v.status == "active":
+                    v.status = "retired"
+        row = SkillVersion(
+            skill_id=skill.id,
+            version=next_version,
+            content=content,
+            params={"sha256": digest, "source_file": str(path.relative_to(skills_dir))},
+            status="staged" if held else "active",
+            parent_version_id=versions[0].id if versions else None,
+            promoted_at=None if held else now,
+            evaluation=evaluation,
         )
+        session.add(row)
+        if force and owner_chosen(active):
+            session.flush()
+            _forced(session, key, active, row)
         report.skill_versions_created += 1
 
 
-def run_seed(session: Session) -> SeedReport:
+def _forced(session: Session, key: str, before: SkillVersion | None, after: SkillVersion) -> None:
+    """`--force-skills` took an owner-chosen version out of force: one `skill.activated`
+    audit row, as Review's activation writes."""
+    from sova.services import audit
+
+    audit.record(
+        session,
+        "user",
+        "skill.activated",
+        actor_id="owner",
+        object_type="skill_version",
+        object_id=str(after.id),
+        before={
+            "active": str(before.id) if before else None,
+            "version": before.version if before else None,
+        },
+        after={"active": str(after.id), "version": after.version, "skill": key},
+        context={"via": "sova seed --force-skills", "rollback": False},
+    )
+
+
+def run_seed(session: Session, force_skills: bool = False) -> SeedReport:
     report = SeedReport()
     seed_sources(session, report)
     by_ticker = seed_entities(session, report)
     seed_instruments(session, report, by_ticker)
     seed_universes(session, report)
-    seed_skills(session, report)
+    seed_skills(session, report, force=force_skills)
     return report

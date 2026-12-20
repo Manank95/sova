@@ -1,9 +1,51 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { explainError } from "../../api/errors";
-import { strategyConfigQuery } from "../../api/queries";
+import { proposalsQuery, strategyConfigQuery } from "../../api/queries";
 import { formatStamp, humanize } from "../../lib/format";
-import { EmptyState, ErrorState, KeyValueTree, Panel, SkeletonRows } from "../../ui";
+import { canControl } from "../../shell/controls";
+import { useMe } from "../../shell/MeContext";
+import { Badge, EmptyState, ErrorState, KeyValueTree, Panel, SkeletonRows } from "../../ui";
 import { ChangeDiff } from "../shared/ChangeDiff";
+
+/** Parameter changes the weekly review proposed for this strategy and that wait in Review (M5).
+ * The owner's: absent for anyone else, and while previewing. */
+function PendingParams({ strategy }: { strategy: string }) {
+  const me = useMe();
+  const owner = canControl(me);
+  const { data } = useQuery({ ...proposalsQuery, enabled: owner });
+  if (!owner || !data) return null;
+  const waiting = data.items.filter((proposal) => proposal.kind === "param" && proposal.status === "proposed" && proposal.review?.strategy === strategy);
+  if (waiting.length === 0) return null;
+  return (
+    <div role="region" aria-label="Proposed changes waiting in Review" className="lg:col-span-2">
+    <Panel title="Proposed changes waiting in Review" meta={String(waiting.length)}>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {waiting.map((proposal) => {
+          const review = proposal.review!;
+          return (
+            <li key={proposal.id} data-pending={proposal.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-ui">
+              <span className="font-data">
+                {review.key}: {review.current ?? "not set"} → {review.proposed ?? "?"}
+              </span>
+              {proposal.stale && <Badge tone="signal">Stale</Badge>}
+              <span className="text-muted">{review.evaluation?.evaluated ? review.evaluation.verdict : `not measured${review.evaluation?.reason ? `: ${review.evaluation.reason}` : ""}`}</span>
+              <span className="text-muted">drafted {formatStamp(proposal.created_at)}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="m-0 mt-2 text-data text-muted">
+        Nothing above is in force. Decide each in{" "}
+        <Link to="/review" search={{ tab: "tuning" }} className="underline underline-offset-2 hover:text-text">
+          Review, Parameters &amp; allocation
+        </Link>
+        .
+      </p>
+    </Panel>
+    </div>
+  );
+}
 
 /** The values the strategy runs on now, and every audited change to them. */
 export function ConfigTab({ strategy }: { strategy: string }) {
@@ -12,6 +54,7 @@ export function ConfigTab({ strategy }: { strategy: string }) {
   if (error) return <ErrorState compact explanation={explainError(error, "The configuration")} onRetry={() => void refetch()} />;
   return (
     <div className="grid items-start gap-gap lg:grid-cols-2">
+      <PendingParams strategy={strategy} />
       <Panel title="Current values" meta={`${Object.keys(data.config).length} settings`}>
         <KeyValueTree value={data.config} label="Configuration" />
       </Panel>

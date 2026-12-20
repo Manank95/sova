@@ -43,7 +43,11 @@ def load_skills(
         if row is None:
             out.missing.append(key)
             continue
-        content = row.content
+        # The reviewer-region markers (P5 M5) are for the weekly review only; an agent
+        # reads the text without them, so an empty region changes nothing it sees.
+        from sova.intelligence.review_policy import strip_markers
+
+        content = strip_markers(row.content)
         if len(content) > max_chars_per_skill:
             content = content[:max_chars_per_skill] + "\n\n[truncated for context budget]"
         out.contents[key] = content

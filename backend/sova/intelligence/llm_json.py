@@ -143,7 +143,13 @@ _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 
 
 def extract_json(text: str) -> Any:
-    """Pull the first JSON object/array out of a model reply (fences tolerated)."""
+    """Pull the first JSON object/array out of a model reply (fences tolerated). The whole
+    reply is tried as JSON first: a fence INSIDE a JSON string (a skill edit quoting a code
+    block) must not make a valid reply look like fenced prose."""
+    try:
+        return json.loads(text.strip())
+    except json.JSONDecodeError:
+        pass
     candidates = [m.group(1) for m in _FENCE.finditer(text)] or [text]
     for cand in candidates:
         cand = cand.strip()

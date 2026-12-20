@@ -50,6 +50,7 @@ AGENT_REGISTRY: dict[str, tuple[str, str]] = {
     "decision.llm": ("Decision-model LLM adapter (sova decision probe)", "research"),
     "chat.default": ("Chat (the dashboard's conversational agent)", "orchestrator"),
     "chat.reader": ("Chat document reader (no tools)", "research"),
+    "review.weekly": ("Self-improvement reviewer (weekly; drafts only)", "research"),
 }
 
 

@@ -181,6 +181,12 @@ def register_jobs(scheduler: SchedulerPort) -> None:
     register_forecast_jobs(scheduler)
 
 
+    # P5 M5. Only a worker rebuilt from this code has it: the compose image is baked.
+    from sova.worker.review_jobs import register_review_jobs
+
+    register_review_jobs(scheduler)
+
+
 def stuck_runs(session, now: datetime, max_age_s: int = STUCK_RUN_S) -> list[tuple[str, datetime]]:
     """(agent key, started_at) of every `agent_runs` row still `running` after `max_age_s`
     - a wedged job (a crashed process also leaves these behind; the next worker start sees

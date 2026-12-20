@@ -880,3 +880,38 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
 - **Skills.** `sova doctor` warns when a seed skill file differs from the active version; fix with
   `sova seed`.
 - **Migrations** `0014_memories`, `0015_memory_scope_words`.
+
+## P5 dashboard, milestone M5: the weekly self-improvement review (2026-12-20)
+
+- **What runs.** `review.weekly`, Saturday 06:00 UTC (`SOVA_CRON_REVIEW_WEEKLY`), budget-guarded:
+  one model call (the reviewer agent `review.weekly`, routed like every agent: `sova agents
+  set-model review.weekly <id>`) over figures Sova's code computed for the last 28 days (scores
+  with baselines and the steered split, calibration bins, followed paper P&L, repeated risk
+  rejections, strategy P&L, expired orders, theme watch hit rates, cost per agent, allocator
+  metrics) and the active text of the role skills it may change. It drafts at most 2 staged skill
+  versions, 4 parameter proposals and 3 allocation proposals; usually fewer, often none. The
+  worker image predates P5: the job exists only once the worker is rebuilt from this code
+  (`make worker-up`).
+- **Cost.** Measured on the first live dry run (2026-12-20): 24,455 tokens in, 1,901 out,
+  $0.0034 on Haiku 5.5 (Anthropic list price). The upper bound `--estimate` prints (every
+  input token uncached, the whole 8,000-token reply, one retry) is $0.013; at the Bedrock
+  Haiku 4.5 rates about $0.07 a call. Parameter proposals add backtests (seconds each, no
+  model call).
+- **By hand.** `sova review weekly --estimate` (input size and the upper-bound cost, no model
+  call), `sova review weekly --dry-run` (the model call; writes nothing but its own run, which
+  carries the output), `sova review weekly` (writes the drafts).
+- **Deciding.** Review › Skill versions (diff against the version in force, the evidence, the
+  trial once activated; Activate needs the "no measured comparison" tick for a reviewer draft;
+  rollback = activate the retired version) and Review › Parameters & allocation (current →
+  proposed, the bounds, the backtest of both values on the window and its earlier and later
+  halves, with a noise margin; a value that stops trading is never called evidence). Accepting a
+  parameter writes `strategies.config` through `controls.set_strategy_param` and audits
+  `strategy.config_changed`; an allocation runs the same target change as the Portfolio control.
+- **After pulling this:** run `sova seed` once. It adds `agent.review_weekly` and activates a new
+  version of each of the six skills (their files gained the two marker lines; the text agents
+  read is unchanged). Until then no skill is offered to the reviewer.
+- **Seed and the owner's choice.** `sova seed` keeps a version the owner activated and stages a
+  changed seed file beside it (the note says so); `sova seed --force-skills` activates the seed
+  text anyway. `sova doctor` no longer warns about an owner-chosen version; it still warns when a
+  file's text is in no version at all.
+- **Migration** `0016_skill_review` (`skill_versions.promoted_by`, `decided_*`, status `rejected`).

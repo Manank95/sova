@@ -15,6 +15,12 @@ rejects it from Review:
 
 What can be proposed is `ACTIONS` and nothing else. Allocation bounds and risk limits
 are not here and must never be (controls.py): nothing may propose them.
+
+P5 M5 adds two kinds that only the weekly review drafts (sova/intelligence/review.py):
+`allocation` (the `set_target` action, accepted through `controls.set_target` exactly as
+an `action` one) and `param` (accepted through `controls.set_strategy_param`, which checks
+the review's allowlist and bounds again). Neither is in `ACTIONS`, so chat's propose tool
+can never draft them; both carry the review's evidence in `payload.review`.
 """
 
 from __future__ import annotations
@@ -34,9 +40,11 @@ from sova.api.v1.access import Principal, portfolio_for, visible_before
 from sova.api.v1.schemas import (
     ChatRef,
     MutationResult,
+    ProposalAccept,
     ProposalOut,
     ProposalsOut,
     ReasonBody,
+    ReviewProposalDetail,
     TargetBody,
     ThemeMergeBody,
 )
@@ -328,6 +336,70 @@ def draft(
     return row, True
 
 
+# ------------------------------------------------------------- review kinds (P5 M5)
+REVIEW_KINDS = ("param", "allocation")
+
+
+class ParamParams(_Params):
+    strategy: str = Field(min_length=1, max_length=100)
+    key: str = Field(min_length=1, max_length=100)
+    value: float
+
+
+def param_params(row: Proposal) -> ParamParams:
+    payload = row.payload or {}
+    if payload.get("action") != "set_param":
+        raise HTTPException(status_code=422, detail="a param proposal must name set_param")
+    try:
+        return ParamParams.model_validate(payload.get("params") or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"invalid parameters: {exc}") from exc
+
+
+def param_snapshot(session: Session, params: ParamParams) -> dict[str, Any]:
+    """The state a parameter proposal depends on: the strategy, its status and the value
+    of the key in force (the row's value, else the class default)."""
+    from sova.execution.registry import available
+    from sova.intelligence import review_policy
+
+    s = get_strategy(session, params.strategy)
+    cls = available().get(s.key)
+    defaults = dict(getattr(cls, "default_config", {}) or {}) if cls else {}
+    return {
+        "strategy": s.key,
+        "status": s.status,
+        "key": params.key,
+        "value": review_policy.current_value(dict(s.config or {}), defaults, params.key),
+    }
+
+
+def param_consistent(row: Proposal) -> ParamParams:
+    """409 when the stored summary or request does not follow from the payload."""
+    from sova.intelligence.review import _param_request, param_summary
+
+    params = param_params(row)
+    value = (row.payload or {}).get("params", {}).get("value")
+    if row.summary != param_summary(params.strategy, params.key, value) or (row.payload or {}).get(
+        "request"
+    ) != _param_request(params.strategy, params.key, value):
+        raise HTTPException(
+            status_code=409,
+            detail="inconsistent proposal: its stored summary or request does not match its "
+            "payload. It cannot be accepted; reject it and ask for a fresh one.",
+        )
+    return params
+
+
+def _review_detail(row: Proposal) -> ReviewProposalDetail | None:
+    review = (row.payload or {}).get("review")
+    if row.kind not in REVIEW_KINDS or not isinstance(review, dict):
+        return None
+    try:
+        return ReviewProposalDetail.model_validate(review)
+    except ValueError:
+        return None
+
+
 # --------------------------------------------------------------------------- reads
 def _expired(row: Proposal, now: datetime) -> bool:
     return row.status == "proposed" and row.created_at < now - TTL
@@ -347,20 +419,22 @@ def _out(
     stale, detail = None, ""
     summary, request, targets = row.summary, payload.get("request") or {}, []
     try:
-        params = validated(action, payload.get("params") or {})
         # Shown is what WOULD run: the request and the summary built from the payload,
         # whatever the row says. A row that disagrees with itself is then marked stale.
-        ids = {}
-        if isinstance(params, MergeParams):
-            ids = {
-                side: {"id": str(_theme(session, getattr(params, side)).id)}
-                for side in ("keep", "drop")
-            }
-        request = _request(action, params, ids)
-        summary, targets = describe(session, p, action, params)
-        consistent(session, row)
-        if status == "proposed" and portfolio is not None:
-            current = snapshot(session, portfolio, action, params)
+        current = None
+        if row.kind == "param":
+            params = param_params(row)
+            request, summary, targets = _param_shown(session, row, params)
+            param_consistent(row)
+            if status == "proposed":
+                current = param_snapshot(session, params)
+        else:
+            params = validated(action, payload.get("params") or {})
+            request, summary, targets = _action_shown(session, p, action, params)
+            consistent(session, row)
+            if status == "proposed" and portfolio is not None:
+                current = snapshot(session, portfolio, action, params)
+        if current is not None:
             stale = current != (row.expected or {})
             if stale:
                 detail = _moved(row.expected or {}, current)
@@ -374,7 +448,11 @@ def _out(
         summary=summary,
         targets=targets,
         reason=row.reason,
-        evidence=[ChatRef(**e, untrusted=True) for e in row.evidence or []],
+        # A chat draft's refs may carry headline labels; the weekly review's are built from
+        # our own fields (symbols, keys, figures): not marked as fetched text.
+        evidence=[
+            ChatRef(**e, untrusted=row.created_by_kind != "agent_run") for e in row.evidence or []
+        ],
         status=status,
         request=request,
         expected=row.expected or {},
@@ -388,6 +466,37 @@ def _out(
         decided_by=str(row.decided_by) if row.decided_by else None,
         decision_reason=row.decision_reason,
         audit_id=row.audit_id,
+        review=_review_detail(row),
+    )
+
+
+def _action_shown(
+    session: Session, p: Principal, action: str, params: _Params
+) -> tuple[dict[str, Any], str, list[ChatRef]]:
+    """(request, summary, targets) of an action or allocation proposal's payload."""
+    ids = {}
+    if isinstance(params, MergeParams):
+        ids = {
+            side: {"id": str(_theme(session, getattr(params, side)).id)}
+            for side in ("keep", "drop")
+        }
+    request = _request(action, params, ids)
+    summary, targets = describe(session, p, action, params)
+    return request, summary, targets
+
+
+def _param_shown(
+    session: Session, row: Proposal, params: ParamParams
+) -> tuple[dict[str, Any], str, list[ChatRef]]:
+    """The same for a review's parameter proposal."""
+    from sova.intelligence.review import _param_request, param_summary
+
+    value = (row.payload or {}).get("params", {}).get("value")
+    s = get_strategy(session, params.strategy)
+    return (
+        _param_request(params.strategy, params.key, value),
+        param_summary(params.strategy, params.key, value),
+        [ChatRef(kind="strategy", id=s.key, label=s.name)],
     )
 
 
@@ -473,7 +582,11 @@ def _open(row: Proposal, now: datetime) -> None:
 
 
 def accept(
-    session: Session, p: Principal, raw_id: str, body: ReasonBody, now: datetime | None = None
+    session: Session,
+    p: Principal,
+    raw_id: str,
+    body: ReasonBody | ProposalAccept,
+    now: datetime | None = None,
 ) -> MutationResult:
     """Run the proposed action as the admin, through the control's own function, once.
     Call inside `controls.idempotent`, behind `AdminWrite`."""
@@ -482,7 +595,12 @@ def accept(
     row = _locked(session, raw_id)
     _open(row, now)
     action = str((row.payload or {}).get("action") or "")
-    if row.kind != "action" or action not in ACTIONS:
+    if row.kind == "param":
+        return _accept_param(session, p, row, body, now)
+    allowed = (row.kind == "action" and action in ACTIONS) or (
+        row.kind == "allocation" and action == "set_target"
+    )
+    if not allowed:
         raise HTTPException(
             status_code=422, detail="this kind of proposal cannot be accepted from here"
         )
@@ -532,6 +650,67 @@ def accept(
         object_id=str(row.id),
         before={"status": "proposed"},
         after={"status": "accepted", "action": action, "action_audit_id": result.audit_id},
+        context={"via": "api", "reason": body.reason},
+    )
+    session.flush()
+    return MutationResult(
+        audit_id=result.audit_id,
+        detail=f"proposal accepted: {result.detail}",
+        before=result.before,
+        after={**(result.after or {}), "proposal_id": str(row.id), "proposal_audit_id": entry.id},
+    )
+
+
+def _accept_param(
+    session: Session,
+    p: Principal,
+    row: Proposal,
+    body: ReasonBody | ProposalAccept,
+    now: datetime,
+) -> MutationResult:
+    """A review's parameter change, through `controls.set_strategy_param` with the value
+    the owner's screen showed (`body.expected.value`) and the value it was drafted against
+    both required to be the one in force."""
+    params = param_consistent(row)
+    shown = getattr(body, "expected", None)
+    if shown is None:
+        raise HTTPException(
+            status_code=422,
+            detail="send the value in force this screen showed (`expected.value`)",
+        )
+    current = param_snapshot(session, params)
+    if current != (row.expected or {}):
+        raise HTTPException(
+            status_code=409,
+            detail="stale proposal: " + _moved(row.expected or {}, current) + ". Reject it "
+            "and ask again.",
+        )
+    reason = f"{body.reason} (proposal {str(row.id)[:8]})"[:500]
+    result = controls.set_strategy_param(
+        session,
+        p,
+        params.strategy,
+        params.key,
+        (row.payload or {}).get("params", {}).get("value"),
+        shown.value,
+        reason,
+        proposal_id=str(row.id),
+        via_review=True,
+    )
+    row.status = "accepted"
+    row.decided_by = uuid.UUID(p.actor.id)
+    row.decided_at = now
+    row.decision_reason = body.reason
+    row.audit_id = result.audit_id
+    entry = audit.record(
+        session,
+        "user",
+        ACCEPTED,
+        actor_id=p.actor.id,
+        object_type="proposal",
+        object_id=str(row.id),
+        before={"status": "proposed"},
+        after={"status": "accepted", "action": "set_param", "action_audit_id": result.audit_id},
         context={"via": "api", "reason": body.reason},
     )
     session.flush()

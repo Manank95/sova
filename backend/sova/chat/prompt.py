@@ -123,8 +123,10 @@ def skill_text(session: Session, key: str) -> tuple[str, str | None]:
     loaded = load_skills(session, [key], max_chars_per_skill=SKILL_MAX_CHARS)
     if key in loaded.contents:
         return loaded.contents[key], loaded.version_ids.get(key)
+    from sova.intelligence.review_policy import strip_markers
+
     path = SEED_DIR / f"{key.removeprefix('agent.')}.md"
-    return path.read_text(), None
+    return strip_markers(path.read_text()), None
 
 
 def memory_block(session: Session, p: Principal) -> memories.Injected:

@@ -31,6 +31,6 @@ export function notFollowedText(me: Me, by: ScoreboardBy, row: ScoreboardRow, wi
   // The API withholds the figure for every row and does not say which agents are followed,
   // so this cannot be narrowed to the followed ones.
   if (withheld && by === "agent" && !row.is_baseline) return "withheld under your plan's delay, if it is followed";
-  if (by === "strategy") return "shown by agent only";
+  if (by !== "agent") return "shown by agent only";
   return row.is_baseline ? "baselines are not traded" : "not followed";
 }

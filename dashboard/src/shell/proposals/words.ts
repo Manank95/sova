@@ -76,3 +76,6 @@ export function changedSince(opened: ProposalOut, live: ProposalOut | null): str
   if (live.stale && !opened.stale) return `The state it was drafted against has moved${live.stale_detail ? `: ${live.stale_detail}` : ""}.`;
   return null;
 }
+
+/** Who drafted it, in our words: the weekly review's proposals (M5) name their run. */
+export const drafter = (proposal: ProposalOut): string => (proposal.created_by_kind === "agent_run" ? "the weekly reviewer" : "the assistant");

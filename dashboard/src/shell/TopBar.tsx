@@ -7,7 +7,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import { Badge, cx, Icon, IconButton, StatusDot, Tooltip } from "../ui";
 import { useChatUi } from "./chat/ChatUi";
 import { useMe } from "./MeContext";
-import { useOpenNotes, useOpenProposals } from "./proposals/useOpenProposals";
+import { useOpenNotes, useOpenProposals, useStagedSkillVersions } from "./proposals/useOpenProposals";
 import { SessionRibbon } from "./SessionRibbon";
 import { UserMenu } from "./UserMenu";
 
@@ -78,14 +78,16 @@ function AttentionCount() {
   const items = data?.length ?? 0;
   const proposals = useOpenProposals();
   const notes = useOpenNotes();
-  const count = items + proposals + notes;
+  const skills = useStagedSkillVersions();
+  const count = items + proposals + notes + skills;
   const parts = [
     ...(items > 0 ? [`${items} ${items === 1 ? "item needs" : "items need"} attention`] : []),
     ...(proposals > 0 ? [`${proposals} ${proposals === 1 ? "proposal waits" : "proposals wait"} in Review`] : []),
     ...(notes > 0 ? [`${notes} proposed ${notes === 1 ? "note waits" : "notes wait"} in Review`] : []),
+    ...(skills > 0 ? [`${skills} staged skill ${skills === 1 ? "version waits" : "versions wait"} in Review`] : []),
   ];
   const label = parts.length === 0 ? "Nothing needs attention" : parts.join(", ");
-  const review = items === 0 && proposals + notes > 0;
+  const review = items === 0 && proposals + notes + skills > 0;
   return (
     <Tooltip content={label}>
       <Link to={review ? "/review" : "/"} hash={review ? undefined : "attention"} aria-label={label} className="inline-flex h-control items-center gap-1 rounded-control px-1.5 text-data hover:bg-raised">

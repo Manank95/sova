@@ -28,6 +28,7 @@ import type {
   PositionsOut,
   ProposalsOut,
   RangeKey,
+  ReviewInbox,
   RiskLimitsOut,
   SearchOut,
   StrategyCalls,
@@ -70,6 +71,10 @@ export const keys = {
   proposals: ["review", "proposals"] as const,
   // M4. Owner notes sit under "review" too: the `review` topic and every owner action refetch them.
   memories: ["review", "memories"] as const,
+  // M5. Skills, skill versions, the inbox counts and the weekly review's runs: all under
+  // "review", so the `review` topic (skill.* and review.weekly items) refetches them.
+  reviewInbox: ["review", "inbox"] as const,
+  skills: ["review", "skills"] as const,
   chat: ["chat"] as const,
   researchRun: (id: string) => ["ops", "research", id] as const,
 };
@@ -323,4 +328,12 @@ export const memoryScopesQuery = queryOptions({
   queryKey: ["memory-scopes"],
   queryFn: ({ signal }) => getJson<MemoryScope[]>(v1("/memories/scopes"), signal),
   staleTime: 60 * MINUTE,
+});
+
+/** What waits for the owner per queue (M5): action, parameter and allocation proposals,
+ * proposed notes, staged skill versions. Admin only; the shell's Review count reads it. */
+export const reviewInboxQuery = queryOptions({
+  queryKey: keys.reviewInbox,
+  queryFn: ({ signal }) => getJson<ReviewInbox>(v1("/review/inbox"), signal),
+  staleTime: 30_000,
 });

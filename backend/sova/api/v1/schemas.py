@@ -247,6 +247,12 @@ ActivityKind = Literal[
     "memory.rejected",
     "memory.changed",
     "memory.deleted",
+    # P5 M5 (admin only, topic `review`): the weekly review staged a skill version, the
+    # owner activated or rejected one; a weekly review run that wrote drafts.
+    "skill.staged",
+    "skill.activated",
+    "skill.rejected",
+    "review.weekly",
 ]
 
 
@@ -1199,8 +1205,21 @@ class FollowedPnl(BaseModel):
     return_pct_ref: float | None
 
 
+class SkillVersionRef(BaseModel):
+    """One version of a skill, without its text (P5 M5)."""
+
+    id: str
+    skill: str
+    version: int
+    status: Literal["staged", "active", "retired", "rejected"]
+    origin: str  # "seed pack (owner-curated)", "review.weekly", ...
+    created_at: datetime
+    promoted_at: datetime | None = None
+    promoted_by: str | None = None
+
+
 class ScoreboardRow(BaseModel):
-    key: str  # agent key, or strategy key with by=strategy
+    key: str  # agent key, strategy key with by=strategy, "<skill> v<n>" with by=skill_version
     is_baseline: bool = False
     baseline_of: str | None = None
     scored: int
@@ -1217,13 +1236,16 @@ class ScoreboardRow(BaseModel):
     # Scored calls made with owner notes in the prompt (P5 M4, `attrs.memory_ids`), whatever
     # the `steered` filter; they are part of `scored` unless the filter leaves them out.
     steered_n: int = 0
+    # by=skill_version (P5 M5, admin only): the version the calls record, and their agent.
+    skill_version: SkillVersionRef | None = None
+    agent: str | None = None
 
 
 SteeredFilter = Literal["all", "only", "none"]
 
 
 class ScoreboardOut(BaseModel):
-    by: Literal["agent", "strategy"]
+    by: Literal["agent", "strategy", "skill_version"]
     as_of: datetime
     since: datetime | None  # calls registered from here; None = all
     market: str | None
@@ -1941,6 +1963,8 @@ class ProposalOut(BaseModel):
     decided_by: str | None = None
     decision_reason: str | None = None
     audit_id: int | None = None  # the audit row of the action it became
+    # Kinds `param` and `allocation` (P5 M5): what the weekly review measured and wrote.
+    review: ReviewProposalDetail | None = None
 
 
 class ProposalsOut(BaseModel):
@@ -2077,3 +2101,277 @@ class MemoryAccept(BaseModel):
 
 class MemoryReason(BaseModel):
     reason: OptionalReason = ""
+
+
+# ------------------------------------------------------------- self-improvement (P5 M5)
+class FactBlock(BaseModel):
+    """A figure set Sova's code computed for the weekly review, cited by its key."""
+
+    key: str
+    label: str
+    figures: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReviewModelText(BaseModel):
+    """What the reviewer model wrote. UNTRUSTED: render as plain text."""
+
+    problem: str = ""
+    change: str = ""
+    expected_effect: str = ""
+    rationale: str = ""
+
+
+class BacktestFigures(BaseModel):
+    total_return_pct: float | None = None
+    sharpe: float | None = None
+    max_drawdown_pct: float | None = None
+    trades: int | None = None
+    sessions: int | None = None
+    sharpe_vs_buy_hold: float | None = None
+    status: str | None = None
+    gate_reasons: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class EvalWindow(BaseModel):
+    label: Literal["full", "earlier", "later"]  # the whole window and its two halves
+    start: str
+    end: str
+    current: BacktestFigures | None = None
+    proposed: BacktestFigures | None = None
+    # better | worse | noise (within one standard error) | stops (the proposed value makes
+    # no trade) | idle (the value in force makes none) | idle_both | degraded | error
+    comparison: str | None = None
+    sharpe_margin: float | None = None  # one standard error of the annualised Sharpe
+
+
+class ParamEvaluation(BaseModel):
+    """The backtest of the value in force against the proposed one, on one window and on
+    its earlier and later halves (review_eval.py; a split, not a walk-forward). `evaluated`
+    false: nothing was measured, `reason`."""
+
+    evaluated: bool
+    reason: str = ""
+    windows: list[EvalWindow] = Field(default_factory=list)
+    verdict: str = ""
+    method: str = ""
+    evidence: bool = False  # better on the whole window and both halves, beyond the noise
+
+
+class ParamBounds(BaseModel):
+    lo: float
+    hi: float
+    kind: Literal["int", "float"]
+    source: str = ""
+
+
+class ReviewProposalDetail(BaseModel):
+    """`payload.review` of a `param` or `allocation` proposal."""
+
+    run_id: str | None = None
+    strategy: str
+    key: str | None = None  # param
+    current: float | None = None  # param: the value in force when drafted
+    proposed: float | None = None  # param
+    bounds: ParamBounds | None = None  # param
+    direction: Literal["increase", "decrease"] | None = None  # allocation
+    figures: dict[str, Any] = Field(default_factory=dict)  # allocation: the allocator's inputs
+    bar: dict[str, float] = Field(default_factory=dict)  # allocation: the evidence bar
+    model: ReviewModelText = Field(default_factory=ReviewModelText)
+    facts: list[FactBlock] = Field(default_factory=list)
+    evaluation: ParamEvaluation | None = None  # param
+    judge: str = ""
+
+
+class ParamExpected(BaseModel):
+    value: float | None  # the value in force the screen showed (None = not set)
+
+
+class ProposalAccept(BaseModel):
+    """Accept a proposal. `expected` is required for a `param` proposal: the value in
+    force the screen showed when the dialog opened (a mismatch is 409, lessons/0028)."""
+
+    reason: Reason
+    expected: ParamExpected | None = None
+
+
+class TrialFigures(BaseModel):
+    """A skill version's calls since it was activated against the previous version's last
+    `previous_last` scored calls. `ready` once `judge_after` are scored."""
+
+    agent: str | None
+    started_at: datetime | None
+    scored: int
+    open: int
+    brier: float | None
+    hit_rate: float | None
+    steered: int = 0  # of `scored`, calls made with owner notes in the prompt
+    # New Brier minus the previous version's, and its 90 % interval: paired on the same
+    # instrument and horizon end when 10+ calls pair, else two means from different periods.
+    diff: float | None = None
+    ci90: list[float] | None = None
+    paired: bool = False
+    previous_version: int | None
+    previous_scored: int
+    previous_brier: float | None
+    previous_hit_rate: float | None
+    judge_after: int
+    previous_last: int
+    ready: bool
+    line: str
+
+
+class SkillRow(BaseModel):
+    key: str
+    name: str
+    agent: str | None  # the agent whose scored calls record this skill's version
+    reviewable: bool  # the weekly review may draft versions of it
+    why_not: str = ""  # why not, when it may not
+    active: SkillVersionRef | None
+    staged: int
+    versions: int
+    trial: TrialFigures | None = None  # the active version, when the owner chose it
+
+
+class SkillsOut(BaseModel):
+    items: list[SkillRow]
+    staged: int  # versions waiting for the owner, all skills
+
+
+class SkillVersionRow(SkillVersionRef):
+    chars: int
+    model_written: bool  # drafted by the reviewer: its text is untrusted
+    evaluated: bool | None = None
+    scored: int = 0  # scored calls that record this version
+    brier: float | None = None
+    hit_rate: float | None = None
+    open: int = 0
+
+
+class SkillVersionsOut(BaseModel):
+    key: str
+    agent: str | None
+    reviewable: bool
+    items: list[SkillVersionRow]
+
+
+class DiffSegment(BaseModel):
+    """Part of a changed line: `changed` against its paired line. `text` makes the hidden
+    visible: whitespace at the end of the line as ·, any character outside printable ASCII
+    as ⟨U+XXXX⟩."""
+
+    text: str
+    changed: bool
+
+
+class DiffLine(BaseModel):
+    kind: Literal["hunk", "context", "add", "del"]
+    text: str  # the line as stored
+    segments: list[DiffSegment] = Field(default_factory=list)  # add / del lines only
+
+
+class SkillEvaluation(BaseModel):
+    """`skill_versions.evaluation`. `model` is the reviewer's text (untrusted)."""
+
+    origin: str = ""
+    review_run_id: str | None = None
+    agent: str | None = None
+    parent_version: int | None = None
+    model: ReviewModelText = Field(default_factory=ReviewModelText)
+    facts: list[FactBlock] = Field(default_factory=list)
+    refs: list[ChatRef] = Field(default_factory=list)
+    judge: str = ""
+    evaluated: bool | None = None
+    evaluation_note: str = ""
+    held_back: str = ""  # a seed version staged because the owner chose the active one
+
+
+class SkillVersionDetail(BaseModel):
+    id: str
+    skill: str
+    agent: str | None
+    version: int
+    status: Literal["staged", "active", "retired", "rejected"]
+    origin: str
+    model_written: bool  # the text is the reviewer's: render it as untrusted text
+    content: str
+    chars: int
+    parent_version: int | None
+    active: SkillVersionRef | None  # the version in force now: the diff is against it
+    diff: list[DiffLine]
+    diff_added: int
+    diff_removed: int
+    evaluation: SkillEvaluation
+    # Why the policy would refuse this text against the active one now (staged only).
+    problems: list[str] = Field(default_factory=list)
+    trial: TrialFigures | None = None
+    created_at: datetime
+    promoted_at: datetime | None = None
+    promoted_by: str | None = None
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    decision_reason: str | None = None
+    can_activate: bool
+    needs_unevaluated_ack: bool  # activating it requires the "no measured comparison" tick
+    why_not: str = ""
+
+
+class SkillActivateBody(BaseModel):
+    """Activate a staged version, or roll back to a retired one. `expected_active_id` is
+    the version in force the screen showed (null = none); a mismatch is 409."""
+
+    reason: Reason
+    expected_active_id: str | None
+    unevaluated_ack: bool = False
+
+
+class ReviewInbox(BaseModel):
+    """Everything waiting for the owner's yes or no, per queue."""
+
+    action_proposals: int
+    notes: int
+    skill_versions: int
+    param_proposals: int
+    allocation_proposals: int
+    total: int
+
+
+class ReviewRefusal(BaseModel):
+    """A draft the policy refused. `target` is the skill, strategy or key AS THE MODEL NAMED
+    IT and `why` may quote it: render both as untrusted text."""
+
+    area: str  # skill | param | allocation
+    target: str
+    why: str
+
+
+class ReviewRunOut(BaseModel):
+    run_id: str
+    trigger: str
+    status: str
+    dry_run: bool
+    started_at: datetime
+    finished_at: datetime | None = None
+    model: str | None = None
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    cost_usd: float | None = None
+    estimate_usd: float | None = None
+    summary: str = ""  # the reviewer's words: untrusted
+    skill_versions: list[str] = Field(default_factory=list)  # ids written
+    proposals: list[str] = Field(default_factory=list)  # ids written
+    would: dict[str, int] = Field(default_factory=dict)  # a dry run: what it would write
+    refused: list[ReviewRefusal] = Field(default_factory=list)
+    left_out: list[str] = Field(default_factory=list)
+    skipped: str | None = None
+    error: str | None = None
+
+
+class ReviewRunsOut(BaseModel):
+    items: list[ReviewRunOut]
+    schedule: str  # the cron string
+    next_run: datetime | None = None  # in a worker built from this code
+
+
+# ProposalOut names ReviewProposalDetail, which is defined after it.
+ProposalOut.model_rebuild()

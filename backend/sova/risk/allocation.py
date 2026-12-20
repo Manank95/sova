@@ -227,6 +227,35 @@ class RebalanceReport:
     notes: list[str] = field(default_factory=list)
 
 
+def tilt_ask(m: dict[str, Any]) -> tuple[float, list[str]]:
+    """The formula's sum BEFORE the ±max_tilt clamp (each component is clamped), and its
+    parts: what the realized evidence asks for. `Allocator.tilt_from_metrics` clamps it; the
+    weekly review reads the unclamped ask (sova/intelligence/review_policy.py)."""
+    parts: list[str] = []
+    total = 0.0
+    if m.get("brier") is not None and m["scored_predictions"] >= MIN_SCORED_PREDICTIONS:
+        c = _clamp((0.25 - m["brier"]) * 20, -2.0, 2.0)  # 0.25 = coin-flip null
+        total += c
+        parts.append(
+            f"Brier {m['brier']:.3f} over {m['scored_predictions']} scored predictions ({c:+.2f})"
+        )
+    if m.get("hit_rate") is not None and m["closed_trades"] >= MIN_CLOSED_TRADES:
+        c = _clamp((m["hit_rate"] - 0.5) * 10, -1.0, 1.0)
+        total += c
+        parts.append(f"hit rate {m['hit_rate']:.2f} over {m['closed_trades']} closed ({c:+.2f})")
+    if m.get("sharpe") is not None:
+        c = _clamp(m["sharpe"] - NULL_SHARPE, -1.0, 1.0)
+        total += c
+        parts.append(f"realized Sharpe {m['sharpe']:.2f} vs null {NULL_SHARPE:.1f} ({c:+.2f})")
+    if m.get("drawdown_pct") is not None and m["closed_trades"] >= MIN_CLOSED_TRADES:
+        c = -_clamp(m["drawdown_pct"] / 2, 0.0, 2.0)
+        total += c
+        parts.append(f"drawdown {m['drawdown_pct']:.1f}% of bucket ({c:+.2f})")
+    if not parts:
+        parts.append("no tilt: too few closed trades / scored predictions")
+    return total, parts
+
+
 class Allocator:
     def __init__(self, session: Session, max_tilt_pts: Decimal = MAX_TILT_PTS):
         self._session = session
@@ -413,31 +442,7 @@ class Allocator:
     def tilt_from_metrics(self, m: dict[str, Any]) -> tuple[Decimal, list[str]]:
         """Bounded formula over realized metrics only. Each component is clamped, the sum
         is clamped to ±max_tilt. Constants are documented, not learned."""
-        parts: list[str] = []
-        total = 0.0
-        if m.get("brier") is not None and m["scored_predictions"] >= MIN_SCORED_PREDICTIONS:
-            c = _clamp((0.25 - m["brier"]) * 20, -2.0, 2.0)  # 0.25 = coin-flip null
-            total += c
-            parts.append(
-                f"Brier {m['brier']:.3f} over {m['scored_predictions']} scored predictions "
-                f"({c:+.2f})"
-            )
-        if m.get("hit_rate") is not None and m["closed_trades"] >= MIN_CLOSED_TRADES:
-            c = _clamp((m["hit_rate"] - 0.5) * 10, -1.0, 1.0)
-            total += c
-            parts.append(
-                f"hit rate {m['hit_rate']:.2f} over {m['closed_trades']} closed ({c:+.2f})"
-            )
-        if m.get("sharpe") is not None:
-            c = _clamp(m["sharpe"] - NULL_SHARPE, -1.0, 1.0)
-            total += c
-            parts.append(f"realized Sharpe {m['sharpe']:.2f} vs null {NULL_SHARPE:.1f} ({c:+.2f})")
-        if m.get("drawdown_pct") is not None and m["closed_trades"] >= MIN_CLOSED_TRADES:
-            c = -_clamp(m["drawdown_pct"] / 2, 0.0, 2.0)
-            total += c
-            parts.append(f"drawdown {m['drawdown_pct']:.1f}% of bucket ({c:+.2f})")
-        if not parts:
-            parts.append("no tilt: too few closed trades / scored predictions")
+        total, parts = tilt_ask(m)
         max_tilt = float(self._max_tilt)
         tilt = Decimal(str(_clamp(total, -max_tilt, max_tilt))).quantize(Decimal("0.01"))
         return tilt, parts

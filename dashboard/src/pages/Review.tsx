@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { lazy, Suspense, type ReactNode } from "react";
-import { memoriesQuery, proposalsQuery } from "../api/queries";
+import { memoriesQuery, proposalsQuery, reviewInboxQuery } from "../api/queries";
 import { explainError } from "../api/errors";
 import type { ProposalOut } from "../api/types";
 import { useOpenRef } from "../shell/chat/refs";
+import type { ReviewTab } from "../router";
 import { canControl } from "../shell/controls";
 import { useMe } from "../shell/MeContext";
 import { ProposalItem } from "../shell/proposals/ProposalItem";
@@ -15,8 +16,13 @@ const route = getRouteApi("/review");
 const ProposedNotes = lazy(() => import("./review/Memories").then((m) => ({ default: m.ProposedNotes })));
 const OwnerNotes = lazy(() => import("./review/Memories").then((m) => ({ default: m.OwnerNotes })));
 const DecidedNotes = lazy(() => import("./review/Memories").then((m) => ({ default: m.DecidedNotes })));
+// The weekly review's queues (M5), each its own chunk: fetched when its tab is first opened.
+const SkillVersions = lazy(() => import("./review/SkillVersions"));
+const Tuning = lazy(() => import("./review/Tuning").then((m) => ({ default: m.Tuning })));
+const DecidedTuning = lazy(() => import("./review/Tuning").then((m) => ({ default: m.DecidedTuning })));
+const WeeklyRuns = lazy(() => import("./review/WeeklyRuns"));
 
-/** One queue of the inbox. Staged skill versions (M5) are added as a further section. */
+/** One queue of the inbox. */
 function Queue({ title, note, children }: { title: string; note: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="flex min-w-0 flex-col gap-2">
@@ -48,6 +54,11 @@ function Notes({ children }: { children: ReactNode }) {
   return <Suspense fallback={<SkeletonRows rows={3} label="Loading owner notes" />}>{children}</Suspense>;
 }
 
+/** A tab whose screen is its own chunk. */
+function Later({ label, children }: { label: string; children: ReactNode }) {
+  return <Suspense fallback={<SkeletonRows rows={4} label={label} />}>{children}</Suspense>;
+}
+
 /**
  * The owner's inbox (plan §6.5): everything an agent drafted and nothing has acted on, and
  * the owner notes Sova's agents read (M4). An item changes something only when it is accepted
@@ -63,6 +74,8 @@ export default function Review() {
   const readOnly = Boolean(me.viewing_as);
   const proposals = useQuery({ ...proposalsQuery, enabled: owner });
   const notes = useQuery({ ...memoriesQuery, enabled: memory });
+  // Per-queue counts (M5); when the inbox cannot be read the lists themselves are counted.
+  const inbox = useQuery({ ...reviewInboxQuery, enabled: owner }).data;
   if (!owner && !memory) {
     return (
       <EmptyState icon="lock" title={me.viewing_as ? "Review is not available while previewing another person" : "Review is the owner's"}>
@@ -71,10 +84,15 @@ export default function Review() {
     );
   }
   const pending = (owner && proposals.isPending) || (memory && notes.isPending);
-  const items = proposals.data?.items ?? [];
+  const all = proposals.data?.items ?? [];
+  // Action proposals are chat's; parameter and allocation proposals are the weekly review's
+  // and have their own tab.
+  const items = all.filter((proposal) => proposal.kind === "action");
+  const tuning = all.filter((proposal) => proposal.kind !== "action");
   const waiting = items.filter((proposal) => proposal.status === "proposed");
   const decided = items.filter((proposal) => proposal.status !== "proposed");
-  const open = (proposals.data?.open ?? 0) + (notes.data?.open ?? 0);
+  const open = (inbox?.action_proposals ?? waiting.length) + (notes.data?.open ?? 0);
+  const tuningOpen = inbox ? inbox.param_proposals + inbox.allocation_proposals : tuning.filter((proposal) => proposal.status === "proposed").length;
   const failed = (
     <>
       {proposals.error && <ErrorState explanation={explainError(proposals.error, "The review inbox")} onRetry={() => void proposals.refetch()} />}
@@ -84,6 +102,13 @@ export default function Review() {
   const ready = (!owner || proposals.data) && (!memory || notes.data);
   const tabs = [
     { value: "waiting", label: `Waiting (${open})` },
+    ...(owner
+      ? [
+          { value: "skills", label: inbox ? `Skill versions (${inbox.skill_versions})` : "Skill versions" },
+          { value: "tuning", label: `Parameters & allocation (${tuningOpen})` },
+          { value: "runs", label: "Weekly review" },
+        ]
+      : []),
     ...(memory ? [{ value: "notes", label: "Owner notes" }] : []),
     { value: "history", label: "History" },
   ];
@@ -107,7 +132,7 @@ export default function Review() {
         <Tabs
           label="Review"
           value={tabs.some((t) => t.value === tab) ? tab : "waiting"}
-          onValueChange={(value) => void navigate({ search: { tab: value === "waiting" ? undefined : (value as "notes" | "history") } })}
+          onValueChange={(value) => void navigate({ search: { tab: value === "waiting" ? undefined : (value as ReviewTab) } })}
           tabs={tabs}
         >
           <TabPanel value="waiting">
@@ -132,6 +157,25 @@ export default function Review() {
               )}
             </div>
           </TabPanel>
+          {owner && (
+            <>
+              <TabPanel value="skills">
+                <Later label="Loading the skill versions">
+                  <SkillVersions />
+                </Later>
+              </TabPanel>
+              <TabPanel value="tuning">
+                <Later label="Loading the parameter and allocation proposals">
+                  <Tuning items={tuning} />
+                </Later>
+              </TabPanel>
+              <TabPanel value="runs">
+                <Later label="Loading the weekly review's runs">
+                  <WeeklyRuns />
+                </Later>
+              </TabPanel>
+            </>
+          )}
           {memory && notes.data && (
             <TabPanel value="notes">
               <Notes>
@@ -152,6 +196,11 @@ export default function Review() {
                     }
                   />
                 </Queue>
+              )}
+              {owner && tuning.some((proposal) => proposal.status !== "proposed") && (
+                <Later label="Loading the decided review proposals">
+                  <DecidedTuning items={tuning} />
+                </Later>
               )}
               {memory && notes.data && (
                 <Notes>

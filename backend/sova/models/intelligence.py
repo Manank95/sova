@@ -31,7 +31,7 @@ from sova.db import Base
 from sova.models._common import created_at_col, uuid_pk
 
 AGENT_KINDS = ("orchestrator", "research", "strategy", "risk", "tax", "ingest")
-SKILL_STATUSES = ("staged", "active", "retired")
+SKILL_STATUSES = ("staged", "active", "retired", "rejected")
 PREDICTION_STATUSES = ("open", "matured", "scored", "invalidated", "withdrawn")
 DIRECTIONS = ("up", "down", "neutral", "volatile")
 
@@ -95,9 +95,15 @@ class SkillVersion(Base):
     evaluation: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = created_at_col()
     promoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # P5 M5 (migration 0016). Who activated it: a user id (dashboard) or "owner" (CLI);
+    # NULL when the seed pack did. The owner's last decision on it, with their reason.
+    promoted_by: Mapped[str | None] = mapped_column(String(100))
+    decided_by: Mapped[str | None] = mapped_column(String(100))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_reason: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
-        CheckConstraint("status IN ('staged','active','retired')", name="status"),
+        CheckConstraint("status IN ('staged','active','retired','rejected')", name="status"),
         UniqueConstraint("skill_id", "version"),
     )
 

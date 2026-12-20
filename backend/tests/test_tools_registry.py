@@ -19,11 +19,23 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from sova import cli
-from sova.api.v1 import access, controls, desk, news, proposals, research, theme_views, users
+from sova.api.v1 import (
+    access,
+    controls,
+    desk,
+    news,
+    proposals,
+    research,
+    skill_review,
+    theme_views,
+    users,
+)
 from sova.api.v1 import portfolio as views
 from sova.api.v1.schemas import ReasonBody
 from sova.config import get_settings
 from sova.execution import engine as engine_module
+from sova.intelligence import review
+from sova.knowledge import seed_loader
 from sova.models import AgentMessage, AuditLog, Event, Proposal
 from sova.tools import base, registry
 from sova.tools.base import Need, Origin, Tool, ToolError, ToolResult
@@ -82,6 +94,14 @@ FORBIDDEN = {
     engine_module.ExecutionEngine: "the paper engine (order entry)",
     proposals.accept: "accepting a proposal",
     proposals.reject: "rejecting a proposal",
+    # P5 M5: chat may read and explain the weekly review's drafts, never decide or write them.
+    proposals._accept_param: "applying a parameter proposal",
+    controls.set_strategy_param: "a strategy parameter write",
+    skill_review.activate: "activating a skill version",
+    skill_review.reject: "rejecting a skill version",
+    review.run_weekly_review: "running the weekly review (a model call that writes drafts)",
+    review.apply_reply: "writing staged skill versions and review proposals",
+    seed_loader.seed_skills: "writing skill versions",
 }
 ORDER_WRITES = ("Order", "Fill", "Lot", "Decision", "RiskLimit", "Allocation", "UserAccess", "User")
 
