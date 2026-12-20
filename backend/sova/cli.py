@@ -899,10 +899,24 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
-def set_owner_allocation(session, portfolio, strategy, target_pct: float):
+def set_owner_allocation(
+    session,
+    portfolio,
+    strategy,
+    target_pct: float,
+    actor_id: str = "owner",
+    via: str = "allocate set",
+    reason: str | None = None,
+    keep_bounds: bool = False,
+):
     """Owner base target for one strategy: closes the owner/system rows in force and writes
     a new `set_by_kind='user'` row (audited `allocation.changed`). The owner's command only
-    - no job or agent calls this (design §5: agents never change allocations)."""
+    - no job or agent calls this (design §5: agents never change allocations).
+
+    The defaults are the CLI's behaviour. The dashboard (`/api/v1`, admin only) passes the
+    admin's user id as `actor_id`, `via="api"`, the typed `reason`, and `keep_bounds=True`
+    so the stored min / max stay as they are instead of being reset to 0..2x target (there
+    they are changed only through the guarded bounds endpoint). One audit row either way."""
     from decimal import Decimal
 
     from sqlalchemy import select
@@ -943,21 +957,26 @@ def set_owner_allocation(session, portfolio, strategy, target_pct: float):
         profit_limit_pct=keep.profit_limit_pct if keep else None,
         is_user_reserved=bool(keep.is_user_reserved) if keep else False,
         set_by_kind="user",
-        set_by_id="owner",
+        set_by_id=actor_id,
         effective_from=now,
-        rationale="owner base target via `sova allocate set`",
+        rationale="owner base target via `sova allocate set`"
+        if via == "allocate set"
+        else f"owner base target via {via}",
     )
+    if keep_bounds and keep is not None and keep.min_pct is not None and keep.max_pct is not None:
+        alloc.min_pct, alloc.max_pct = keep.min_pct, keep.max_pct
     session.add(alloc)
     session.flush()
     audit.record(
         session,
         actor_kind="user",
-        actor_id="owner",
+        actor_id=actor_id,
         action="allocation.changed",
         object_type="allocation",
         object_id=str(alloc.id),
         before={"target_pct": before},
-        after={"strategy": strategy.key, "target_pct": str(target), "via": "allocate set"},
+        after={"strategy": strategy.key, "target_pct": str(target), "via": via},
+        context={"via": via, "reason": reason} if reason is not None else None,
     )
     return before, alloc
 

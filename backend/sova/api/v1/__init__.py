@@ -8,31 +8,84 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
 
 import sova
-from sova.api.v1 import access, activity, desk, users
-from sova.api.v1.access import Admin, AdminWrite, Caller, Performance
+from sova.api.v1 import (
+    access,
+    activity,
+    audit_chain,
+    controls,
+    desk,
+    history,
+    rows,
+    search,
+    users,
+)
+from sova.api.v1 import portfolio as views
+from sova.api.v1 import strategies as strategy
+from sova.api.v1.access import (
+    Admin,
+    AdminWrite,
+    Caller,
+    Calls,
+    Performance,
+    PortfolioView,
+    Positions,
+    Principal,
+)
 from sova.api.v1.schemas import (
     AccessPatch,
     ActivityItem,
     ActivityPage,
+    AllocationChange,
+    AllocationsOut,
     AttentionItem,
+    AuditChain,
+    BacktestRow,
+    BarsOut,
+    BoundsBody,
+    DecisionPage,
     DeskSummary,
+    ExposureOut,
+    FillPage,
+    InstrumentDetail,
     LlmBudget,
+    LotPage,
     MarketSession,
     Me,
     MutationResult,
     OpsHealth,
+    OrderPage,
     PlanOut,
+    PortfolioSummary,
+    PositionsOut,
+    RangeKey,
+    ReasonBody,
+    RiskLimitBody,
+    RiskLimitsOut,
+    SearchOut,
+    StrategyCalls,
+    StrategyConfig,
+    StrategyDetail,
     StrategyRow,
+    StrategySpec,
+    TargetBody,
+    TreemapNode,
     UserCreate,
     UserWithAccess,
     WorkerHealth,
+)
+from sova.api.v1.schemas import (
+    Performance as PerformanceOut,
 )
 from sova.config import get_settings
 from sova.db import session_scope
@@ -93,12 +146,12 @@ def desk_summary(p: Performance) -> DeskSummary:
             return desk.summary(session, p, access.portfolio_for(session, p))
         except (FxRateMissing, LedgerError) as exc:
             raise HTTPException(
-                status_code=503, detail=f"the book cannot be valued: {exc}"
+                status_code=503, detail=f"the book cannot be valued: {access.ledger_text(p, exc)}"
             ) from exc
 
 
 @router.get("/strategies", response_model=list[StrategyRow])
-def strategies(p: Performance) -> list[StrategyRow]:
+def strategy_board(p: Performance) -> list[StrategyRow]:
     from sova.execution.fx import FxRateMissing
     from sova.execution.portfolio import LedgerError
 
@@ -107,7 +160,7 @@ def strategies(p: Performance) -> list[StrategyRow]:
             return desk.strategy_board(session, p, access.portfolio_for(session, p))
         except (FxRateMissing, LedgerError) as exc:
             raise HTTPException(
-                status_code=503, detail=f"the book cannot be valued: {exc}"
+                status_code=503, detail=f"the book cannot be valued: {access.ledger_text(p, exc)}"
             ) from exc
 
 
@@ -126,11 +179,337 @@ def desk_timeline(p: Performance, date: str | None = None) -> list[ActivityItem]
             raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD (UTC)") from exc
 
 
-# --------------------------------------------------------------------------- activity
 def _kinds(value: str | None) -> tuple[str, ...] | None:
     return tuple(k.strip() for k in value.split(",") if k.strip()) if value else None
 
 
+# ----------------------------------------------------------------------- fund views
+# A page size outside 1..200 is a 422, not a silent clamp: the caller asked for something
+# it will not get.
+PageLimit = Annotated[int, Query(ge=1, le=rows.MAX_LIMIT)]
+
+
+@contextmanager
+def _book(p: Principal) -> Iterator[tuple[Session, object]]:
+    """One short session and the caller's portfolio. A book that cannot be valued (a
+    missing FX bar, fills and positions that disagree) is a 503 with the reason, never a
+    number that pretends."""
+    from sova.execution.fx import FxRateMissing
+    from sova.execution.portfolio import LedgerError
+
+    with session_scope() as session:
+        try:
+            yield session, access.portfolio_for(session, p)
+        except (FxRateMissing, LedgerError) as exc:
+            raise HTTPException(
+                status_code=503, detail=f"the book cannot be valued: {access.ledger_text(p, exc)}"
+            ) from exc
+        except (rows.BadCursor, history.BadRange) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/strategies/{key}", response_model=StrategyDetail)
+def strategy_detail(key: str, p: Performance) -> StrategyDetail:
+    with _book(p) as (session, portfolio):
+        return strategy.detail(session, p, portfolio, key, get_settings())
+
+
+@router.get("/strategies/{key}/performance", response_model=PerformanceOut)
+def strategy_performance(key: str, p: Performance, range: RangeKey = "3m") -> PerformanceOut:
+    with _book(p) as (session, portfolio):
+        return strategy.performance(session, p, portfolio, key, range)
+
+
+@router.get("/strategies/{key}/positions", response_model=PositionsOut)
+def strategy_positions(key: str, p: Positions) -> PositionsOut:
+    with _book(p) as (session, portfolio):
+        return strategy.positions(session, p, portfolio, key)
+
+
+@router.get("/strategies/{key}/decisions", response_model=DecisionPage)
+def strategy_decisions(
+    key: str,
+    p: Positions,
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: PageLimit = rows.DEFAULT_LIMIT,
+) -> DecisionPage:
+    with _book(p) as (session, _):
+        sid = strategy.get_strategy(session, key).id
+        return rows.decisions_page(session, p, sid, None, status, cursor, limit)
+
+
+@router.get("/strategies/{key}/orders", response_model=OrderPage)
+def strategy_orders(
+    key: str,
+    p: Positions,
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: PageLimit = rows.DEFAULT_LIMIT,
+) -> OrderPage:
+    with _book(p) as (session, _):
+        sid = strategy.get_strategy(session, key).id
+        return rows.orders_page(session, p, sid, None, status, cursor, limit)
+
+
+@router.get("/strategies/{key}/calls", response_model=StrategyCalls)
+def strategy_calls(
+    key: str, p: Calls, cursor: str | None = None, limit: PageLimit = rows.DEFAULT_LIMIT
+) -> StrategyCalls:
+    with session_scope() as session:
+        try:
+            return strategy.calls(session, key, cursor, limit)
+        except rows.BadCursor as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/strategies/{key}/config", response_model=StrategyConfig)
+def strategy_config(key: str, p: Performance) -> StrategyConfig:
+    with session_scope() as session:
+        return strategy.config(session, p, key)
+
+
+@router.get("/strategies/{key}/backtests", response_model=list[BacktestRow])
+def strategy_backtests(key: str, p: Performance) -> list[BacktestRow]:
+    with session_scope() as session:
+        return strategy.backtests(session, p, key)
+
+
+@router.get("/strategies/{key}/spec", response_model=StrategySpec)
+def strategy_spec(key: str, p: Performance) -> StrategySpec:
+    with session_scope() as session:
+        return strategy.spec(session, key)
+
+
+@router.get("/portfolio/summary", response_model=PortfolioSummary)
+def portfolio_summary(p: PortfolioView) -> PortfolioSummary:
+    with _book(p) as (session, portfolio):
+        return views.summary(session, p, portfolio)
+
+
+@router.get("/portfolio/equity", response_model=PerformanceOut)
+def portfolio_equity(p: Performance, range: RangeKey = "3m") -> PerformanceOut:
+    with _book(p) as (session, portfolio):
+        return history.portfolio_equity(session, p, portfolio, range, datetime.now(UTC))
+
+
+@router.get("/portfolio/positions", response_model=PositionsOut)
+def portfolio_positions(
+    p: Positions, group: Literal["strategy", "market", "currency"] = "strategy"
+) -> PositionsOut:
+    with _book(p) as (session, portfolio):
+        return views.positions(session, p, portfolio, group)
+
+
+@router.get("/portfolio/exposure", response_model=ExposureOut)
+def portfolio_exposure(
+    p: PortfolioView,
+    by: Literal["strategy", "market", "currency", "theme", "instrument"] = "strategy",
+) -> ExposureOut:
+    with _book(p) as (session, portfolio):
+        return views.exposure(session, p, portfolio, by)
+
+
+@router.get("/portfolio/orders", response_model=OrderPage)
+def portfolio_orders(
+    p: Positions,
+    strategy_key: Annotated[str | None, Query(alias="strategy")] = None,
+    symbol: str | None = None,
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: PageLimit = rows.DEFAULT_LIMIT,
+) -> OrderPage:
+    with _book(p) as (session, _):
+        sid = strategy.strategy_id_for(session, strategy_key)
+        return rows.orders_page(session, p, sid, symbol, status, cursor, limit)
+
+
+@router.get("/portfolio/fills", response_model=FillPage)
+def portfolio_fills(
+    p: Positions,
+    strategy_key: Annotated[str | None, Query(alias="strategy")] = None,
+    symbol: str | None = None,
+    cursor: str | None = None,
+    limit: PageLimit = rows.DEFAULT_LIMIT,
+) -> FillPage:
+    with _book(p) as (session, _):
+        sid = strategy.strategy_id_for(session, strategy_key)
+        return rows.fills_page(session, p, sid, symbol, cursor, limit)
+
+
+@router.get("/portfolio/lots", response_model=LotPage)
+def portfolio_lots(
+    p: Positions,
+    strategy_key: Annotated[str | None, Query(alias="strategy")] = None,
+    symbol: str | None = None,
+    status: Literal["open", "closed"] | None = None,
+    cursor: str | None = None,
+    limit: PageLimit = rows.DEFAULT_LIMIT,
+) -> LotPage:
+    with _book(p) as (session, _):
+        sid = strategy.strategy_id_for(session, strategy_key)
+        return rows.lots_page(session, p, sid, symbol, status, cursor, limit)
+
+
+@router.get("/portfolio/allocations", response_model=AllocationsOut)
+def portfolio_allocations(p: PortfolioView) -> AllocationsOut:
+    with _book(p) as (session, portfolio):
+        return views.allocations(session, p, portfolio)
+
+
+@router.get("/portfolio/allocations/history", response_model=list[AllocationChange])
+def portfolio_allocations_history(
+    p: PortfolioView, limit: Annotated[int, Query(ge=1, le=500)] = 100
+) -> list[AllocationChange]:
+    with _book(p) as (session, portfolio):
+        return views.allocations_history(session, p, portfolio, limit)
+
+
+@router.get("/portfolio/treemap", response_model=TreemapNode)
+def portfolio_treemap(p: PortfolioView) -> TreemapNode:
+    with _book(p) as (session, portfolio):
+        return views.treemap(session, p, portfolio)
+
+
+@router.get("/instruments/{symbol}", response_model=InstrumentDetail)
+def get_instrument(symbol: str, p: Positions, exchange: str | None = None) -> InstrumentDetail:
+    with session_scope() as session:
+        return views.instrument(session, p, symbol, exchange)
+
+
+@router.get("/instruments/{symbol}/bars", response_model=BarsOut)
+def get_instrument_bars(
+    symbol: str,
+    p: Positions,
+    exchange: str | None = None,
+    interval: Literal["1d", "5m"] = "1d",
+    range: str | None = None,
+) -> BarsOut:
+    with session_scope() as session:
+        return views.bars(session, p, symbol, exchange, interval, range)
+
+
+@router.get("/audit-chain/{kind}/{row_id}", response_model=AuditChain)
+def get_audit_chain(kind: str, row_id: str, p: Positions) -> AuditChain:
+    with session_scope() as session:
+        return audit_chain.chain(session, p, kind, row_id)
+
+
+@router.get("/search", response_model=SearchOut)
+def get_search(
+    p: Caller,
+    q: Annotated[str, Query(max_length=200)] = "",
+    kinds: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=search.MAX_LIMIT)] = search.DEFAULT_LIMIT,
+) -> SearchOut:
+    with session_scope() as session:
+        return search.search(session, p, get_settings(), q, _kinds(kinds), limit)
+
+
+@router.get("/risk-limits", response_model=RiskLimitsOut)
+def get_risk_limits(p: Admin) -> RiskLimitsOut:
+    with session_scope() as session:
+        return controls.risk_limits(session, access.portfolio_for(session, p))
+
+
+# -------------------------------------------------------------------- fund controls
+# Owner only (`AdminWrite`), a reason, an Idempotency-Key, an audit row (controls.py).
+# Promotion, order entry, the owner reserve and credentials have no route, on purpose.
+IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
+
+
+def _mutate(
+    p: Principal,
+    key: str | None,
+    route: str,
+    body,
+    fn: Callable[[Session, object], MutationResult],
+) -> MutationResult:
+    with _book(p) as (session, portfolio):
+        return controls.idempotent(session, p, key, route, body, lambda: fn(session, portfolio))
+
+
+@router.post("/strategies/{key}/pause", response_model=MutationResult)
+def pause_strategy(
+    key: str, body: ReasonBody, p: AdminWrite, idempotency_key: IdempotencyKey = None
+) -> MutationResult:
+    return _mutate(
+        p,
+        idempotency_key,
+        f"POST /strategies/{key}/pause",
+        body,
+        lambda session, portfolio: controls.pause(session, p, key, body, portfolio),
+    )
+
+
+@router.post("/strategies/{key}/resume", response_model=MutationResult)
+def resume_strategy(
+    key: str, body: ReasonBody, p: AdminWrite, idempotency_key: IdempotencyKey = None
+) -> MutationResult:
+    return _mutate(
+        p,
+        idempotency_key,
+        f"POST /strategies/{key}/resume",
+        body,
+        lambda session, _: controls.resume(session, p, key, body),
+    )
+
+
+@router.post("/strategies/{key}/flatten", response_model=MutationResult)
+def flatten_strategy(
+    key: str, body: ReasonBody, p: AdminWrite, idempotency_key: IdempotencyKey = None
+) -> MutationResult:
+    return _mutate(
+        p,
+        idempotency_key,
+        f"POST /strategies/{key}/flatten",
+        body,
+        lambda session, portfolio: controls.flatten(session, p, portfolio, key, body),
+    )
+
+
+@router.put("/portfolio/allocations/{key}", response_model=MutationResult)
+def put_allocation_target(
+    key: str, body: TargetBody, p: AdminWrite, idempotency_key: IdempotencyKey = None
+) -> MutationResult:
+    return _mutate(
+        p,
+        idempotency_key,
+        f"PUT /portfolio/allocations/{key}",
+        body,
+        lambda session, portfolio: controls.set_target(session, p, portfolio, key, body),
+    )
+
+
+@router.put("/portfolio/allocations/{key}/bounds", response_model=MutationResult)
+def put_allocation_bounds(
+    key: str, body: BoundsBody, p: AdminWrite, idempotency_key: IdempotencyKey = None
+) -> MutationResult:
+    """Admin-guarded: never in a tool registry (controls.py)."""
+    return _mutate(
+        p,
+        idempotency_key,
+        f"PUT /portfolio/allocations/{key}/bounds",
+        body,
+        lambda session, portfolio: controls.set_bounds(session, p, portfolio, key, body),
+    )
+
+
+@router.put("/risk-limits/{key}", response_model=MutationResult)
+def put_risk_limit(
+    key: str, body: RiskLimitBody, p: AdminWrite, idempotency_key: IdempotencyKey = None
+) -> MutationResult:
+    """Admin-guarded: never in a tool registry (controls.py)."""
+    return _mutate(
+        p,
+        idempotency_key,
+        f"PUT /risk-limits/{key}",
+        body,
+        lambda session, portfolio: controls.set_risk_limit(session, p, portfolio, key, body),
+    )
+
+
+# --------------------------------------------------------------------------- activity
 @router.get("/activity", response_model=ActivityPage)
 def get_activity(
     p: Caller,

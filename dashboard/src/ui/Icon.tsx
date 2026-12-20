@@ -25,6 +25,11 @@ const PATHS = {
   sortUp: <path d="M12 19V5M6 11l6-6 6 6" />,
   sortDown: <path d="M12 5v14M6 13l6 6 6-6" />,
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
+  clock: <path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2" />,
+  calendar: <path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4" />,
+  lock: <path d="M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3" />,
+  pause: <path d="M8 5v14M16 5v14" />,
+  play: <path d="M7 4l12 8-12 8z" />,
   eye: <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" />,
 } as const satisfies Record<string, ReactNode>;
 

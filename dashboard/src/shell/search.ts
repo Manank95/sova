@@ -1,0 +1,87 @@
+import { useEffect, useState } from "react";
+import type { SearchHit, SearchKind } from "../api/types";
+
+export type SearchScope = "all" | "actions" | "instruments" | "themes";
+
+export interface ParsedQuery {
+  scope: SearchScope;
+  /** The text without its prefix, trimmed. */
+  text: string;
+  /** The `kinds` filter for the server, when the prefix names one. */
+  kinds?: string;
+}
+
+/** `>` limits to pages and actions, `$` to instruments, `#` to themes (plan §6.8). */
+export function parseQuery(raw: string): ParsedQuery {
+  const trimmed = raw.trimStart();
+  const prefix = trimmed[0];
+  const rest = trimmed.slice(1).trim();
+  if (prefix === ">") return { scope: "actions", text: rest };
+  if (prefix === "$") return { scope: "instruments", text: rest, kinds: "instrument" };
+  if (prefix === "#") return { scope: "themes", text: rest, kinds: "theme" };
+  return { scope: "all", text: raw.trim() };
+}
+
+/** The server is asked from two characters on. */
+export const MIN_SEARCH = 2;
+export const SEARCH_DEBOUNCE_MS = 200;
+
+/** `value`, but only after it has stopped changing for `ms`. */
+export function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
+}
+
+/** Where a search hit opens. `later` names the milestone that builds its screen. */
+export type HitTarget =
+  | { type: "strategy"; key: string }
+  | { type: "instrument"; symbol: string }
+  | { type: "chain"; kind: string; id: string }
+  | { type: "later"; milestone: string };
+
+export function hitTarget(kind: SearchKind, hit: SearchHit): HitTarget {
+  switch (kind) {
+    case "strategy":
+      return { type: "strategy", key: hit.ref.id };
+    case "instrument":
+      // The hit's label is the symbol; its id is the instrument row, which no route takes.
+      return { type: "instrument", symbol: hit.label };
+    case "prediction":
+    case "event":
+      return { type: "chain", kind, id: hit.ref.id };
+    case "theme":
+    case "agent":
+    case "report":
+      return { type: "later", milestone: "M2" };
+    case "entity":
+      return { type: "later", milestone: "M6" };
+    case "job":
+      return { type: "later", milestone: "M7" };
+  }
+}
+
+export const KIND_LABEL: Record<SearchKind, string> = {
+  instrument: "Instruments",
+  strategy: "Strategies",
+  agent: "Agents",
+  job: "Jobs",
+  theme: "Themes",
+  entity: "Entities",
+  prediction: "Calls",
+  event: "Events",
+  report: "Reports",
+};
+
+/** Case-insensitive: every word typed appears in the label or a keyword. */
+export function matchesLocal(text: string, label: string, keywords: readonly string[] = []): boolean {
+  const haystack = [label, ...keywords].join(" ").toLowerCase();
+  return text
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((word) => haystack.includes(word));
+}

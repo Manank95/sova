@@ -62,6 +62,7 @@ __all__ = [
     "close_lots_fifo",
     "committed_positions_by_symbol",
     "daily_pnl",
+    "daily_pnl_by_strategy",
     "ensure_default_portfolio",
     "ensure_owner",
     "get_position",
@@ -459,12 +460,15 @@ def close_lots_fifo(
     fill: Fill,
     closed_at: datetime | None = None,
 ) -> tuple[Decimal, list[Lot]]:
-    """...
-..."""
+    """Consume open lots oldest-first against a sell fill. The sell fee is prorated
+    across the lots it closes. Every (partial) close is recorded on the lot in
+    `close_detail["closes"]` so partial-close timing is never lost. Returns
+    (realized P&L in the instrument currency, lots touched)."""
     closed_at = _now(closed_at)
     remaining = Decimal(fill.quantity)
     fee_per_unit = Decimal(fill.fee) / Decimal(fill.quantity) if fill.quantity else ZERO
     realized_total = ZERO
+    touched: list[Lot] = []
     for lot in open_lots(session, portfolio, strategy_id, instrument):
         if remaining <= 0:
             break
@@ -493,9 +497,11 @@ def close_lots_fifo(
             lot.closed_at = closed_at
         realized_total += pnl
         remaining -= take
+        touched.append(lot)
     if remaining > 0:
         raise ValueError(f"sell of {fill.quantity} exceeds open lots by {remaining}")
     session.flush()
+    return _money(realized_total), touched
 
 
 def pending_orders_by_symbol(
@@ -1029,6 +1035,109 @@ def daily_pnl(
         total=_money(realized + unrealized),
         notes=notes,
     )
+
+
+def daily_pnl_by_strategy(
+    session: Session, portfolio: Portfolio, now: datetime, fx: FxCache | None = None
+) -> dict[uuid.UUID | None, DailyPnl]:
+    """`daily_pnl` split by strategy (None = the owner's manual bucket): the same formula
+    applied to each (strategy, instrument) holding, so the totals add up to the
+    portfolio's. Only strategies with a position or a fill today appear. One query for
+    today's flows and two for the bars of every instrument involved, so the strategy
+    board does not pay per row. Raises like `daily_pnl`."""
+    fx = _fx(session, portfolio, now, fx)
+    today = now.astimezone(UTC).date()
+    day_start = datetime.combine(today, time.min, tzinfo=UTC)
+
+    def blank(inst: Instrument) -> dict[str, Any]:
+        return {"inst": inst, "bought": ZERO, "bought_cash": ZERO, "sold": ZERO, "sold_cash": ZERO}
+
+    per: dict[tuple[Any, Any], dict[str, Any]] = {}
+    flows = session.execute(
+        select(
+            Order.strategy_id,
+            Instrument,
+            Order.side,
+            func.coalesce(func.sum(Fill.quantity), 0),
+            func.coalesce(func.sum(Fill.quantity * Fill.price + Fill.fee), 0),
+            func.coalesce(func.sum(Fill.quantity * Fill.price - Fill.fee), 0),
+        )
+        .select_from(Fill)
+        .join(Order, Fill.order_id == Order.id)
+        .join(Instrument, Instrument.id == Order.instrument_id)
+        .where(Order.portfolio_id == portfolio.id, Fill.filled_at >= day_start)
+        .group_by(Order.strategy_id, Instrument.id, Order.side)
+    ).all()
+    for sid, inst, side, qty, gross, net in flows:
+        d = per.setdefault((sid, inst.id), blank(inst))
+        if side == "buy":
+            d["bought"] += Decimal(qty)
+            d["bought_cash"] += Decimal(gross)
+        else:
+            d["sold"] += Decimal(qty)
+            d["sold_cash"] += Decimal(net)
+    held: dict[tuple[Any, Any], tuple[Decimal, Decimal]] = {}
+    for pos, inst in open_positions(session, portfolio):
+        key = (pos.strategy_id, inst.id)
+        held[key] = (Decimal(pos.quantity), Decimal(pos.quantity) * Decimal(pos.avg_cost))
+        per.setdefault(key, blank(inst))
+    if not per:
+        return {}
+    ids = list({iid for _, iid in per})
+
+    def newest(*where) -> dict[Any, Decimal]:
+        rows = session.execute(
+            select(Bar.instrument_id, Bar.close)
+            .where(Bar.instrument_id.in_(ids), Bar.timeframe == "1d", *where)
+            .distinct(Bar.instrument_id)
+            .order_by(Bar.instrument_id, Bar.ts.desc())
+        ).all()
+        return {iid: Decimal(close) for iid, close in rows}
+
+    previous, latest = newest(Bar.ts < day_start), newest(Bar.ts <= now)
+    sums: dict[Any, list] = {}
+    for (sid, iid), d in per.items():
+        inst = d["inst"]
+        qty_now, cost_now = held.get((sid, iid), (ZERO, ZERO))
+        bought, sold = d["bought"], d["sold"]
+        qty_sod = qty_now - bought + sold
+        if qty_sod < 0:
+            raise LedgerInconsistent(
+                f"{inst.symbol}: fills today (bought {bought}, sold {sold}) exceed the "
+                f"position held ({qty_now}); start-of-day quantity would be {qty_sod}"
+            )
+        prev_close = previous.get(iid)
+        if qty_sod > 0 and prev_close is None:
+            raise MissingPriceError(f"no previous close for {inst.symbol} to compute today's P&L")
+        prev_close = prev_close if qty_sod > 0 else ZERO
+        acc = sums.setdefault(sid, [ZERO, ZERO, []])
+        if iid in latest:
+            mark = latest[iid]
+        elif qty_now > 0:
+            mark = cost_now / qty_now  # unpriced: carried at cost
+            acc[2].append(f"{inst.symbol}: no bars, carried at cost")
+        else:
+            mark = ZERO
+        avg_buy = d["bought_cash"] / bought if bought else ZERO
+        sold_from_sod = min(sold, qty_sod)
+        sold_from_today = sold - sold_from_sod
+        realized_i = d["sold_cash"] - sold_from_sod * prev_close - sold_from_today * avg_buy
+        unrealized_i = (qty_sod - sold_from_sod) * (mark - prev_close) + (
+            bought - sold_from_today
+        ) * (mark - avg_buy)
+        rate, _ = fx.require(inst.currency)
+        acc[0] += realized_i * rate
+        acc[1] += unrealized_i * rate
+    return {
+        sid: DailyPnl(
+            session_date=today,
+            realized=_money(realized),
+            unrealized=_money(unrealized),
+            total=_money(realized + unrealized),
+            notes=notes,
+        )
+        for sid, (realized, unrealized, notes) in sums.items()
+    }
 
 
 # -------------------------------------------------------------------------- snapshot

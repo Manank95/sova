@@ -1,0 +1,300 @@
+import { Link } from "@tanstack/react-router";
+import { useState, type ReactNode } from "react";
+import type { AuditChain, ChainSignal, DecisionRow, FillRow, LotRow, OrderRow, PredictionRow } from "../../api/types";
+import { formatPct, formatPrice, formatQuantity, formatStamp, humanize } from "../../lib/format";
+import { Icon, MoneyText, StatusDot } from "../../ui";
+import { RiskChecks } from "../../pages/shared/RiskChecks";
+
+type Hop = "documents" | "claims" | "events" | "predictions" | "signals" | "decisions" | "orders" | "fills" | "lots" | "positions";
+
+/** The chain in causal order, top to bottom. */
+const HOPS: readonly { hop: Hop; one: string; many: string }[] = [
+  { hop: "documents", one: "Document", many: "Documents" },
+  { hop: "claims", one: "Claim", many: "Claims" },
+  { hop: "events", one: "Event", many: "Events" },
+  { hop: "predictions", one: "Call", many: "Calls" },
+  { hop: "signals", one: "Signal", many: "Signals" },
+  { hop: "decisions", one: "Decision", many: "Decisions" },
+  { hop: "orders", one: "Order", many: "Orders" },
+  { hop: "fills", one: "Fill", many: "Fills" },
+  { hop: "lots", one: "Lot", many: "Lots" },
+  { hop: "positions", one: "Position", many: "Positions" },
+];
+
+const LINK = "text-accent underline underline-offset-2";
+
+function Facts({ children }: { children: ReactNode }) {
+  return <p className="m-0 font-data text-data text-muted">{children}</p>;
+}
+
+function StrategyLink({ strategy }: { strategy: string | null }) {
+  if (!strategy) return <>owner's manual bucket</>;
+  return (
+    <Link to="/strategies/$key" params={{ key: strategy }} search={{}} className={LINK}>
+      {strategy}
+    </Link>
+  );
+}
+
+function SymbolLink({ symbol, exchange }: { symbol: string; exchange?: string }) {
+  return (
+    <Link to="/instruments/$symbol" params={{ symbol }} search={{ exchange }} className={LINK}>
+      {symbol}
+    </Link>
+  );
+}
+
+function price(value: { amount: string | null; currency: string } | null | undefined): string {
+  return value?.amount ? formatPrice(Number(value.amount), value.currency) : "no price";
+}
+
+const qty = (value: string | null) => (value === null ? "quantity hidden" : `${formatQuantity(value)} units`);
+
+function Skill({ chain, id }: { chain: AuditChain; id: string | null | undefined }) {
+  const skill = (chain.skill_versions ?? []).find((version) => version.id === id);
+  if (!skill) return null;
+  return (
+    <Facts>
+      Skill {skill.skill}, version {skill.version} ({skill.status})
+    </Facts>
+  );
+}
+
+function Prediction({ row, chain }: { row: PredictionRow; chain: AuditChain }) {
+  return (
+    <>
+      <p className="m-0 text-ui">
+        {row.symbol ? <SymbolLink symbol={row.symbol} /> : (row.market ?? "market")} {row.direction} at {formatPct(row.confidence * 100, 0)} by {row.agent ?? "an agent"}
+      </p>
+      {/* Model-written: text only. */}
+      {row.claim && <p className="m-0 text-ui break-words text-muted">{row.claim}</p>}
+      <Facts>
+        {row.status}
+        {row.hit !== null && row.hit !== undefined && (row.hit ? ", came true" : ", did not come true")}
+        {typeof row.brier === "number" && `, Brier ${row.brier.toFixed(3)}`}, registered {formatStamp(row.registered_at)}, horizon ends {formatStamp(row.horizon_end)}
+      </Facts>
+      <Skill chain={chain} id={row.skill_version_id} />
+    </>
+  );
+}
+
+function Signal({ row, chain }: { row: ChainSignal; chain: AuditChain }) {
+  return (
+    <>
+      <p className="m-0 text-ui">
+        <span className="uppercase">{row.action}</span> <SymbolLink symbol={row.symbol} /> from <StrategyLink strategy={row.strategy} />
+      </p>
+      {row.rationale && <p className="m-0 text-ui break-words text-muted">{row.rationale}</p>}
+      <Facts>
+        {typeof row.strength === "number" && `strength ${row.strength.toFixed(2)}, `}
+        {row.horizon && `horizon ${row.horizon}, `}
+        {formatStamp(row.created_at)}
+      </Facts>
+      <Skill chain={chain} id={row.skill_version_id} />
+    </>
+  );
+}
+
+function Decision({ row }: { row: DecisionRow }) {
+  const rejected = row.status === "rejected";
+  return (
+    <>
+      <p className="m-0 flex flex-wrap items-center gap-x-1.5 text-ui">
+        {rejected && <StatusDot tone="fault" shape="alert" label="rejected" />}
+        <span className="uppercase">{row.action}</span> <SymbolLink symbol={row.symbol} exchange={row.exchange} /> {row.status} by {humanize(row.decided_by)}
+      </p>
+      {row.reason && <p className="m-0 text-ui break-words text-muted">{row.reason}</p>}
+      <Facts>
+        <StrategyLink strategy={row.strategy} />, {qty(row.quantity)}, notional <MoneyText value={row.notional} />, {formatStamp(row.created_at)}
+      </Facts>
+      <RiskChecks checks={row.risk_checks} />
+    </>
+  );
+}
+
+function Order({ row }: { row: OrderRow }) {
+  return (
+    <>
+      <p className="m-0 text-ui">
+        <span className="uppercase">{row.side}</span> <SymbolLink symbol={row.symbol} exchange={row.exchange} /> {row.order_type}, {row.status}
+      </p>
+      <Facts>
+        {qty(row.quantity)}
+        {row.filled_quantity !== null && `, ${formatQuantity(row.filled_quantity)} filled`}
+        {row.limit_price && `, limit ${price(row.limit_price)}`}
+        {row.avg_fill_price && `, average fill ${price(row.avg_fill_price)}`}
+      </Facts>
+      <Facts>
+        {row.mode} order at the {row.broker} broker, placed {formatStamp(row.placed_at)}
+      </Facts>
+    </>
+  );
+}
+
+function Fill({ row }: { row: FillRow }) {
+  return (
+    <>
+      <p className="m-0 text-ui">
+        <span className="uppercase">{row.side}</span> <SymbolLink symbol={row.symbol} exchange={row.exchange} /> at {price(row.price)}
+      </p>
+      <Facts>
+        {qty(row.quantity)}, notional <MoneyText value={row.notional} />, fee <MoneyText value={row.fee} />, {formatStamp(row.filled_at)}
+      </Facts>
+    </>
+  );
+}
+
+function Lot({ row }: { row: LotRow }) {
+  return (
+    <>
+      <p className="m-0 text-ui">
+        <SymbolLink symbol={row.symbol} exchange={row.exchange} /> lot, {row.status}, cost {price(row.cost_basis)} a unit
+      </p>
+      <Facts>
+        {qty(row.quantity)}
+        {row.quantity_remaining !== null && `, ${formatQuantity(row.quantity_remaining)} still held`}, opened {formatStamp(row.opened_at)}
+        {row.closed_at && `, closed ${formatStamp(row.closed_at)}`}
+      </Facts>
+      {row.realized_pnl && (
+        <Facts>
+          Realised <MoneyText value={row.realized_pnl} signed />
+          {row.wash_sale_flag && ", flagged as a wash sale"}
+        </Facts>
+      )}
+    </>
+  );
+}
+
+function blocks(chain: AuditChain, hop: Hop): { id: string; body: ReactNode }[] {
+  switch (hop) {
+    case "documents":
+      return (chain.documents ?? []).map((row) => ({
+        id: row.id,
+        body: (
+          <>
+            {/* Fetched text and address: shown as text, never as markup or a live link. */}
+            <p className="m-0 text-ui break-words">{row.title || "Untitled document"}</p>
+            <Facts>
+              {row.source ?? "unknown source"}
+              {row.published_at && `, published ${formatStamp(row.published_at)}`}
+            </Facts>
+            {row.url && <p className="m-0 font-data text-data break-all text-muted">{row.url}</p>}
+          </>
+        ),
+      }));
+    case "claims":
+      return (chain.claims ?? []).map((row) => ({
+        id: row.id,
+        body: (
+          <>
+            <p className="m-0 text-ui break-words">{row.text}</p>
+            {typeof row.confidence === "number" && <Facts>confidence {row.confidence.toFixed(2)}</Facts>}
+          </>
+        ),
+      }));
+    case "events":
+      return (chain.events ?? []).map((row) => ({
+        id: row.id,
+        body: (
+          <>
+            <p className="m-0 text-ui break-words">{row.title}</p>
+            <Facts>
+              {humanize(row.event_type)}
+              {row.occurred_at && `, ${formatStamp(row.occurred_at)}`}
+              {typeof row.importance === "number" && `, importance ${row.importance.toFixed(2)}`}
+            </Facts>
+          </>
+        ),
+      }));
+    case "predictions":
+      return (chain.predictions ?? []).map((row) => ({ id: row.id, body: <Prediction row={row} chain={chain} /> }));
+    case "signals":
+      return (chain.signals ?? []).map((row) => ({ id: row.id, body: <Signal row={row} chain={chain} /> }));
+    case "decisions":
+      return (chain.decisions ?? []).map((row) => ({ id: row.id, body: <Decision row={row} /> }));
+    case "orders":
+      return (chain.orders ?? []).map((row) => ({ id: row.id, body: <Order row={row} /> }));
+    case "fills":
+      return (chain.fills ?? []).map((row) => ({ id: row.id, body: <Fill row={row} /> }));
+    case "lots":
+      return (chain.lots ?? []).map((row) => ({ id: row.id, body: <Lot row={row} /> }));
+    case "positions":
+      return (chain.positions ?? []).map((row) => ({
+        id: row.id,
+        body: (
+          <>
+            <p className="m-0 text-ui">
+              <SymbolLink symbol={row.symbol} exchange={row.exchange} /> held by <StrategyLink strategy={row.strategy} />
+            </p>
+            <Facts>
+              {qty(row.quantity)}, average cost {price(row.avg_cost)}
+            </Facts>
+          </>
+        ),
+      }));
+  }
+}
+
+/** Shown per hop before "Show all": a busy event can carry dozens of documents and claims,
+ * and the row asked about should not be pushed off the screen by them. */
+const PER_HOP = 3;
+
+interface StepRow {
+  id: string;
+  body: ReactNode;
+}
+
+function Rows({ rows, startId, many }: { rows: StepRow[]; startId: string; many: string }) {
+  const [all, setAll] = useState(false);
+  // The row the drawer was opened on is always among those shown.
+  const first = rows.slice(0, PER_HOP);
+  const start = rows.find((row) => row.id === startId);
+  const shown = all ? rows : start && !first.includes(start) ? [...first.slice(0, PER_HOP - 1), start] : first;
+  return (
+    <div className="mt-1 flex flex-col gap-2">
+      {shown.map((row) => {
+        const isStart = row.id === startId;
+        return (
+          <div key={row.id} className={`flex flex-col gap-0.5 rounded-control border px-2 py-1.5 ${isStart ? "border-muted bg-raised" : "border-line"}`}>
+            {isStart && <span className="text-data text-muted">Opened from this row</span>}
+            {row.body}
+          </div>
+        );
+      })}
+      {rows.length > PER_HOP && (
+        <button type="button" aria-expanded={all} onClick={() => setAll((open) => !open)} className="self-start text-data text-accent underline underline-offset-2">
+          {all ? `Show fewer ${many.toLowerCase()}` : `Show all ${rows.length} ${many.toLowerCase()}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The chain as connected steps, top to bottom. A hop with no rows is left out; a hop the
+ * viewer's access does not cover is named as such. The row the drawer was opened on is marked.
+ */
+export function ChainSteps({ chain }: { chain: AuditChain }) {
+  const withheld = new Set(chain.withheld ?? []);
+  const steps = HOPS.map((entry) => ({ ...entry, rows: blocks(chain, entry.hop), hidden: withheld.has(entry.hop) })).filter((step) => step.rows.length > 0 || step.hidden);
+  if (steps.length === 0) return <p className="m-0 text-ui text-muted">Nothing is linked to this row yet.</p>;
+  return (
+    <ol className="m-0 list-none p-0">
+      {steps.map((step, index) => (
+        <li key={step.hop} data-hop={step.hop} className="relative pb-4 pl-6 last:pb-0">
+          {index < steps.length - 1 && <span aria-hidden="true" className="absolute top-3 bottom-0 left-[5px] w-px bg-line" />}
+          <span aria-hidden="true" className={`absolute top-1 left-0 size-[11px] rounded-full border-2 bg-surface ${step.hidden ? "border-line" : "border-muted"}`} />
+          <h3 className="m-0 text-ui font-semibold">{step.rows.length > 1 ? `${step.many}, ${step.rows.length}` : step.rows.length === 1 ? step.one : step.many}</h3>
+          {step.hidden ? (
+            <p className="m-0 flex items-center gap-1.5 text-ui text-muted">
+              <Icon name="lock" size={14} className="shrink-0" />
+              Not part of your access.
+            </p>
+          ) : (
+            <Rows rows={step.rows} startId={chain.start.id} many={step.many} />
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}

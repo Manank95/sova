@@ -40,3 +40,63 @@ export type RunningJob = Schemas["RunningJob"];
 export type WorkerHealth = Schemas["WorkerHealth"];
 export type LlmBudget = Schemas["LlmBudget"];
 export type OpsHealth = Schemas["OpsHealth"];
+
+// ---- fund views (M1). Prices are per unit in the instrument currency and are never hidden;
+// quantities, values, P&L and fees are null for a hide-amounts viewer.
+export type RiskCheckOut = Schemas["RiskCheckOut"];
+export type CurvePoint = Schemas["CurvePoint"];
+export type PerformanceStats = Schemas["PerformanceStats"];
+export type Performance = Schemas["Performance"];
+export type RangeKey = Performance["range"];
+export type StrategyAllocation = Schemas["StrategyAllocation"];
+export type StrategyEvidence = Schemas["StrategyEvidence"];
+export type StrategyControls = Schemas["StrategyControls"];
+export type StrategyDetail = Schemas["StrategyDetail"];
+export type PositionRow = Schemas["PositionRow"];
+export type PositionGroup = Schemas["PositionGroup"];
+export type PositionsOut = Schemas["PositionsOut"];
+export type PortfolioSummary = Schemas["PortfolioSummary"];
+export type ExposureBar = Schemas["ExposureBar"];
+export type ExposureOut = Schemas["ExposureOut"];
+export type ExposureBy = ExposureOut["by"];
+export type OrderRow = Schemas["OrderRow"];
+export type OrderPage = Schemas["OrderPage"];
+export type FillRow = Schemas["FillRow"];
+export type FillPage = Schemas["FillPage"];
+export type LotRow = Schemas["LotRow"];
+export type LotPage = Schemas["LotPage"];
+export type DecisionRow = Schemas["DecisionRow"];
+export type DecisionPage = Schemas["DecisionPage"];
+/** `claim` is model-written text: render as text only. */
+export type PredictionRow = Schemas["PredictionRow"];
+export type CalibrationBin = Schemas["CalibrationBin"];
+export type StrategyCalls = Schemas["StrategyCalls"];
+export type ConfigChange = Schemas["ConfigChange"];
+export type StrategyConfig = Schemas["StrategyConfig"];
+export type BacktestRow = Schemas["BacktestRow"];
+export type StrategySpec = Schemas["StrategySpec"];
+export type AllocationRow = Schemas["AllocationRow"];
+export type AllocationsOut = Schemas["AllocationsOut"];
+export type AllocationChange = Schemas["AllocationChange"];
+export type TreemapNode = Schemas["TreemapNode"];
+export type InstrumentRef = Schemas["InstrumentRef"];
+export type InstrumentDetail = Schemas["InstrumentDetail"];
+export type BarsOut = Schemas["BarsOut"];
+export type BarInterval = BarsOut["interval"];
+
+/** Titles and claim text come from fetched documents: render as text only. */
+export type AuditChain = Schemas["AuditChain"];
+export type ChainSignal = Schemas["ChainSignal"];
+export type SearchOut = Schemas["SearchOut"];
+export type SearchGroup = Schemas["SearchGroup"];
+export type SearchHit = Schemas["SearchHit"];
+export type SearchKind = SearchGroup["kind"];
+
+export type ReasonBody = Schemas["ReasonBody"];
+export type TargetBody = Schemas["TargetBody"];
+export type BoundsValues = Schemas["BoundsValues"];
+export type BoundsBody = Schemas["BoundsBody"];
+export type RiskLimitBody = Schemas["RiskLimitBody"];
+export type RiskLimitOut = Schemas["RiskLimitOut"];
+export type RiskLimitChange = Schemas["RiskLimitChange"];
+export type RiskLimitsOut = Schemas["RiskLimitsOut"];

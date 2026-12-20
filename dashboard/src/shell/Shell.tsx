@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import { meQuery } from "../api/queries";
 import type { Me } from "../api/types";
 import { SkeletonRows } from "../ui";
+import { AuditDrawer } from "./AuditDrawer";
 import { BootError } from "./BootError";
 import { ChatDock } from "./ChatDock";
+import { ControlsProvider } from "./controls";
 import { MeContext } from "./MeContext";
 import { chatEnabled } from "./nav";
 import { BottomTabs, Rail, TopNav } from "./Nav";
@@ -42,6 +44,7 @@ function Frame({ me }: { me: Me }) {
 
   return (
     <MeContext value={me}>
+      <ControlsProvider>
       <div className="flex h-dvh flex-col bg-bg text-text">
         <a href="#page" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-surface focus:p-2">
           Skip to the page
@@ -58,7 +61,9 @@ function Frame({ me }: { me: Me }) {
         </div>
         <BottomTabs onChat={() => setChatOpen((open) => !open)} />
       </div>
+      <AuditDrawer />
       <Palette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      </ControlsProvider>
     </MeContext>
   );
 }

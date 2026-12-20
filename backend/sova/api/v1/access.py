@@ -11,7 +11,9 @@ behind the same function; handlers do not change.
 - `X-Sova-View-As: <user id>` lets an admin receive exactly what that user would receive.
   It can only lower what the caller sees, and every mutation refuses while it is set.
 - Amounts leave the API only as `Money`; `money()` hides the number for a principal with
-  `hide_amounts`, so redaction happens on the server.
+  `hide_amounts`, so redaction happens on the server. `qty()` hides quantities by the same
+  rule and `free_text()` blanks owner-facing prose that quotes them; `price()` is for
+  per-unit prices, which are market data and are not hidden.
 """
 
 from __future__ import annotations
@@ -214,6 +216,10 @@ def require_admin_write(p: Caller) -> Principal:
 Admin = Annotated[Principal, Depends(require_admin)]
 AdminWrite = Annotated[Principal, Depends(require_admin_write)]
 Performance = Annotated[Principal, Depends(require_section("performance"))]
+# `PortfolioView`, not `Portfolio`: that name is the ORM model in this module.
+PortfolioView = Annotated[Principal, Depends(require_section("portfolio"))]
+Positions = Annotated[Principal, Depends(require_section("positions"))]
+Calls = Annotated[Principal, Depends(require_section("calls"))]
 
 
 def money(p: Principal, amount: Decimal | int | float | str | None, currency: str) -> Money:
@@ -224,6 +230,41 @@ def money(p: Principal, amount: Decimal | int | float | str | None, currency: st
         amount=str(Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
         currency=currency,
     )
+
+
+def qty(p: Principal, quantity: Decimal | int | float | str | None) -> str | None:
+    """A quantity for this caller, hidden by the same rule as `money()`: units times a
+    public price is an amount."""
+    if quantity is None or p.hide_amounts:
+        return None
+    return format(Decimal(str(quantity)).normalize(), "f")
+
+
+def price(amount: Decimal | int | float | str | None, currency: str) -> Money:
+    """A per-unit price (a mark, a fill price, an average cost). Not hidden: a price is
+    market data, and without the quantity it says nothing about the size of the book.
+    Kept to 8 places because crypto and small-cap prices need more than cents."""
+    if amount is None:
+        return Money(amount=None, currency=currency)
+    value = Decimal(str(amount)).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+    text = format(value.normalize(), "f")
+    if "." not in text or len(text.split(".")[1]) < 2:
+        text = format(value.quantize(Decimal("0.01")), "f")
+    return Money(amount=text, currency=currency)
+
+
+def free_text(p: Principal, text: str | None) -> str:
+    """Text written for the owner (decision reasons, risk-check details, rationales)
+    quotes notionals and sizes, so it is an amount channel (lessons/0027): blank for a
+    viewer whose amounts are hidden."""
+    return "" if p.hide_amounts or not text else text
+
+
+def ledger_text(p: Principal, exc: Exception) -> str:
+    """Why the ledger could not produce a figure. Its messages name symbols and quote
+    quantities ("fills today (bought 12, sold 3) exceed the position held"), so a viewer
+    whose amounts are hidden gets a plain sentence instead."""
+    return "the ledger could not produce this figure" if p.hide_amounts else str(exc)
 
 
 def portfolio_for(session: Session, p: Principal) -> Portfolio:

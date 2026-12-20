@@ -16,9 +16,17 @@ The dashboard's TypeScript types are generated from these through FastAPI's Open
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StringConstraints,
+)
 
 Severity = Literal["info", "warn", "fault"]
 
@@ -105,6 +113,13 @@ class MutationResult(BaseModel):
     ok: bool = True
     audit_id: int
     detail: str = ""
+    # Old and new values, for the admin-guarded changes (allocation bounds, risk limits)
+    # and anything else where the screen should show exactly what was replaced.
+    before: dict[str, Any] | None = None
+    after: dict[str, Any] | None = None
+    # True when this is the stored answer to an `Idempotency-Key` already used: nothing
+    # was changed by this request.
+    replayed: bool = False
 
 
 # ------------------------------------------------------------------------------- desk
@@ -183,6 +198,12 @@ class StrategyRow(BaseModel):
     last_decision: LastDecision | None = None
     calls: CallStats | None = None
     flags: list[str] = Field(default_factory=list)
+    # Mark-to-market move since the previous session close (UTC day), this strategy only.
+    day_pnl: Money | None = None
+    # Cumulative P&L as % of the bucket (initial capital x target %), one point per day
+    # that has a stored snapshot, oldest first, ending now. Empty when there is none.
+    sparkline: list[float] = Field(default_factory=list)
+    next_run: datetime | None = None  # from the worker heartbeat; None if no job maps
 
 
 class AttentionItem(BaseModel):
@@ -260,3 +281,756 @@ class OpsHealth(BaseModel):
     worker: WorkerHealth
     llm: LlmBudget
     running: list[RunningJob] = Field(default_factory=list)
+
+
+# ------------------------------------------------------------------------ fund views
+# P5 M1 (plan §6.2, §6.3, §6.6, §7.3). Prices (`mark`, `avg_cost`, a fill `price`) are
+# per-unit market data in the INSTRUMENT currency and are not hidden; quantities, values,
+# P&L and fees are, for a viewer with `hide_amounts`. `*_base` is the portfolio's base
+# currency. There is no FX-effect P&L anywhere: the ledger is constant-currency (B13).
+RangeKey = Literal["1m", "3m", "6m", "ytd", "all"]
+
+
+class RiskCheckOut(BaseModel):
+    check: str
+    passed: bool
+    detail: str = ""  # blank for a hide-amounts viewer (it quotes notionals)
+
+
+class CurvePoint(BaseModel):
+    """Two return figures, on two different bases; plot one base per axis.
+
+    - `return_pct` is SINCE INCEPTION: equity vs initial capital (portfolio), or cumulative
+      P&L over the bucket (strategy). It does not start at 0 inside a range.
+    - `rebased_pct` is SINCE THE FIRST POINT OF THE REQUESTED RANGE: 0 at the first point,
+      and the last point equals `stats.return_pct`. `benchmark_pct` is on this same base,
+      so these two belong on one axis.
+    """
+
+    t: datetime
+    value: Money  # equity (portfolio) or cumulative P&L (strategy), base currency
+    return_pct: float | None  # since inception (see above)
+    rebased_pct: float | None  # since the first point of the range; same base as benchmark
+    benchmark_pct: float | None  # benchmark return since the first point of the range
+    drawdown_pct: float | None  # <= 0: distance below the running peak, in return points
+
+
+class PerformanceStats(BaseModel):
+    return_pct: float | None  # over the range: the last point's `rebased_pct`
+    max_drawdown_pct: float | None
+    hit_rate: float | None  # share of closed lots with realized P&L > 0 (all time)
+    closed_lots: int
+    trades: int  # fills in the range
+    turnover_pct: float | None  # traded notional in the range / denominator
+    traded: Money
+    fees: Money  # buy and sell fees in the range
+    sharpe: float | None  # None unless at least 20 daily returns exist; see `notes`
+    sharpe_n: int  # daily returns the Sharpe was (or would be) computed from
+
+
+class Performance(BaseModel):
+    """An equity or P&L curve built from stored history only. `basis` says exactly what
+    the series is; `notes` say what is missing."""
+
+    scope: Literal["portfolio", "strategy"]
+    key: str | None = None
+    range: RangeKey
+    value_kind: Literal["equity", "pnl"]
+    basis: str
+    base_currency: str
+    benchmark: str | None
+    denominator: Money  # what return_pct is measured against
+    points: list[CurvePoint]
+    stats: PerformanceStats
+    notes: list[str] = Field(default_factory=list)
+
+
+class StrategyAllocation(BaseModel):
+    target_pct: float
+    min_pct: float | None
+    max_pct: float | None
+    tilt_pts: float
+    effective_pct: float
+    deployable_pct: float  # 0 while the strategy is not trading (virtual allocation)
+    used_pct: float | None  # exposure as % of equity
+    used_of_bucket_pct: float | None
+    loss_limit_pct: float | None
+    profit_limit_pct: float | None
+    bucket: Money
+    used: Money
+    virtual: bool
+    locked: bool
+    rationale: str = ""
+
+
+class StrategyPnlOut(BaseModel):
+    realized: Money  # closed lots, net of sell fees
+    unrealized: Money
+    fees: Money  # buy fees (not in lot cost); total = realized + unrealized - fees
+    total: Money
+    return_on_bucket_pct: float | None
+
+
+class StrategyEvidence(BaseModel):
+    """Inputs for the plain "evidence so far" line."""
+
+    scored_calls: int | None  # None without the `calls` section
+    open_calls: int | None
+    hit_rate: float | None
+    brier: float | None
+    paper_trades: int | None  # fills; None without the `positions` section
+    closed_lots: int | None
+    first_trade_at: datetime | None
+    backtests: int
+
+
+class StrategyControls(BaseModel):
+    """What the owner may do right now (admin only; None for everyone else)."""
+
+    can_pause: bool
+    can_resume: bool
+    can_flatten: bool  # open positions without a close queued, or queued buys to cancel
+    # Orders that have not reached a broker. Pause and flatten cancel the buys; queued
+    # sells (closes) are left to fill. None without the `positions` section.
+    pending_buys: int | None = None
+    pending_sells: int | None = None
+    paused_from: str | None = None  # the status a resume would return to
+    resume_blocked: str | None = None  # why resume is not offered
+
+
+class StrategyDetail(BaseModel):
+    key: str
+    name: str
+    family: str
+    markets: list[str]
+    status: str
+    is_custom: bool
+    allocation: StrategyAllocation | None
+    pnl: StrategyPnlOut
+    day_pnl: Money | None
+    positions_open: int | None
+    pending_orders: int | None
+    last_decision: LastDecision | None = None
+    next_run: datetime | None = None
+    evidence: StrategyEvidence
+    controls: StrategyControls | None = None
+    flags: list[str] = Field(default_factory=list)
+    spec_available: bool = False
+
+
+class PositionRow(BaseModel):
+    """One holding (portfolio x strategy x instrument), native side first (§7.3)."""
+
+    id: str
+    symbol: str
+    name: str | None
+    exchange: str
+    market: str
+    exchange_tz: str | None  # IANA zone of the market's session; None for FX / crypto
+    asset_class: str
+    currency: str
+    strategy: str | None  # None = the owner's manual bucket
+    quantity: str | None
+    avg_cost: Money  # instrument currency, per unit
+    mark: Money  # instrument currency, per unit
+    mark_at: datetime | None
+    mark_source: str  # bar | cost (no bar: carried at cost)
+    value: Money  # instrument currency
+    value_base: Money
+    unrealized: Money  # instrument currency, vs FIFO lot cost
+    unrealized_base: Money
+    return_pct: float | None  # price return in the instrument currency
+    weight_pct: float | None  # of portfolio equity
+    fx_rate: str | None  # base per unit of the instrument currency; None when missing
+    fx_note: str
+    opened_at: datetime | None  # first fill of the lots still open
+    fees: Money  # buy fees on the units still held, instrument currency
+
+
+class PositionGroup(BaseModel):
+    key: str
+    label: str
+    count: int
+    value_base: Money
+    unrealized_base: Money
+    weight_pct: float | None
+    # Native subtotals, only when every row of the group is in one currency.
+    currency: str | None = None
+    value: Money | None = None
+    unrealized: Money | None = None
+    rows: list[PositionRow]
+
+
+class PositionsOut(BaseModel):
+    as_of: datetime
+    base_currency: str
+    group: Literal["strategy", "market", "currency", "none"]
+    groups: list[PositionGroup]
+    count: int
+    value_base: Money
+    unrealized_base: Money
+    equity: Money
+    notes: list[str] = Field(default_factory=list)
+
+
+class CurrencyExposure(BaseModel):
+    currency: str
+    exposure: Money  # in that currency
+    exposure_base: Money
+    pct: float | None  # of equity
+    fx_rate: str | None
+    fx_note: str
+
+
+class PortfolioSummary(BaseModel):
+    as_of: datetime
+    portfolio: str
+    base_currency: str
+    equity: Money
+    cash: Money  # ledger cash, INCLUDING the owner reserve
+    cash_free: Money  # free cash, after the reserve: max(cash - reserve, 0)
+    reserve: Money
+    initial_capital: Money
+    deployable: Money  # equity - reserve
+    deployed: Money  # gross exposure
+    deployed_pct: float | None
+    reserve_pct: float | None
+    budget_pct: float | None  # what the allocator may deploy: 100 - reserve %
+    day_pnl: Money
+    day_pnl_pct: float | None
+    total_pnl: Money
+    total_return_pct: float | None
+    realized: Money
+    unrealized: Money
+    fees: Money
+    positions_open: int | None  # None without the `positions` section
+    strategies_trading: int
+    by_currency: list[CurrencyExposure]
+    benchmark: Benchmark | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
+class ExposureBar(BaseModel):
+    key: str
+    label: str
+    exposure: Money
+    pct: float | None  # of current equity
+    pct_of_capital: float | None  # of initial capital: the base the risk caps use
+    cap_pct: float | None  # None where no cap applies
+    cap_key: str | None  # the risk_limits key (or "allocation") the cap comes from
+    cap_basis: Literal["capital", "equity"] | None = None
+    over: bool = False
+    detail: str = ""
+    ref: dict[str, str] | None = None
+
+
+class ExposureOut(BaseModel):
+    as_of: datetime
+    by: Literal["strategy", "market", "currency", "theme", "instrument"]
+    base_currency: str
+    bars: list[ExposureBar]
+    notes: list[str] = Field(default_factory=list)
+
+
+class OrderRow(BaseModel):
+    id: str
+    placed_at: datetime
+    updated_at: datetime | None
+    strategy: str | None
+    symbol: str
+    exchange: str
+    market: str  # calendar market (US, NSE, CME_ENERGY, CRYPTO ...)
+    exchange_tz: str | None  # IANA zone of that market's session; None for FX / crypto
+    currency: str
+    side: str
+    order_type: str
+    status: str
+    mode: str
+    broker: str
+    quantity: str | None
+    filled_quantity: str | None
+    limit_price: Money | None
+    avg_fill_price: Money | None
+    decision_id: str
+
+
+class OrderPage(BaseModel):
+    items: list[OrderRow]
+    next_cursor: str | None = None  # None on the last page
+
+
+class FillRow(BaseModel):
+    id: str
+    filled_at: datetime
+    order_id: str
+    strategy: str | None
+    symbol: str
+    exchange: str
+    market: str
+    exchange_tz: str | None
+    currency: str
+    side: str
+    quantity: str | None
+    price: Money
+    notional: Money
+    fee: Money
+
+
+class FillPage(BaseModel):
+    items: list[FillRow]
+    next_cursor: str | None = None
+
+
+class LotRow(BaseModel):
+    id: str
+    strategy: str | None
+    symbol: str
+    exchange: str
+    market: str
+    exchange_tz: str | None
+    currency: str
+    status: Literal["open", "partial", "closed"]
+    opened_at: datetime
+    closed_at: datetime | None
+    quantity: str | None
+    quantity_remaining: str | None
+    cost_basis: Money  # per unit, instrument currency
+    realized_pnl: Money | None  # instrument currency; None until something is closed
+    open_fill_id: str
+    close_fill_ids: list[str] = Field(default_factory=list)
+    wash_sale_flag: bool = False
+
+
+class LotPage(BaseModel):
+    items: list[LotRow]
+    next_cursor: str | None = None
+
+
+class DecisionRow(BaseModel):
+    id: str
+    created_at: datetime
+    strategy: str | None
+    symbol: str
+    exchange: str
+    market: str
+    exchange_tz: str | None
+    currency: str
+    action: str
+    status: str
+    quantity: str | None
+    notional: Money
+    reason: str  # blank for a hide-amounts viewer
+    risk_checks: list[RiskCheckOut]
+    failed_checks: list[str] = Field(default_factory=list)
+    decided_by: str
+    signal_id: str | None
+    order_ids: list[str] = Field(default_factory=list)
+
+
+class DecisionPage(BaseModel):
+    items: list[DecisionRow]
+    next_cursor: str | None = None
+
+
+class PredictionRow(BaseModel):
+    id: str
+    registered_at: datetime
+    agent: str | None
+    strategy: str | None
+    symbol: str | None
+    market: str | None
+    direction: str
+    confidence: float
+    horizon_end: datetime
+    status: str
+    mode: str
+    claim: str  # model-written: render as text
+    hit: bool | None = None
+    brier: float | None = None
+    skill_version_id: str | None = None
+
+
+class CalibrationBin(BaseModel):
+    bucket: str  # "0.6-0.8"
+    n: int
+    predicted: float
+    observed: float
+
+
+class StrategyCalls(BaseModel):
+    key: str
+    stats: CallStats | None
+    mean_confidence: float | None
+    calibration: list[CalibrationBin]
+    items: list[PredictionRow]
+    next_cursor: str | None = None
+
+
+class ConfigChange(BaseModel):
+    audit_id: int
+    at: datetime
+    actor: str | None
+    action: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str = ""
+
+
+class StrategyConfig(BaseModel):
+    key: str
+    config: dict[str, Any]
+    history: list[ConfigChange]
+
+
+class BacktestRow(BaseModel):
+    id: str
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    period_start: datetime
+    period_end: datetime
+    metrics: dict[str, Any]  # ratios and counts only for a hide-amounts viewer
+    params: dict[str, Any]
+    skill_version_id: str | None = None
+
+
+class StrategySpec(BaseModel):
+    key: str
+    path: str  # relative to the repository, e.g. docs/strategies/call-follower.md
+    markdown: str  # our own document; still rendered through the sanitising viewer
+
+
+class AllocationRow(BaseModel):
+    strategy: str
+    name: str
+    status: str
+    allocation: StrategyAllocation
+    set_by: str | None
+    set_at: datetime | None
+
+
+# The ranges `PUT /portfolio/allocations/{key}/bounds` accepts (percent, stored to 3 places).
+PCT_STEP = 0.001
+LOSS_LIMIT_MAX = 100.0
+PROFIT_LIMIT_MAX = 999.0  # the column is Numeric(6, 3)
+
+
+class NumberRange(BaseModel):
+    min: float
+    max: float
+
+
+class BoundsLimits(BaseModel):
+    step: float = PCT_STEP
+    min_pct: NumberRange = NumberRange(min=0, max=100)
+    max_pct: NumberRange = NumberRange(min=0, max=100)
+    loss_limit_pct: NumberRange = NumberRange(min=PCT_STEP, max=LOSS_LIMIT_MAX)
+    profit_limit_pct: NumberRange = NumberRange(min=PCT_STEP, max=PROFIT_LIMIT_MAX)
+
+
+class AllocationsOut(BaseModel):
+    as_of: datetime
+    base_currency: str
+    equity: Money
+    reserve: Money
+    reserve_pct: float | None
+    budget_pct: float | None
+    targets_sum_pct: float  # owner targets of the trading strategies
+    # What the bounds endpoint accepts, so a form mirrors the server instead of guessing.
+    bounds_limits: BoundsLimits = Field(default_factory=lambda: BoundsLimits())
+    rows: list[AllocationRow]
+    notes: list[str] = Field(default_factory=list)
+
+
+class AllocationChange(BaseModel):
+    id: str
+    strategy: str | None
+    target_pct: float
+    min_pct: float | None
+    max_pct: float | None
+    loss_limit_pct: float | None
+    profit_limit_pct: float | None
+    set_by_kind: str
+    set_by: str | None
+    rationale: str  # blank for a hide-amounts viewer
+    effective_from: datetime
+    effective_to: datetime | None
+    in_force: bool
+
+
+class TreemapNode(BaseModel):
+    id: str
+    label: str
+    kind: Literal["capital", "strategy", "market", "position", "cash", "reserve"]
+    weight_pct: float | None  # of equity
+    value: Money
+    return_pct: float | None = None  # positions: price return in the instrument currency
+    children: list[TreemapNode] = Field(default_factory=list)
+
+
+class InstrumentRef(BaseModel):
+    id: str
+    symbol: str
+    exchange: str
+    name: str | None
+    asset_class: str
+    currency: str
+    is_active: bool
+
+
+class InstrumentHolding(BaseModel):
+    strategy: str | None
+    quantity: str | None
+    value_base: Money
+    unrealized_base: Money
+
+
+class InstrumentDetail(InstrumentRef):
+    market: str
+    exchange_tz: str | None
+    constraints: dict[str, Any]
+    last_close: Money | None
+    last_bar_at: datetime | None
+    holdings: list[InstrumentHolding]
+    open_calls: int | None  # None without the `calls` section
+    # Other rows that carry the same symbol on another exchange: pass `?exchange=`.
+    alternatives: list[InstrumentRef] = Field(default_factory=list)
+
+
+class BarOut(BaseModel):
+    t: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float | None
+
+
+class FillMarker(BaseModel):
+    t: datetime
+    side: str
+    price: float
+    quantity: str | None
+    strategy: str | None
+    fill_id: str
+    order_id: str
+
+
+class BarsOut(BaseModel):
+    symbol: str
+    exchange: str
+    market: str  # the markers' fills are stamped in UTC; show them in `exchange_tz`
+    exchange_tz: str | None
+    currency: str
+    interval: Literal["1d", "5m"]
+    range: str
+    bars: list[BarOut]
+    markers: list[FillMarker]
+    notes: list[str] = Field(default_factory=list)
+
+
+# ------------------------------------------------------------------------ audit chain
+class ChainRef(BaseModel):
+    kind: str
+    id: str
+
+
+class ChainDocument(BaseModel):
+    id: str
+    title: str | None  # fetched text: untrusted, render as text
+    url: str | None
+    source: str | None
+    published_at: datetime | None
+
+
+class ChainClaim(BaseModel):
+    id: str
+    event_id: str
+    document_id: str | None
+    text: str  # extracted from a fetched document: untrusted, render as text
+    confidence: float | None
+
+
+class ChainEvent(BaseModel):
+    id: str
+    title: str  # untrusted, render as text
+    event_type: str
+    occurred_at: datetime | None
+    importance: float | None
+
+
+class ChainSignal(BaseModel):
+    id: str
+    created_at: datetime
+    strategy: str | None
+    symbol: str
+    action: str
+    strength: float | None
+    horizon: str | None
+    rationale: str  # blank for a hide-amounts viewer
+    prediction_id: str | None
+    skill_version_id: str | None
+
+
+class ChainSkill(BaseModel):
+    id: str
+    skill: str
+    version: int
+    status: str
+
+
+class ChainPosition(BaseModel):
+    id: str
+    strategy: str | None
+    symbol: str
+    exchange: str
+    currency: str
+    quantity: str | None
+    avg_cost: Money
+
+
+class AuditChain(BaseModel):
+    """document -> claim -> event -> prediction -> signal -> decision -> order -> fill ->
+    lot (-> position), through the row asked for. A hop that does not exist is an empty
+    list; a hop the caller's sections do not cover is empty too and named in `withheld`."""
+
+    start: ChainRef
+    documents: list[ChainDocument] = Field(default_factory=list)
+    claims: list[ChainClaim] = Field(default_factory=list)
+    events: list[ChainEvent] = Field(default_factory=list)
+    predictions: list[PredictionRow] = Field(default_factory=list)
+    signals: list[ChainSignal] = Field(default_factory=list)
+    decisions: list[DecisionRow] = Field(default_factory=list)
+    orders: list[OrderRow] = Field(default_factory=list)
+    fills: list[FillRow] = Field(default_factory=list)
+    lots: list[LotRow] = Field(default_factory=list)
+    positions: list[ChainPosition] = Field(default_factory=list)
+    skill_versions: list[ChainSkill] = Field(default_factory=list)
+    withheld: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+# ----------------------------------------------------------------------------- search
+SearchKind = Literal[
+    "instrument", "strategy", "agent", "job", "theme", "entity", "prediction", "event", "report"
+]
+
+
+class SearchHit(BaseModel):
+    label: str
+    sublabel: str = ""
+    ref: ChainRef  # {"kind": "instrument", "id": "<uuid>"}; what the palette opens
+
+
+class SearchGroup(BaseModel):
+    kind: SearchKind
+    hits: list[SearchHit]
+
+
+class SearchOut(BaseModel):
+    q: str
+    mode: Literal["text"] = "text"
+    groups: list[SearchGroup]  # only kinds with at least one hit, in a fixed order
+    searched: list[SearchKind]  # the kinds this caller's sections allowed
+    notes: list[str] = Field(default_factory=list)
+
+
+# ------------------------------------------------------------------- fund controls
+# Stripped first, then at least three characters: "  a " is not a reason.
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+
+
+class ReasonBody(BaseModel):
+    reason: Reason
+
+
+class TargetBody(BaseModel):
+    target_pct: float = Field(ge=0, le=100)
+    reason: Reason
+
+
+class BoundsValues(BaseModel):
+    """The four owner limits of one strategy's allocation, as stored (None = not set)."""
+
+    min_pct: float | None
+    max_pct: float | None
+    loss_limit_pct: float | None
+    profit_limit_pct: float | None
+
+
+class BoundsBody(BaseModel):
+    """Admin-guarded. `expected` is what the screen showed; a mismatch is a 409. Leave
+    `loss_limit_pct` / `profit_limit_pct` out to keep them, send null to clear them."""
+
+    min_pct: float = Field(ge=0, le=100)
+    max_pct: float = Field(ge=0, le=100)
+    # Stored to three places; a value that rounds below 0.001 is refused (controls.py).
+    loss_limit_pct: float | None = Field(default=None, gt=0, le=LOSS_LIMIT_MAX)
+    profit_limit_pct: float | None = Field(default=None, gt=0, le=PROFIT_LIMIT_MAX)
+    expected: BoundsValues
+    confirm: str  # the strategy key, typed
+    reason: Reason
+
+
+class RiskLimitBody(BaseModel):
+    """Admin-guarded. `value` is the number (or `{field: number}` exactly as the risk
+    engine reads the key). `expected` is the number in force IN THAT SCOPE, or null when
+    the scope has no row (the engine default or the global row applies)."""
+
+    value: StrictInt | StrictFloat | dict[str, StrictInt | StrictFloat]
+    portfolio_scope: Literal["global", "portfolio"]
+    expected: float | None
+    confirm: str  # the limit key, typed
+    reason: Reason
+
+
+class RiskLimitRow(BaseModel):
+    id: str
+    value: float | None  # None when the row lacks the field the engine reads
+    raw: dict[str, Any]
+    set_by_kind: str
+    set_by: str | None
+    set_at: datetime
+
+
+class LimitOverride(BaseModel):
+    strategy: str
+    value: float
+
+
+class RiskLimitOut(BaseModel):
+    key: str
+    label: str
+    field: str  # the JSON field the engine reads: pct | usd | hours
+    unit: Literal["pct", "usd", "hours", "flag"]
+    min: float  # the band a new value must fall in; outside it the PUT is refused
+    max: float
+    default: float  # the engine's built-in value when no row exists
+    effective: float  # what the engine uses for this portfolio right now
+    source: Literal["portfolio", "global", "default"]
+    global_row: RiskLimitRow | None = None
+    portfolio_row: RiskLimitRow | None = None
+    # True when both rows exist: the portfolio row wins and the global one has no effect
+    # on this portfolio (`source` says which row is in force).
+    global_shadowed: bool = False
+    # Strategies whose own config replaces this limit (only `stale_data_hours` today).
+    overridden_by: list[LimitOverride] = Field(default_factory=list)
+
+
+class RiskLimitChange(BaseModel):
+    audit_id: int
+    at: datetime
+    actor: str | None
+    key: str
+    scope: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str = ""
+
+
+class RiskLimitsOut(BaseModel):
+    portfolio: str
+    limits: list[RiskLimitOut]
+    history: list[RiskLimitChange]
+    # Checks the engine runs that are NOT limits and cannot be edited anywhere.
+    not_editable: list[str]

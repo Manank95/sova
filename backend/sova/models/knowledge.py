@@ -154,6 +154,13 @@ class Event(Base):
             "importance IS NULL OR (importance >= 0 AND importance <= 1)",
             name="importance_range",
         ),
+        # Substring search over titles for the dashboard search box (migration 0011).
+        Index(
+            "ix_events_title_trgm",
+            "title",
+            postgresql_using="gin",
+            postgresql_ops={"title": "gin_trgm_ops"},
+        ),
     )
 
 

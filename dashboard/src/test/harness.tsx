@@ -1,0 +1,67 @@
+import { QueryClient } from "@tanstack/react-query";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { render } from "@testing-library/react";
+import { vi } from "vitest";
+import { App } from "../App";
+import type { Me, Money } from "../api/types";
+import { createAppRouter } from "../router";
+
+// The whole app in jsdom against a table of canned /api/v1 answers, for the fund screens.
+
+export const usd = (amount: string | null): Money => ({ amount, currency: "USD" });
+export const inr = (amount: string | null): Money => ({ amount, currency: "INR" });
+
+const owner = { id: "u-owner", email: "owner@example.test", display_name: "Owner", role: "owner", is_active: true };
+export const guest = { id: "u-guest", email: "guest@example.test", display_name: "Guest Person", role: "family", is_active: true };
+
+export const OWNER: Me = {
+  user: owner,
+  is_admin: true,
+  plan: "owner",
+  sections: ["performance", "portfolio", "positions", "calls", "themes", "news", "reports"],
+  report_kinds: ["*"],
+  capabilities: {},
+  hide_amounts: false,
+  viewing_as: null,
+  base_currency: "USD",
+  execution_mode: "paper",
+};
+export const FAMILY: Me = { ...OWNER, user: guest, is_admin: false, plan: "family", hide_amounts: true };
+
+export interface Sent {
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+type Answer = unknown | ((sent: Sent) => unknown | { status: number; detail: string });
+
+/**
+ * Stubs fetch with `answers` keyed by path (query string included; a key ending in `*` matches
+ * by prefix). Anything else is a 404, which also sends the activity feed to polling. Returns
+ * the requests made, in order.
+ */
+export function stubApi(me: Me, answers: Record<string, Answer>): Sent[] {
+  const sent: Sent[] = [];
+  const table: Record<string, Answer> = { "/api/v1/me": me, "/api/v1/markets/sessions": [], "/api/v1/desk/attention": [], "/api/v1/activity*": { items: [], next_cursor: "c0" }, ...answers };
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const request: Sent = { method: init?.method ?? "GET", path: url, headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body ? JSON.parse(String(init.body)) : undefined };
+    sent.push(request);
+    const key = Object.keys(table).find((candidate) => (candidate.endsWith("*") ? url.startsWith(candidate.slice(0, -1)) : candidate === url));
+    if (!key) return new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
+    const entry = table[key];
+    const body = typeof entry === "function" ? (entry as (sent: Sent) => unknown)(request) : entry;
+    if (body && typeof body === "object" && "status" in body && "detail" in body && typeof body.status === "number") {
+      return new Response(JSON.stringify({ detail: body.detail }), { status: body.status });
+    }
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  return sent;
+}
+
+export function renderAt(path: string) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }));
+  return { router, queryClient, ...render(<App router={router} queryClient={queryClient} />) };
+}

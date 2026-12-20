@@ -2,12 +2,20 @@
 
 const moneyFormats = new Map<string, Intl.NumberFormat>();
 
+/**
+ * Each currency is grouped the way it is written, whatever the browser's locale: dollars in
+ * thousands (en-US), rupees in lakh and crore (en-IN). The same book must read the same on
+ * every device. Other currencies use en-US grouping.
+ */
+const CURRENCY_LOCALE: Record<string, string> = { USD: "en-US", INR: "en-IN" };
+const localeOf = (currency: string) => CURRENCY_LOCALE[currency] ?? "en-US";
+
 function moneyFormat(currency: string, digits: number): Intl.NumberFormat {
   const key = `${currency}:${digits}`;
   let format = moneyFormats.get(key);
   if (!format) {
     try {
-      format = new Intl.NumberFormat(undefined, {
+      format = new Intl.NumberFormat(localeOf(currency), {
         style: "currency",
         currency,
         minimumFractionDigits: digits,
@@ -15,7 +23,7 @@ function moneyFormat(currency: string, digits: number): Intl.NumberFormat {
       });
     } catch {
       // not an ISO currency code (a crypto unit, say): show the number and name the unit
-      format = new Intl.NumberFormat(undefined, { maximumFractionDigits: Math.max(digits, 2) });
+      format = new Intl.NumberFormat("en-US", { maximumFractionDigits: Math.max(digits, 2) });
     }
     moneyFormats.set(key, format);
   }
@@ -102,4 +110,106 @@ export function formatSpan(ms: number): string {
 
 export function humanize(key: string): string {
   return key.replace(/[_.]+/g, " ");
+}
+
+const dateOnly = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+const shortStamp = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const shortStamp24 = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** The viewer's day and time on a 24-hour clock, to sit beside an exchange time. */
+export function formatShortStamp24(iso: string): string {
+  return shortStamp24.format(new Date(iso));
+}
+
+/** Local date, "20 Dec 2026". */
+export function formatDate(iso: string): string {
+  return dateOnly.format(new Date(iso));
+}
+
+/** Local day and time without the year, "25 Nov, 09:15". */
+export function formatShortStamp(iso: string): string {
+  return shortStamp.format(new Date(iso));
+}
+
+/** Short names for the exchange zones the API sends; any other zone is named in full. */
+const ZONE_NAME: Record<string, string> = { "Asia/Kolkata": "IST", "America/New_York": "ET", "America/Chicago": "CT", UTC: "UTC" };
+const zoneFormats = new Map<string, Intl.DateTimeFormat>();
+
+function zoneFormat(zone: string): Intl.DateTimeFormat | null {
+  let format = zoneFormats.get(zone);
+  if (!format) {
+    try {
+      format = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: zone });
+    } catch {
+      return null; // not a zone this browser knows
+    }
+    zoneFormats.set(zone, format);
+  }
+  return format;
+}
+
+/**
+ * "25 Nov, 09:15 IST": the moment on the exchange's own clock, 24-hour (plan §7.3). The zone
+ * is the row's `exchange_tz` from the API. Without one (FX, crypto, an unknown market) the
+ * time is shown in UTC and labelled UTC; no zone is ever guessed here.
+ */
+export function formatExchangeTime(iso: string, exchangeTz: string | null | undefined): string {
+  const format = exchangeTz ? zoneFormat(exchangeTz) : null;
+  if (!exchangeTz || !format) return `${zoneFormat("UTC")!.format(new Date(iso))} UTC`;
+  return `${format.format(new Date(iso))} ${ZONE_NAME[exchangeTz] ?? exchangeTz}`;
+}
+
+const quantity = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
+
+/** A quantity as stored (a decimal string), without trailing zeros. */
+export function formatQuantity(value: string): string {
+  const number = Number(value);
+  return Number.isFinite(number) ? quantity.format(number) : value;
+}
+
+/** A per-unit price: two decimals, more for small prices so a sub-rupee move is visible. */
+export function formatPrice(amount: number, currency: string): string {
+  return formatAmount(amount, currency, Math.abs(amount) < 10 ? 4 : 2);
+}
+
+/** "in 3h 05m" or "2d 4h ago", from a moment and the current time. */
+export function formatRelative(iso: string, now: number): string {
+  const delta = new Date(iso).getTime() - now;
+  if (Math.abs(delta) < 1000) return "now";
+  return delta > 0 ? `in ${formatSpan(delta)}` : `${formatSpan(-delta)} ago`;
+}
+
+const symbols = new Map<string, string>();
+
+/** "₹" for INR, "$" for USD; the code itself when the locale has no symbol for it. */
+export function currencySymbol(currency: string): string {
+  let symbol = symbols.get(currency);
+  if (symbol === undefined) {
+    try {
+      const parts = new Intl.NumberFormat(localeOf(currency), { style: "currency", currency, currencyDisplay: "narrowSymbol" }).formatToParts(0);
+      symbol = parts.find((part) => part.type === "currency")?.value ?? currency;
+    } catch {
+      symbol = currency;
+    }
+    symbols.set(currency, symbol);
+  }
+  return symbol;
+}
+
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** The calendar day ("2026-12-18") a moment falls on at the exchange (UTC without a zone): a
+ * daily bar stamped at local midnight and a fill later that session share it. */
+export function exchangeDay(iso: string, exchangeTz: string | null | undefined): string {
+  const zone = exchangeTz ?? "UTC";
+  let format = dayFormats.get(zone);
+  if (!format) {
+    try {
+      format = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: zone });
+    } catch {
+      format = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC" });
+    }
+    dayFormats.set(zone, format);
+  }
+  return format.format(new Date(iso));
 }

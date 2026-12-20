@@ -35,6 +35,7 @@ function* walk(dir) {
 }
 
 const problems = [];
+const allowances = [];
 let scanned = 0;
 for (const path of walk(src)) {
   const rel = relative(root, path);
@@ -45,16 +46,24 @@ for (const path of walk(src)) {
   if (!isTsx && !isTs && !isCss) continue;
   scanned += 1;
   // Font names are checked in components and CSS; plain .ts may describe a font set in words.
-  const rules = [...COLOUR, ...RADIUS, ...(isTs ? [] : FONT)];
+  const named = (list, rule) => list.map(([pattern, message]) => [pattern, message, rule]);
+  const rules = [...named(COLOUR, "colour"), ...named(RADIUS, "radius"), ...(isTs ? [] : named(FONT, "font"))];
   readFileSync(path, "utf8")
     .split("\n")
     .forEach((line, index) => {
-      for (const [pattern, message] of rules) {
+      // One escape, greppable: a line that passes a token's value to a third-party option
+      // whose own name trips a rule names that rule, `tokens-allow(font): <why>`. Only the
+      // named rule is skipped on that line; a reason is required.
+      const allowed = line.match(/tokens-allow\((colour|radius|font)\):\s*\S/)?.[1];
+      if (allowed) allowances.push(`${rel}:${index + 1}  ${allowed}`);
+      for (const [pattern, message, rule] of rules) {
+        if (rule === allowed) continue;
         if (pattern.test(line)) problems.push(`${rel}:${index + 1}  ${message}\n    ${line.trim().slice(0, 140)}`);
       }
     });
 }
 
 for (const problem of problems) console.log(problem);
-console.log(`${scanned} files scanned outside src/styles, ${problems.length} token violations`);
+for (const allowance of allowances) console.log(`allowed  ${allowance}`);
+console.log(`${scanned} files scanned outside src/styles, ${problems.length} token violations, ${allowances.length} tokens-allow ${allowances.length === 1 ? "allowance" : "allowances"}`);
 process.exit(problems.length ? 1 : 0);

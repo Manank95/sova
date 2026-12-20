@@ -1,6 +1,3 @@
-import { scaleLinear } from "d3-scale";
-import { line } from "d3-shape";
-
 interface SparklineProps {
   values: readonly number[];
   /** What the line shows, for screen readers: "Equity, last 30 sessions". */
@@ -10,17 +7,20 @@ interface SparklineProps {
 }
 
 /**
- * A trend line without axes, on d3-scale and d3-shape. The stroke takes the direction of first
+ * A trend line without axes. Two linear maps and a polyline, written out so the strategy board
+ * does not pull a scale library into the first load. The stroke takes the direction of first
  * to last value; the colours are token utilities, so the line follows the theme.
  */
 export function Sparkline({ values, label, width = 96, height = 24 }: SparklineProps) {
   if (values.length < 2) return null;
   const pad = 2;
-  const x = scaleLinear([0, values.length - 1], [pad, width - pad]);
   const lo = Math.min(...values);
   const hi = Math.max(...values);
-  const y = scaleLinear(lo === hi ? [lo - 1, hi + 1] : [lo, hi], [height - pad, pad]);
-  const path = line<number>((_, i) => x(i), (value) => y(value))([...values]) ?? "";
+  const span = hi - lo || 2;
+  const base = hi === lo ? lo - 1 : lo;
+  const x = (index: number) => pad + (index / (values.length - 1)) * (width - 2 * pad);
+  const y = (value: number) => height - pad - ((value - base) / span) * (height - 2 * pad);
+  const path = values.map((value, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(2)},${y(value).toFixed(2)}`).join("");
   const last = values[values.length - 1]!;
   const up = last >= values[0]!;
   return (

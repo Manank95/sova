@@ -46,6 +46,8 @@ AUDIT_PREFIXES = (
     "strategy.status_changed",
     "strategy.config_changed",
     "strategy.promote",
+    "strategy.paused",
+    "strategy.flattened",
     "strategy.created",
     "allocation.",
     "risk_limit.",
@@ -152,9 +154,10 @@ def _predictions(
 ) -> list[ActivityItem]:
     out: list[ActivityItem] = []
     base = (
-        select(Prediction, Agent.key, Instrument.symbol)
+        select(Prediction, Agent.key, Instrument.symbol, Strategy.key)
         .outerjoin(Agent, Agent.id == Prediction.agent_id)
         .outerjoin(Instrument, Instrument.id == Prediction.instrument_id)
+        .outerjoin(Strategy, Strategy.id == Prediction.strategy_id)
         .where(Prediction.mode == "live")
     )
     registered = base.where(Prediction.registered_at > since)
@@ -162,7 +165,11 @@ def _predictions(
     if until is not None:
         registered = registered.where(Prediction.registered_at <= until)
         scored = scored.where(Prediction.scored_at <= until)
-    for pred, agent, symbol in session.execute(
+    # `strategy:<key>` only for a call the strategy registered itself. A follower
+    # (call_follower) acts on other agents' calls; which one it will follow is decided at
+    # its next run, so that link is not knowable here and its page refetches on its own
+    # decision items instead.
+    for pred, agent, symbol, strategy in session.execute(
         _ordered(registered, Prediction.registered_at, newest)
     ):
         out.append(
@@ -177,10 +184,13 @@ def _predictions(
                 symbol=symbol,
                 market=pred.market,
                 refs={"prediction": str(pred.id)},
-                topics=["calls"],
+                strategy=strategy,
+                topics=["calls"] + ([f"strategy:{strategy}"] if strategy else []),
             )
         )
-    for pred, agent, symbol in session.execute(_ordered(scored, Prediction.scored_at, newest)):
+    for pred, agent, symbol, strategy in session.execute(
+        _ordered(scored, Prediction.scored_at, newest)
+    ):
         hit = (pred.outcome or {}).get("hit")
         verdict = "hit" if hit else ("unscorable" if pred.status != "scored" else "miss")
         brier = f", Brier {float(pred.brier):.3f}" if pred.brier is not None else ""
@@ -196,7 +206,9 @@ def _predictions(
                 symbol=symbol,
                 market=pred.market,
                 refs={"prediction": str(pred.id)},
-                topics=["calls"],
+                strategy=strategy,
+                # A scored call is no longer open: the Desk's open-calls count changed.
+                topics=["calls", "desk"] + ([f"strategy:{strategy}"] if strategy else []),
             )
         )
     return out

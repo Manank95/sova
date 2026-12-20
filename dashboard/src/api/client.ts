@@ -57,11 +57,18 @@ export class ApiError extends Error {
   }
 }
 
-async function failureDetail(resp: Response): Promise<string> {
+export async function failureDetail(resp: Response): Promise<string> {
   try {
     const body: unknown = await resp.json();
-    if (body && typeof body === "object" && "detail" in body && typeof body.detail === "string") {
-      return body.detail;
+    if (body && typeof body === "object" && "detail" in body) {
+      if (typeof body.detail === "string") return body.detail;
+      // A body that failed validation: FastAPI lists the fields.
+      if (Array.isArray(body.detail)) {
+        return body.detail
+          .map((item: unknown) => (item && typeof item === "object" && "msg" in item ? String(item.msg) : ""))
+          .filter(Boolean)
+          .join("; ");
+      }
     }
   } catch {
     // not JSON: the status line is all there is

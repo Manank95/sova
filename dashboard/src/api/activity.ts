@@ -14,12 +14,15 @@ const TIMELINE_KINDS: ReadonlySet<ActivityKind> = new Set<ActivityKind>([
 ]);
 
 const TOPIC_KEYS: Record<string, QueryKey[]> = {
-  portfolio: [keys.deskSummary, keys.strategies, ["portfolio"]],
-  calls: [["calls"], keys.deskSummary, keys.strategies],
+  portfolio: [keys.deskSummary, keys.strategies, keys.portfolio, keys.chain],
+  // A call changes a strategy's Calls tab and its evidence line. An item that names its
+  // strategy also carries `strategy:<key>`; `calls` alone refetches every strategy group by
+  // prefix, so neither view is left stale.
+  calls: [["calls"], keys.deskSummary, keys.strategies, ["strategy"]],
   themes: [["themes"]],
   jobs: [["ops"]],
-  review: [["review"], keys.deskAttention],
-  desk: [["desk"]],
+  review: [keys.review, keys.deskAttention, keys.riskLimits],
+  desk: [keys.desk],
 };
 
 /** Query-key prefixes to invalidate for an item's topics, without duplicates. */
@@ -29,7 +32,7 @@ export function keysForTopics(topics: readonly string[]): QueryKey[] {
   for (const topic of topics) {
     if (topic.startsWith("strategy:")) {
       add(keys.strategies);
-      add(["strategy", topic.slice("strategy:".length)]);
+      add(keys.strategy(topic.slice("strategy:".length)));
     } else {
       for (const key of TOPIC_KEYS[topic] ?? []) add(key);
     }

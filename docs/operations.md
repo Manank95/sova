@@ -808,3 +808,21 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
 - **Appearance.** Settings › Display switches mode, palette, fonts, corners and density; each is
   an attribute on `<html>` and a block of CSS variables in `dashboard/src/styles/`. A new
   palette or font set is one CSS file and one entry in `dashboard/src/theme/`.
+
+## P5 dashboard, milestone M1 (2026-12-20)
+
+- **Pages.** Strategies (`/strategies`, `/strategies/<key>`), Portfolio (`/portfolio`, tabs in
+  the URL), instrument (`/instruments/<symbol>`), and the audit drawer on any page
+  (`?chain=<kind>:<id>`). The command palette (`Ctrl K`) searches instruments, strategies,
+  predictions and events through `GET /api/v1/search`.
+- **Owner actions** (admin only, never while previewing): Pause, Resume, Flatten, Set target;
+  guarded: Change bounds, edit a risk limit. What each does is in
+  docs/design/p5-dashboard-plan.md "M1 as built". Each asks for a reason and writes one
+  `audit_log` row (`strategy.status_changed`, `strategy.flattened`, `allocation.changed`,
+  `allocation.bounds_changed`, `risk_limit.changed`); the Desk shows "limits changed" for 24 h
+  after a guarded change. The CLI commands are unchanged and still work.
+- **Dashboard pause differs from the CLI pause**: it also cancels the strategy's queued buys.
+- **Idempotency.** Every mutation needs an `Idempotency-Key` header; keys live in
+  `idempotency_keys` and are pruned after 7 days. Migration `0011_idempotency_search` also adds
+  the `pg_trgm` extension and a trigram index on `events.title` for search.
+- **Not exposed anywhere in the API:** promotion, order entry, the owner reserve, `paper_mode`.

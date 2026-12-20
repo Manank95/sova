@@ -3,6 +3,8 @@ import { explainError } from "../../api/errors";
 import { deskTimelineQuery } from "../../api/queries";
 import type { ActivityItem, ActivityKind } from "../../api/types";
 import { formatClock, formatStamp } from "../../lib/format";
+import { chainRefOf, useChainParam } from "../../shell/audit/chainRef";
+import { useMe } from "../../shell/MeContext";
 import { EmptyState, ErrorState, Panel, SkeletonRows, StatusDot, type DotShape, type Tone } from "../../ui";
 
 const KIND: Partial<Record<ActivityKind, { word: string; tone: Tone; shape: DotShape }>> = {
@@ -15,16 +17,31 @@ const KIND: Partial<Record<ActivityKind, { word: string; tone: Tone; shape: DotS
 };
 
 function Entry({ item }: { item: ActivityItem }) {
+  const me = useMe();
+  const chain = useChainParam();
   const kind = KIND[item.kind] ?? { word: item.kind, tone: "neutral" as const, shape: "idle" as const };
-  return (
-    <li className="grid grid-cols-[auto_auto_minmax(0,1fr)] items-baseline gap-x-2 py-1">
+  const target = me.sections.includes("positions") ? chainRefOf(item.refs) : null;
+  const body = (
+    <>
       <time dateTime={item.at} title={formatStamp(item.at)} className="font-data text-data text-muted">
         {formatClock(item.at)}
       </time>
       <StatusDot tone={kind.tone} shape={kind.shape} label={kind.word} />
       {/* Plain text: a title can quote a fetched headline. */}
-      <p className="m-0 text-ui break-words">{item.title}</p>
-      {item.detail && <p className="col-start-3 m-0 line-clamp-2 text-data break-words text-muted">{item.detail}</p>}
+      <span className="text-ui break-words">{item.title}</span>
+      {item.detail && <span className="col-start-3 line-clamp-2 text-data break-words text-muted">{item.detail}</span>}
+    </>
+  );
+  const grid = "grid w-full grid-cols-[auto_auto_minmax(0,1fr)] items-baseline gap-x-2 py-1 text-left";
+  return (
+    <li>
+      {target ? (
+        <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${item.title}. Show the audit chain`} className={`${grid} hover:bg-raised`}>
+          {body}
+        </button>
+      ) : (
+        <div className={grid}>{body}</div>
+      )}
     </li>
   );
 }

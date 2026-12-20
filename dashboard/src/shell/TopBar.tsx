@@ -101,7 +101,7 @@ export function TopBar({ feed, onSearch, onChat }: TopBarProps) {
       </Link>
       <Badge title="Paper trading only. No order reaches a broker.">Paper</Badge>
 
-      <div className="order-last w-full overflow-x-auto lg:order-none lg:ml-2 lg:w-auto lg:flex-1">
+      <div className="relative order-last w-full overflow-x-auto lg:order-none lg:ml-2 lg:w-auto lg:flex-1">
         <SessionRibbon />
       </div>
 
@@ -114,7 +114,7 @@ export function TopBar({ feed, onSearch, onChat }: TopBarProps) {
           className="inline-flex h-control items-center gap-2 rounded-control border border-line bg-bg px-2 text-ui text-muted hover:border-muted"
         >
           <Icon name="search" />
-          <span className="hidden xl:inline">Jump to a page or action</span>
+          <span className="hidden xl:inline">Search</span>
           <kbd className="hidden sm:inline">{MOD_K}</kbd>
         </button>
         {me.is_admin && <WorkerStatus feed={feed} />}

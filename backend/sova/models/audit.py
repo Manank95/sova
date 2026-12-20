@@ -30,3 +30,20 @@ class AuditLog(Base):
         CheckConstraint("actor_kind IN ('user','agent','system','risk_engine')", name="actor_kind"),
         Index("ix_audit_log_object", "object_type", "object_id"),
     )
+
+
+class IdempotencyKey(Base):
+    """One mutation request of `/api/v1` (migration 0011). A repeat of the same
+    `Idempotency-Key` returns `response` and changes nothing. `response` holds the
+    result and a hash of the request body, so a key reused for a different request is
+    refused rather than answered with someone else's result."""
+
+    __tablename__ = "idempotency_keys"
+
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    actor: Mapped[str] = mapped_column(String(100), nullable=False)
+    route: Mapped[str] = mapped_column(String(200), nullable=False)
+    response: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = created_at_col()
+
+    __table_args__ = (Index("ix_idempotency_keys_created_at", "created_at"),)

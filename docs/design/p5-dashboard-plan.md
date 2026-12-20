@@ -569,6 +569,43 @@ Left for the milestone that needs them, on purpose:
   access screen (M7) says so beside the switch. If family should not be able to work out
   amounts at all, the fix is to coarsen `used_pct` and `reserve_pct` for those viewers.
 
+## M1 as built (2026-12-20)
+
+Built and verified: Strategies (board with filters, a page per strategy with performance,
+positions, decisions, calls, config, backtests, spec), Portfolio (overview, positions,
+allocation, blotter, risk limits), the instrument page, the audit drawer (`?chain=kind:id`),
+backend text search in the command palette, and the six owner actions. Migration 0011
+(idempotency keys, trigram index on event titles). Two fresh-context reviews (backend and
+frontend): 6 must-fixes and 27 should-fixes, all fixed with tests (lessons/0028).
+
+How the owner actions behave (decided while building; say if any should differ):
+- **Pause** sets the strategy to paused AND cancels its queued buy orders; queued sells still
+  fill and open positions stay. Stricter than `sova paper promote --to paused`, which only
+  sets the status. **Resume** only returns a strategy to `paper`, and only if the newest
+  status change is a pause from `paper`.
+- **Flatten** queues a close for every position and cancels every queued buy of the strategy,
+  in any symbol; it is a structural close and does not consult the risk engine, like the CLI.
+- **Allocation target** takes effect at once, inside the stored bounds, and drops the
+  allocator's tilt until its next review. Unlike `sova allocate set` it keeps the stored
+  min/max; an increase past the budget is refused.
+- **Bounds and risk limits** (admin-guarded): the screen sends the value it opened on and the
+  server refuses if that is no longer in force; the key must be typed. Each risk limit has an
+  enforced band around the engine default (position 1–40 %, instrument 2–80, theme 5–90, news
+  theme 2–60, currency 5–90, share of daily volume 0.5–20, crypto notional 1,000–25,000 USD,
+  daily-loss breaker 0.5–12, stale data 24–120 h). Widening a band is a code change.
+- Every action needs a reason and an `Idempotency-Key`, writes one audit row with the admin
+  as actor, and is refused while previewing as another user.
+
+Limits of the stored data, shown on screen:
+- A strategy's curve is derived from portfolio snapshots, which exist only on days with a
+  fill; Sharpe is shown only with at least 20 closely spaced returns.
+- Hide-amounts viewers see prices (marks, average cost, fill price) but no quantities, values,
+  P&L, fees, sizing settings or free-text reasons.
+
+Left for later milestones: null-baseline series on strategy charts and the Reports tab (M2);
+reviewer allocation proposals (M5); search hits for themes, agents and reports open in M2/M6/M7;
+semantic search (M7); no owner action has been run against the live book yet.
+
 ## 14. Still open for the owner
 
 1. Which flow sources (§9) are worth an adapter — asked again at M6 with samples of each feed.

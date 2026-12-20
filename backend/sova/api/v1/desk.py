@@ -11,7 +11,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from sova.api.v1.access import Principal, money
+from sova.api.v1.access import Principal, free_text, ledger_text, money
 from sova.api.v1.schemas import (
     AttentionItem,
     Benchmark,
@@ -25,6 +25,7 @@ from sova.execution import portfolio as ledger
 from sova.models import (
     Agent,
     AgentRun,
+    AuditLog,
     Bar,
     Decision,
     Instrument,
@@ -39,12 +40,14 @@ BENCHMARK_SYMBOL = "SPY"
 TRADING_STATUSES = ("paper", "live")
 HIDDEN_STATUSES = ("retired", "draft")
 OPEN_ORDER_STATUSES = ("new", "submitted", "partially_filled")
+SPARK_WINDOW = timedelta(days=60)  # ~30 stored days: a snapshot exists only on fill days
+GUARDED_ACTIONS = ("risk_limit.changed", "allocation.bounds_changed")
 
 
 def _pct(part: Decimal | None, whole: Decimal | None) -> float | None:
     if part is None or not whole:
         return None
-    return round(float(part / whole * 100), 2)
+    return round(float(part / whole * 100), 2) + 0.0  # + 0.0: never "-0.0"
 
 
 def _benchmark(session: Session, since: datetime, now: datetime) -> Benchmark | None:
@@ -87,7 +90,7 @@ def summary(
         day_total = day.total
         notes += day.notes if see_positions else []
     except ledger.LedgerError as exc:
-        notes.append(f"day P&L unavailable: {exc}")
+        notes.append(f"day P&L unavailable: {ledger_text(p, exc)}")
     initial = Decimal(portfolio.initial_capital)
     total = val.equity - initial
     previous = val.equity - day_total if day_total is not None else None
@@ -162,6 +165,9 @@ def _last_decisions(session: Session, portfolio: Portfolio) -> dict:
 def strategy_board(
     session: Session, p: Principal, portfolio: Portfolio, now: datetime | None = None
 ) -> list[StrategyRow]:
+    from sova.api.v1 import history
+    from sova.api.v1.strategies import next_run, scheduled_jobs
+    from sova.config import get_settings
     from sova.intelligence.scorer import calibration_table
     from sova.risk.allocation import Allocator
     from sova.worker.status import repeated_rejections
@@ -174,9 +180,19 @@ def strategy_board(
         ).scalars()
     )
     allocations = Allocator(session).current_rows(portfolio, now)
+    # One marking feeds the valuation, every strategy's P&L and its exposure (the board
+    # used to mark the book twice, a bar query per position each time).
     marks = ledger.mark_positions(session, portfolio, now, strict=False)
-    equity = ledger.valuation(session, portfolio, now).equity
+    equity = ledger.valuation(session, portfolio, now, marks=marks).equity
     initial = Decimal(portfolio.initial_capital)
+    jobs = scheduled_jobs(get_settings())
+    curves = history.strategy_curves(session, portfolio, now - SPARK_WINDOW, now)
+    day: dict | None = None
+    day_error = ""
+    try:
+        day = ledger.daily_pnl_by_strategy(session, portfolio, now)
+    except ledger.LedgerError as exc:
+        day_error = ledger_text(p, exc)
     pending = dict(
         session.execute(
             select(Order.strategy_id, func.count())
@@ -200,7 +216,7 @@ def strategy_board(
         try:
             total = ledger.strategy_pnl(session, portfolio, s.id, now, marks=marks).total
         except (ledger.LedgerError, ValueError) as exc:
-            flags.append(f"P&L unavailable: {exc}")
+            flags.append(f"P&L unavailable: {ledger_text(p, exc)}")
         if s.status == "paused":
             flags.append("paused")
         if s.key in stuck:
@@ -213,6 +229,9 @@ def strategy_board(
             flags.append("position carried at cost")
         stats = calls.get(s.key)
         bucket = initial * target / 100 if target else None
+        if day is None and mine:
+            flags.append(f"day P&L unavailable: {day_error}")
+        day_total = (day[s.id].total if s.id in day else Decimal("0")) if day is not None else None
         rows.append(
             StrategyRow(
                 key=s.key,
@@ -243,6 +262,9 @@ def strategy_board(
                 if stats and see_calls
                 else None,
                 flags=flags,
+                day_pnl=money(p, day_total, base) if day_total is not None else None,
+                sparkline=history.sparkline(curves.get(s.id, []), total, bucket or initial),
+                next_run=next_run(s, jobs),
             )
         )
     # Trading strategies first, then paused, then the ones only backtested (null baselines).
@@ -302,8 +324,10 @@ def attention(
                     f"{settings.paper_order_max_age_days:g} days",
                 )
             )
+        items += _past_horizon(session, p, now)
     if not p.is_admin:
         return items
+    items += _calendar_coverage(settings, now) + _limits_changed(session, now)
     beat = hb.read_heartbeat(hb.heartbeat_path(settings))
     if not hb.is_fresh(beat, now=now):
         age = hb.heartbeat_age(beat, now)
@@ -338,6 +362,87 @@ def attention(
         )
     items += _spend_and_keys(session, settings, now)
     return items
+
+
+def _past_horizon(session: Session, p: Principal, now: datetime) -> list[AttentionItem]:
+    """call_follower positions still open after their call's horizon ended: the doctor's
+    `follower` row as data, with the doctor's own rule for what is merely waiting (an
+    approved exit waits for the next fill slot, under 96 h across a long weekend; an exit
+    not yet proposed waits for the next paper run, under 24 h)."""
+    from sova.api.v1.access import portfolio_for
+    from sova.strategies import call_follower
+
+    try:
+        # In a savepoint: if the report fails on a database error, only the savepoint is
+        # rolled back and the rest of this request's reads go on (lessons/0012). Without
+        # it the session would be left in a failed transaction.
+        with session.begin_nested():
+            rows = call_follower.overdue_positions(session, portfolio_for(session, p), now=now)
+    except Exception:  # the report is a convenience here, never a reason to fail the Desk
+        return []
+    late = [
+        r
+        for r in rows
+        if not (
+            ("waiting for a fill" in str(r["exit"]) and float(r["hours_past"]) < 96)
+            or ("no exit decision" in str(r["exit"]) and float(r["hours_past"]) < 24)
+        )
+    ]
+    late.sort(key=lambda r: -float(r["hours_past"]))
+    return [
+        AttentionItem(
+            severity="warn",
+            kind="position.past_horizon",
+            title=f"{r['symbol']}: held {float(r['hours_past']):.0f} h past its call's horizon",
+            detail=free_text(p, f"exit {r['exit']}"),
+            ref={"kind": "prediction", "id": str(r["prediction_id"])},
+        )
+        for r in late[:8]
+    ]
+
+
+def _calendar_coverage(settings: Settings, now: datetime) -> list[AttentionItem]:
+    """The doctor's `calendar` row: a precomputed exchange calendar that ends soon, after
+    which every weekday counts as a session (lessons/0024)."""
+    from sova.ops import doctor
+
+    try:
+        checks = doctor.check_calendars(doctor.DoctorContext(settings=settings, now=now))
+    except Exception:
+        return []
+    return [
+        AttentionItem(
+            severity="warn", kind="calendar.coverage", title=c.detail[:200], detail=c.hint
+        )
+        for c in checks
+        if c.status == doctor.WARN
+    ]
+
+
+def _limits_changed(session: Session, now: datetime) -> list[AttentionItem]:
+    """Risk limits or allocation bounds changed in the last 24 h (plan §5): the change
+    stays in front of the owner for a day."""
+    rows = session.execute(
+        select(AuditLog)
+        .where(AuditLog.action.in_(GUARDED_ACTIONS), AuditLog.ts > now - timedelta(hours=24))
+        .order_by(AuditLog.ts.desc())
+        .limit(10)
+    ).scalars()
+    return [
+        AttentionItem(
+            severity="info",
+            kind="limits.changed",
+            title=(
+                f"Risk limit {r.object_id} changed"
+                if r.action == "risk_limit.changed"
+                else f"Allocation bounds of {(r.context or {}).get('strategy', '?')} changed"
+            ),
+            detail=str((r.context or {}).get("reason") or ""),
+            since=r.ts,
+            ref={"kind": "audit", "id": str(r.id)},
+        )
+        for r in rows
+    ]
 
 
 def _spend_and_keys(session: Session, settings: Settings, now: datetime) -> list[AttentionItem]:

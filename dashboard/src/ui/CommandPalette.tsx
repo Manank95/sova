@@ -1,4 +1,5 @@
-import { Command, CommandEmpty, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandItemIcon, CommandList } from "@ui-sdk/react/command";
+import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandItemIcon, CommandList } from "@ui-sdk/react/command";
+import type { ReactNode } from "react";
 import { Dialog } from "./Dialog";
 import { Icon, type IconName } from "./Icon";
 
@@ -6,9 +7,14 @@ export interface PaletteItem {
   /** Unique; handed back to `onAction` when the item runs. */
   value: string;
   label: string;
-  /** Extra words the search matches: "theme dark light". */
+  /** A quieter second line: what kind of thing this is, its status. Plain text. */
+  sublabel?: string;
+  /** Extra words the caller's own filter may match: "theme dark light". */
   keywords?: string[];
   icon?: IconName;
+  /** Shown but not runnable; `note` says why ("opens in M2"). */
+  disabled?: boolean;
+  note?: string;
 }
 
 export interface PaletteGroup {
@@ -19,19 +25,31 @@ export interface PaletteGroup {
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The text in the box; the caller filters and searches with it. */
+  query: string;
+  onQueryChange: (query: string) => void;
+  /** Already filtered: every item given is shown. */
   groups: readonly PaletteGroup[];
   onAction: (value: string) => void;
+  /** One line under the list: "Searching", why nothing matched, what a prefix does. */
+  status?: ReactNode;
 }
 
 /**
- * The search box shell: type to filter, arrows to move, Enter to run. The list behaviour
- * (filtering, highlight, announcements) is UI SDK's `Command` (0.1.0-beta, spiked in M0); the
- * modal around it is the kit's Radix dialog. Loaded on first open, so it is its own chunk.
+ * The search box shell: arrows to move, Enter to run. The caller owns the text and decides
+ * what matches (local pages and actions, server search results), so this list never filters.
+ * The list behaviour (highlight, announcements) is UI SDK's `Command` (0.1.0-beta, spiked in
+ * M0); the modal around it is the kit's Radix dialog. Loaded on first open, so it is its own
+ * chunk.
  */
-export default function CommandPalette({ open, onOpenChange, groups, onAction }: CommandPaletteProps) {
+export default function CommandPalette({ open, onOpenChange, query, onQueryChange, groups, onAction, status }: CommandPaletteProps) {
+  const shown = groups.filter((group) => group.items.length > 0);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Search and commands" hideTitle top>
+    <Dialog open={open} onOpenChange={onOpenChange} title="Search and commands" hideTitle top initialFocus={(content) => content.querySelector<HTMLElement>("input")}>
       <Command
+        filter={false}
+        query={query}
+        onQueryChange={onQueryChange}
         onAction={(value) => {
           onOpenChange(false);
           onAction(String(value));
@@ -40,18 +58,14 @@ export default function CommandPalette({ open, onOpenChange, groups, onAction }:
         <div className="flex items-center gap-2 border-b border-line px-pad">
           <Icon name="search" className="shrink-0 text-muted" />
           <CommandInput
-            autoFocus
-            aria-label="Search pages and actions"
-            placeholder="Jump to a page or action"
+            aria-label="Search Sova"
+            placeholder="Search instruments, strategies, calls, events, pages"
             className="h-10 min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-muted"
           />
           <kbd>Esc</kbd>
         </div>
-        <CommandEmpty className="p-pad text-ui text-muted">
-          No page or action matches. Search across instruments, calls, themes and reports arrives in M1.
-        </CommandEmpty>
-        <CommandList className="max-h-[50dvh] overflow-y-auto p-1">
-          {groups.map((group) => (
+        <CommandList className="max-h-[calc(100dvh-8rem)] overflow-y-auto p-1 sm:max-h-[50dvh]">
+          {shown.map((group) => (
             <CommandGroup key={group.label}>
               <CommandGroupLabel className="px-2 pt-2 pb-1 text-data text-muted">{group.label}</CommandGroupLabel>
               {group.items.map((item) => (
@@ -59,20 +73,29 @@ export default function CommandPalette({ open, onOpenChange, groups, onAction }:
                   key={item.value}
                   value={item.value}
                   label={item.label}
-                  keywords={item.keywords}
-                  className="flex min-h-row cursor-pointer items-center gap-2 rounded-cell px-2 text-ui data-highlighted:bg-raised"
+                  disabled={item.disabled}
+                  className="flex min-h-row cursor-pointer items-center gap-2 rounded-cell px-2 py-0.5 text-ui data-disabled:cursor-not-allowed data-disabled:text-muted data-highlighted:bg-raised"
                 >
                   {item.icon && (
                     <CommandItemIcon className="inline-flex text-muted">
                       <Icon name={item.icon} />
                     </CommandItemIcon>
                   )}
-                  {item.label}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{item.label}</span>
+                    {item.sublabel && <span className="block truncate text-data text-muted">{item.sublabel}</span>}
+                  </span>
+                  {item.note && <span className="shrink-0 text-data text-muted">{item.note}</span>}
                 </CommandItem>
               ))}
             </CommandGroup>
           ))}
         </CommandList>
+        {status && (
+          <p role="status" className="m-0 border-t border-line px-pad py-1.5 text-data text-muted">
+            {status}
+          </p>
+        )}
       </Command>
     </Dialog>
   );

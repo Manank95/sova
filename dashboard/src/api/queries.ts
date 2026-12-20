@@ -1,13 +1,37 @@
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { getJson, v1 } from "./client";
 import type {
   ActivityItem,
+  AllocationChange,
+  AllocationsOut,
   AttentionItem,
+  AuditChain,
+  BacktestRow,
+  BarInterval,
+  BarsOut,
+  DecisionPage,
   DeskSummary,
+  ExposureBy,
+  ExposureOut,
+  FillPage,
+  InstrumentDetail,
+  LotPage,
   MarketSession,
   Me,
   OpsHealth,
+  OrderPage,
+  Performance,
+  PortfolioSummary,
+  PositionsOut,
+  RangeKey,
+  RiskLimitsOut,
+  SearchOut,
+  StrategyCalls,
+  StrategyConfig,
+  StrategyDetail,
   StrategyRow,
+  StrategySpec,
+  TreemapNode,
   UserWithAccess,
 } from "./types";
 
@@ -24,6 +48,13 @@ export const keys = {
   strategies: ["strategies"] as const,
   opsHealth: ["ops", "health"] as const,
   users: ["users"] as const,
+  /** Everything about one strategy: an activity topic `strategy:<key>` refetches the group. */
+  strategy: (key: string) => ["strategy", key] as const,
+  portfolio: ["portfolio"] as const,
+  desk: ["desk"] as const,
+  review: ["review"] as const,
+  riskLimits: ["risk-limits"] as const,
+  chain: ["chain"] as const,
 };
 
 export const meQuery = queryOptions({
@@ -74,3 +105,164 @@ export const usersQuery = queryOptions({
   queryFn: ({ signal }) => getJson<UserWithAccess[]>(v1("/users"), signal),
   staleTime: MINUTE,
 });
+
+/** `?a=1&b=2` from the entries that have a value. */
+function query(params: Record<string, string | number | null | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [name, value] of Object.entries(params)) {
+    if (value !== null && value !== undefined && value !== "") search.set(name, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : "";
+}
+
+const enc = encodeURIComponent;
+
+// ---- one strategy (plan §6.2)
+export const strategyDetailQuery = (key: string) =>
+  queryOptions({
+    queryKey: [...keys.strategy(key), "detail"],
+    queryFn: ({ signal }) => getJson<StrategyDetail>(v1(`/strategies/${enc(key)}`), signal),
+    refetchInterval: MINUTE,
+  });
+
+export const strategyPerformanceQuery = (key: string, range: RangeKey) =>
+  queryOptions({
+    queryKey: [...keys.strategy(key), "performance", range],
+    queryFn: ({ signal }) => getJson<Performance>(v1(`/strategies/${enc(key)}/performance${query({ range })}`), signal),
+  });
+
+export const strategyPositionsQuery = (key: string) =>
+  queryOptions({
+    queryKey: [...keys.strategy(key), "positions"],
+    queryFn: ({ signal }) => getJson<PositionsOut>(v1(`/strategies/${enc(key)}/positions`), signal),
+  });
+
+/** Pages by cursor: `next_cursor` is null on the last page. */
+function pages<TPage extends { next_cursor?: string | null }>(queryKey: readonly unknown[], path: string, filters: Record<string, string | undefined>) {
+  return infiniteQueryOptions({
+    queryKey: [...queryKey, filters],
+    queryFn: ({ pageParam, signal }) => getJson<TPage>(v1(`${path}${query({ ...filters, cursor: pageParam })}`), signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next_cursor ?? null,
+  });
+}
+
+export const strategyDecisionsQuery = (key: string, status?: string) =>
+  pages<DecisionPage>([...keys.strategy(key), "decisions"], `/strategies/${enc(key)}/decisions`, { status });
+
+export const strategyCallsQuery = (key: string) =>
+  pages<StrategyCalls>([...keys.strategy(key), "calls"], `/strategies/${enc(key)}/calls`, {});
+
+export const strategyConfigQuery = (key: string) =>
+  queryOptions({
+    queryKey: [...keys.strategy(key), "config"],
+    queryFn: ({ signal }) => getJson<StrategyConfig>(v1(`/strategies/${enc(key)}/config`), signal),
+  });
+
+export const strategyBacktestsQuery = (key: string) =>
+  queryOptions({
+    queryKey: [...keys.strategy(key), "backtests"],
+    queryFn: ({ signal }) => getJson<BacktestRow[]>(v1(`/strategies/${enc(key)}/backtests`), signal),
+  });
+
+export const strategySpecQuery = (key: string) =>
+  queryOptions({
+    queryKey: [...keys.strategy(key), "spec"],
+    queryFn: ({ signal }) => getJson<StrategySpec>(v1(`/strategies/${enc(key)}/spec`), signal),
+    staleTime: 5 * MINUTE,
+  });
+
+// ---- portfolio (plan §6.3). Every key starts with "portfolio", so one topic refetches all.
+export const portfolioSummaryQuery = queryOptions({
+  queryKey: [...keys.portfolio, "summary"],
+  queryFn: ({ signal }) => getJson<PortfolioSummary>(v1("/portfolio/summary"), signal),
+  refetchInterval: MINUTE,
+});
+
+export const portfolioEquityQuery = (range: RangeKey) =>
+  queryOptions({
+    queryKey: [...keys.portfolio, "equity", range],
+    queryFn: ({ signal }) => getJson<Performance>(v1(`/portfolio/equity${query({ range })}`), signal),
+  });
+
+export type PositionGrouping = "strategy" | "market" | "currency";
+
+export const portfolioPositionsQuery = (group: PositionGrouping) =>
+  queryOptions({
+    queryKey: [...keys.portfolio, "positions", group],
+    queryFn: ({ signal }) => getJson<PositionsOut>(v1(`/portfolio/positions${query({ group })}`), signal),
+    refetchInterval: MINUTE,
+  });
+
+export const portfolioExposureQuery = (by: ExposureBy) =>
+  queryOptions({
+    queryKey: [...keys.portfolio, "exposure", by],
+    queryFn: ({ signal }) => getJson<ExposureOut>(v1(`/portfolio/exposure${query({ by })}`), signal),
+  });
+
+export interface BlotterFilters {
+  strategy?: string;
+  symbol?: string;
+  status?: string;
+}
+
+const filtersOf = ({ strategy, symbol, status }: BlotterFilters) => ({ strategy, symbol, status });
+
+export const portfolioOrdersQuery = (filters: BlotterFilters) =>
+  pages<OrderPage>([...keys.portfolio, "orders"], "/portfolio/orders", filtersOf(filters));
+
+export const portfolioFillsQuery = ({ strategy, symbol }: BlotterFilters) =>
+  pages<FillPage>([...keys.portfolio, "fills"], "/portfolio/fills", { strategy, symbol });
+
+export const portfolioLotsQuery = (filters: BlotterFilters) =>
+  pages<LotPage>([...keys.portfolio, "lots"], "/portfolio/lots", filtersOf(filters));
+
+export const allocationsQuery = queryOptions({
+  queryKey: [...keys.portfolio, "allocations"],
+  queryFn: ({ signal }) => getJson<AllocationsOut>(v1("/portfolio/allocations"), signal),
+});
+
+export const allocationHistoryQuery = queryOptions({
+  queryKey: [...keys.portfolio, "allocations", "history"],
+  queryFn: ({ signal }) => getJson<AllocationChange[]>(v1("/portfolio/allocations/history"), signal),
+});
+
+export const treemapQuery = queryOptions({
+  queryKey: [...keys.portfolio, "treemap"],
+  queryFn: ({ signal }) => getJson<TreemapNode>(v1("/portfolio/treemap"), signal),
+});
+
+// ---- instruments: our holdings and fills are part of the answer, so they sit under "portfolio".
+export const instrumentQuery = (symbol: string, exchange?: string) =>
+  queryOptions({
+    queryKey: [...keys.portfolio, "instrument", symbol, exchange ?? "", "detail"],
+    queryFn: ({ signal }) => getJson<InstrumentDetail>(v1(`/instruments/${enc(symbol)}${query({ exchange })}`), signal),
+  });
+
+export const instrumentBarsQuery = (symbol: string, exchange: string | undefined, interval: BarInterval, range: string) =>
+  queryOptions({
+    queryKey: [...keys.portfolio, "instrument", symbol, exchange ?? "", "bars", interval, range],
+    queryFn: ({ signal }) => getJson<BarsOut>(v1(`/instruments/${enc(symbol)}/bars${query({ exchange, interval, range })}`), signal),
+  });
+
+// ---- audit chain, risk limits, search
+export const auditChainQuery = (kind: string, id: string) =>
+  queryOptions({
+    queryKey: [...keys.chain, kind, id],
+    queryFn: ({ signal }) => getJson<AuditChain>(v1(`/audit-chain/${enc(kind)}/${enc(id)}`), signal),
+    staleTime: MINUTE,
+  });
+
+export const riskLimitsQuery = queryOptions({
+  queryKey: keys.riskLimits,
+  queryFn: ({ signal }) => getJson<RiskLimitsOut>(v1("/risk-limits"), signal),
+});
+
+/** The palette's search. The signal cancels a request whose text has been typed over. */
+export const searchQuery = (q: string, kinds?: string) =>
+  queryOptions({
+    queryKey: ["search", q, kinds ?? ""],
+    queryFn: ({ signal }) => getJson<SearchOut>(v1(`/search${query({ q, kinds, limit: 6 })}`), signal),
+    staleTime: 30_000,
+  });

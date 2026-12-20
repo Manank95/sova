@@ -29,7 +29,7 @@ export default function Desk() {
     <div className="flex flex-col gap-gap p-pad">
       <h1 className="sr-only">Desk</h1>
       <KpiStrip />
-      <div className="flex flex-col gap-gap lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start xl:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="flex flex-col gap-gap lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="order-2 min-w-0 lg:order-none">
           <StrategyBoard />
         </div>

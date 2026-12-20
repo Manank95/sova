@@ -304,6 +304,22 @@ def market_for(symbol: str, asset_class: str, exchange: str = "") -> str:
     return "US"
 
 
+def timezone_of(market: str) -> str | None:
+    """IANA timezone a market keeps its session in ("America/New_York" for US, "Asia/Kolkata"
+    for NSE / BSE / MCX, "America/Chicago" for CME_ENERGY), for showing a fill in exchange
+    time. None for the round-the-clock markets (FX, CRYPTO), which have no session
+    timezone, and for a market this module does not know."""
+    spec = MARKETS.get(market)
+    if spec is None or spec.calendar_code in ("24/5", "24/7"):
+        return None
+    if spec.custom_tz is not None:
+        return spec.custom_tz.key
+    try:
+        return str(_cal(spec.calendar_code).tz)
+    except Exception:
+        return None
+
+
 def bar_close_time(market: str, ts: datetime) -> datetime:
     """When a 1d bar stamped `ts` actually became known. Vendors stamp daily bars at
     the session START (yfinance: 04:00 UTC for US, i.e. midnight ET), so a bar with

@@ -1,0 +1,83 @@
+/* Element styles for rendered Markdown (ui/Markdown.tsx). Imported only by that component, so
+   they ship in its on-demand chunk. Sizes step from the prose size; colours are tokens. */
+.sv-markdown > * + * {
+  margin-top: 1em;
+}
+.sv-markdown :is(h1, h2, h3, h4) {
+  font-family: var(--sv-font-ui);
+  font-weight: 600;
+  line-height: 1.25;
+  margin: 1.6em 0 0;
+}
+.sv-markdown > :first-child {
+  margin-top: 0;
+}
+.sv-markdown h1 {
+  font-size: 1.5em;
+}
+.sv-markdown h2 {
+  font-size: 1.25em;
+}
+.sv-markdown h3,
+.sv-markdown h4 {
+  font-size: 1.05em;
+}
+.sv-markdown p {
+  margin-bottom: 0;
+}
+.sv-markdown :is(ul, ol) {
+  padding-left: 1.4em;
+}
+.sv-markdown ul {
+  list-style: disc;
+}
+.sv-markdown ol {
+  list-style: decimal;
+}
+.sv-markdown li + li {
+  margin-top: 0.25em;
+}
+.sv-markdown li > :is(ul, ol) {
+  margin-top: 0.25em;
+}
+.sv-markdown pre {
+  overflow-x: auto;
+  padding: var(--step-3) var(--step-4);
+  background: var(--sv-raised);
+  border-radius: var(--sv-radius-control);
+  font-family: var(--sv-font-data);
+  font-size: var(--size-ui);
+  line-height: 1.5;
+}
+.sv-markdown pre code {
+  padding: 0;
+  background: none;
+}
+.sv-markdown blockquote {
+  margin-left: 0;
+  padding-left: var(--step-4);
+  border-left: 2px solid var(--sv-line);
+  color: var(--sv-muted);
+}
+.sv-markdown table {
+  border-collapse: collapse;
+  font-family: var(--sv-font-data);
+  font-size: var(--size-ui);
+  line-height: 1.4;
+}
+.sv-markdown :is(th, td) {
+  padding: var(--step-2) var(--step-3);
+  border-bottom: 1px solid var(--sv-line);
+  text-align: left;
+  vertical-align: top;
+}
+.sv-markdown th {
+  font-weight: 600;
+}
+.sv-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--sv-line);
+}
+.sv-markdown input[type="checkbox"] {
+  margin-right: var(--step-2);
+}

@@ -5,7 +5,7 @@ import {
   useTable,
   type SortFn,
 } from "@tanstack/react-table";
-import { lazy, Suspense, useMemo, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useMemo, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
 import { PHONE, useMediaQuery } from "../lib/useMediaQuery";
 import { cx } from "./cx";
 import { Icon } from "./Icon";
@@ -35,6 +35,22 @@ interface DataTableProps<T> {
   rowActionLabel?: string;
   /** Shown instead of the table when there are no rows. */
   empty?: ReactNode;
+  /** Detail shown under a row when its arrow is opened: a decision's risk checks. */
+  expand?: (row: T) => ReactNode;
+  /** What the arrow reveals, read with the row: "risk checks". */
+  expandLabel?: string;
+}
+
+/** The set of opened row keys and a toggle for one of them. */
+function useOpenRows(): [ReadonlySet<string>, (key: string) => void] {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (key: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  return [open, toggle];
 }
 
 /** Past this many rows only the rows in view are in the DOM. */
@@ -70,8 +86,9 @@ function onActivate(run: () => void) {
  * face, rows virtualised past 100, and on a phone one card per row showing the `primary`
  * columns with the rest behind "More".
  */
-export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActionLabel = "Open details", empty }: DataTableProps<T>) {
+export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActionLabel = "Open details", empty, expand, expandLabel = "details" }: DataTableProps<T>) {
   const phone = useMediaQuery(PHONE);
+  const [openRows, toggleRow] = useOpenRows();
   const data = useMemo(() => rows.map((value): Boxed => ({ value })), [rows]);
   const defs = useMemo(
     () =>
@@ -94,12 +111,17 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
 
   if (rows.length === 0 && empty) return <>{empty}</>;
   if (phone) {
-    return <Cards label={label} columns={columns} rows={sorted} rowKey={rowKey} onRowClick={onRowClick} rowActionLabel={rowActionLabel} />;
+    return <Cards label={label} columns={columns} rows={sorted} rowKey={rowKey} onRowClick={onRowClick} rowActionLabel={rowActionLabel} expand={expand} />;
   }
 
   const head = (
     <thead className="sticky top-0 z-10 bg-surface">
       <tr>
+        {expand && (
+          <th scope="col" className="h-row w-7 border-b border-line">
+            <span className="sr-only">Show {expandLabel}</span>
+          </th>
+        )}
         {columns.map((column) => {
           const state = table.getColumn(column.id);
           const dir = state?.getIsSorted() ?? false;
@@ -130,22 +152,51 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
     </thead>
   );
 
-  const renderRow = (row: T) => (
-    <tr
-      key={rowKey(row)}
-      tabIndex={onRowClick ? 0 : undefined}
-      aria-label={onRowClick ? rowActionLabel : undefined}
-      onClick={onRowClick ? () => onRowClick(row) : undefined}
-      onKeyDown={onRowClick ? onActivate(() => onRowClick(row)) : undefined}
-      className={cx("h-row border-b border-line last:border-b-0", onRowClick && "cursor-pointer hover:bg-raised")}
-    >
-      {columns.map((column) => (
-        <td key={column.id} className={cx("px-2 py-0.5 align-middle", column.align === "right" && "text-right", column.width)}>
-          {column.cell(row)}
-        </td>
-      ))}
-    </tr>
-  );
+  const renderRow = (row: T) => {
+    const key = rowKey(row);
+    const open = openRows.has(key);
+    return (
+      <Fragment key={key}>
+        <tr
+          tabIndex={onRowClick ? 0 : undefined}
+          aria-label={onRowClick ? rowActionLabel : undefined}
+          onClick={onRowClick ? () => onRowClick(row) : undefined}
+          onKeyDown={onRowClick ? onActivate(() => onRowClick(row)) : undefined}
+          className={cx("h-row border-b border-line last:border-b-0", onRowClick && "cursor-pointer hover:bg-raised")}
+        >
+          {expand && (
+            <td className="w-7 px-1 align-middle">
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-label={`${open ? "Hide" : "Show"} ${expandLabel}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  toggleRow(key);
+                }}
+                className="inline-flex size-5 items-center justify-center rounded-cell text-muted hover:bg-raised hover:text-text"
+              >
+                <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
+              </button>
+            </td>
+          )}
+          {columns.map((column) => (
+            <td key={column.id} className={cx("px-2 py-0.5 align-middle", column.align === "right" && "text-right", column.width)}>
+              {column.cell(row)}
+            </td>
+          ))}
+        </tr>
+        {expand && open && (
+          <tr className="border-b border-line bg-bg">
+            <td />
+            <td colSpan={columns.length} className="px-2 py-2 font-ui">
+              {expand(row)}
+            </td>
+          </tr>
+        )}
+      </Fragment>
+    );
+  };
 
   if (sorted.length > VIRTUAL_FROM) {
     return (
@@ -156,7 +207,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
           rows={sorted}
           rowKey={(row) => rowKey(row as T)}
           renderRow={(row) => renderRow(row as T)}
-          span={columns.length}
+          span={columns.length + (expand ? 1 : 0)}
         />
       </Suspense>
     );
@@ -178,20 +229,16 @@ interface CardsProps<T> {
   rowKey: (row: T) => string;
   onRowClick?: (row: T) => void;
   rowActionLabel: string;
+  expand?: (row: T) => ReactNode;
 }
 
-function Cards<T>({ label, columns, rows, rowKey, onRowClick, rowActionLabel }: CardsProps<T>) {
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+/** The phone form of a table: one card per row, the `primary` columns up front, the rest and
+ * any expanded detail behind "More". */
+export function Cards<T>({ label, columns, rows, rowKey, onRowClick, rowActionLabel, expand }: CardsProps<T>) {
+  const [expanded, toggle] = useOpenRows();
   const primary = columns.filter((column) => column.primary);
   const [title, ...fields] = primary.length > 0 ? primary : columns.slice(0, 3);
   const rest = columns.filter((column) => column !== title && !fields.includes(column));
-  const toggle = (key: string) =>
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-
   const field = (column: Column<T>, row: T) => (
     <div key={column.id} className="flex items-baseline justify-between gap-3">
       <dt className="shrink-0 text-muted">{column.header}</dt>
@@ -211,14 +258,15 @@ function Cards<T>({ label, columns, rows, rowKey, onRowClick, rowActionLabel }: 
               {fields.map((column) => field(column, row))}
               {open && rest.map((column) => field(column, row))}
             </dl>
+            {open && expand && <div className="font-ui">{expand(row)}</div>}
             <div className="flex gap-3">
-              {rest.length > 0 && (
-                <button type="button" aria-expanded={open} onClick={() => toggle(key)} className="text-accent underline underline-offset-2">
+              {(rest.length > 0 || expand) && (
+                <button type="button" aria-expanded={open} onClick={() => toggle(key)} className="inline-flex min-h-8 items-center text-accent underline underline-offset-2">
                   {open ? "Less" : "More"}
                 </button>
               )}
               {onRowClick && (
-                <button type="button" onClick={() => onRowClick(row)} className="text-accent underline underline-offset-2">
+                <button type="button" onClick={() => onRowClick(row)} className="inline-flex min-h-8 items-center text-accent underline underline-offset-2">
                   {rowActionLabel}
                 </button>
               )}
