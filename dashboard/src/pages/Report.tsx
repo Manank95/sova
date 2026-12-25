@@ -6,10 +6,12 @@ import { explainError, isInvalidRequest } from "../api/errors";
 import { reportQuery } from "../api/intel";
 import type { ReportOut } from "../api/types";
 import { formatStamp } from "../lib/format";
-import { Button, EmptyState, ErrorState, SkeletonRows } from "../ui";
+import { Breadcrumbs, Button, cx, Disclosure, EmptyState, ErrorState, PageHeader, SkeletonRows, type Crumb } from "../ui";
+import type { MarkdownHeading } from "../ui/Markdown";
 import { Markdown } from "../ui/lazy";
 import { AskButton } from "../shell/chat/ChatUi";
 import { useMe } from "../shell/MeContext";
+import { useStrategyName } from "./portfolio/names";
 import { PLAIN_TEXT_FROM, withoutSection, withoutTitle } from "./reports/reportBody";
 import { kindLabel, reportDay, sizeWords } from "./reports/reportRef";
 
@@ -25,26 +27,56 @@ function Changes({ report }: { report: ReportOut }) {
   if (changes.length === 0) return null;
   const shown = all ? changes : changes.slice(0, CHANGES_SHOWN);
   return (
-    <aside aria-label="Changes since the last report" className="max-w-measure rounded-panel border border-line bg-raised p-pad print:border-line">
+    <aside aria-label="Changes since the last report" className="rounded-panel border border-line bg-raised p-pad">
       <h2 className="m-0 text-ui font-semibold">Changes since the last report</h2>
       {report.changes_from && <p className="m-0 text-data text-muted">From the report's own section "{report.changes_from}"{report.previous_date ? `; the last report is ${reportDay(report.previous_date)}` : ""}.</p>}
-      <ul className="m-0 mt-1.5 flex list-disc flex-col gap-1 pl-5 text-ui">
+      <ul className={cx("m-0 mt-2 list-disc pl-5 text-ui print:columns-1", shown.length > 1 && "@min-[56rem]:columns-2 @min-[56rem]:gap-x-10")}>
         {shown.map((line, index) => {
           // The writer marks a detail under the line above with a leading dash.
           const detail = line.startsWith("- ");
           return (
-            <li key={index} className={detail ? "ml-4 list-[circle] break-words text-muted" : "break-words"}>
+            <li key={index} className={cx("mb-1 break-inside-avoid break-words", detail && "ml-4 list-[circle] text-muted")}>
               {detail ? line.slice(2) : line}
             </li>
           );
         })}
       </ul>
       {changes.length > CHANGES_SHOWN && (
-        <button type="button" aria-expanded={all} onClick={() => setAll((open) => !open)} className="mt-1.5 text-data text-accent underline underline-offset-2 print:hidden">
+        <Button variant="ghost" aria-expanded={all} onClick={() => setAll((open) => !open)} className="mt-1 -ml-2 print:hidden">
           {all ? "Show fewer" : `Show all ${changes.length} lines`}
-        </button>
+        </Button>
       )}
     </aside>
+  );
+}
+
+/** The document's headings as a list to jump by. Beside the report where the page is wide
+ * enough, where it stays in view; a narrower page has it folded above the report. */
+function Contents({ headings }: { headings: readonly MarkdownHeading[] }) {
+  const top = Math.min(...headings.map((heading) => heading.level));
+  const list = (
+    <ul className="m-0 flex list-none flex-col border-l border-line p-0">
+      {headings
+        .filter((heading) => heading.level <= top + 1)
+        .map((heading, index) => (
+          <li key={index}>
+            <button type="button" onClick={heading.show} className={cx("block w-full py-1 pr-1 text-left text-data break-words text-muted hover:text-text", heading.level === top ? "pl-3" : "pl-6")}>
+              <span className="line-clamp-2">{heading.text}</span>
+            </button>
+          </li>
+        ))}
+    </ul>
+  );
+  return (
+    <>
+      <nav aria-label="On this page" className="sticky top-pad hidden max-h-[calc(100dvh-8rem)] w-52 shrink-0 self-start overflow-y-auto @min-[70rem]:block print:hidden">
+        <p className="m-0 mb-2 text-data font-semibold">On this page</p>
+        {list}
+      </nav>
+      <Disclosure boxed summary="On this page" className="@min-[70rem]:hidden print:hidden">
+        {list}
+      </Disclosure>
+    </>
   );
 }
 
@@ -57,27 +89,26 @@ function Neighbour({ report, date, children }: { report: ReportOut; date: string
   );
 }
 
+/** A contents list helps from this many headings. */
+const CONTENTS_FROM = 3;
+
 /**
- * One report, set for reading: the serif at a 68-character measure through `ui/Markdown`,
+ * One report over the full width of the page: its sections as cards through `ui/Markdown`,
  * which renders no raw HTML and fetches no image. Printing drops the shell and sets black on
  * white (styles/print.css).
  */
 export default function Report() {
   const { kind, date } = route.useParams();
   const search = route.useSearch();
+  const nameOf = useStrategyName();
   const allowed = useMe().sections.includes("reports");
   const { data, error, isPending, refetch } = useQuery({ ...reportQuery(kind, date, search.market, search.variant), enabled: allowed });
-  const crumb = (
-    <nav aria-label="Breadcrumb" className="text-data text-muted print:hidden">
-      <Link to="/reports" className="underline underline-offset-2 hover:text-text">
-        Reports
-      </Link>
-      {" / "}
-      <Link to="/reports" search={{ kind }} className="underline underline-offset-2 hover:text-text">
-        {kindLabel(kind)}
-      </Link>
-    </nav>
-  );
+  const [headings, setHeadings] = useState<MarkdownHeading[]>([]);
+  const crumbs: Crumb[] = [
+    { label: "Reports", to: "/reports" },
+    { label: kindLabel(kind), to: `/reports?kind=${encodeURIComponent(kind)}` },
+  ];
+  const crumb = <Breadcrumbs crumbs={crumbs} />;
   if (!allowed) {
     return (
       <EmptyState icon="lock" title="Reports are not part of your access">
@@ -126,54 +157,63 @@ export default function Report() {
       </div>
     );
   }
+  const contents = headings.length >= CONTENTS_FROM;
   return (
     <div className="flex flex-col gap-gap p-pad">
-      {crumb}
-      <header className="flex flex-wrap items-end gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1">
-          <h1 className="m-0 text-title font-semibold break-words">{data.title}</h1>
-          <p className="m-0 font-data text-data text-muted">
-            {kindLabel(data.kind)}, {reportDay(data.date)}
+      <PageHeader
+        title={data.title}
+        crumbs={crumbs}
+        meta={
+          <span>
+            {reportDay(data.date)}
             {data.market && `, ${data.market}`}
-            {data.variant && `, ${data.variant}`}, written {formatStamp(data.modified_at)}, {sizeWords(data.size_bytes)}
+            {data.variant && `, ${data.variant}`}
             {data.strategy && (
               <>
                 {", by "}
-                <Link to="/strategies/$key" params={{ key: data.strategy }} search={{ tab: "reports" }} className="underline underline-offset-2 print:no-underline">
-                  {data.strategy}
+                <Link to="/strategies/$key" params={{ key: data.strategy }} search={{ tab: "reports" }} className="underline underline-offset-2 hover:text-text print:no-underline">
+                  {nameOf(data.strategy)}
                 </Link>
               </>
             )}
-          </p>
+            , written {formatStamp(data.modified_at)}, {sizeWords(data.size_bytes)}
+          </span>
+        }
+      />
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 print:hidden">
+        <nav aria-label="Other dates" className="flex flex-1 flex-wrap gap-x-6 gap-y-1 text-data">
+          <Neighbour report={data} date={data.previous_date}>
+            Previous
+          </Neighbour>
+          <Neighbour report={data} date={data.next_date}>
+            Next
+          </Neighbour>
+        </nav>
+        <div className="flex items-center gap-2">
+          <AskButton refs={[{ kind: "report", id: data.id }]} />
+          <Button icon="print" onClick={() => window.print()}>
+            Print
+          </Button>
         </div>
-        <AskButton refs={[{ kind: "report", id: data.id }]} className="print:hidden" />
-        <Button onClick={() => window.print()} className="print:hidden">
-          Print
-        </Button>
-      </header>
-      <nav aria-label="Other dates" className="flex flex-wrap gap-x-6 gap-y-1 text-data print:hidden">
-        <Neighbour report={data} date={data.previous_date}>
-          Previous
-        </Neighbour>
-        <Neighbour report={data} date={data.next_date}>
-          Next
-        </Neighbour>
-      </nav>
+      </div>
       <Changes report={data} />
-      <article className="rounded-panel border border-line bg-surface px-pad py-6 sm:px-8 print:border-0 print:p-0">
-        {data.markdown.length > PLAIN_TEXT_FROM ? (
-          <>
-            <p role="note" className="m-0 mb-3 text-data text-muted">
-              Large report shown as plain text: at {sizeWords(data.size_bytes)} it is too big to lay out as a document without holding up the page.
-            </p>
-            <pre data-plain className="m-0 font-data text-data break-words whitespace-pre-wrap">{data.markdown}</pre>
-          </>
-        ) : (
-          // The title is this page's heading and the changes sit in the box above: neither is
-          // repeated at the top of the body.
-          <Markdown source={withoutSection(withoutTitle(data.markdown), (data.changes ?? []).length > 0 ? data.changes_from : null)} />
-        )}
-      </article>
+      <div className="flex flex-col gap-gap @min-[70rem]:flex-row-reverse @min-[70rem]:gap-6">
+        {contents && <Contents headings={headings} />}
+        <article className="min-w-0 flex-1">
+          {data.markdown.length > PLAIN_TEXT_FROM ? (
+            <div className="rounded-panel border border-line bg-surface p-pad print:border-0 print:p-0">
+              <p role="note" className="m-0 mb-3 text-data text-muted">
+                Large report shown as plain text: at {sizeWords(data.size_bytes)} it is too big to lay out as a document without holding up the page.
+              </p>
+              <pre data-plain className="m-0 font-data text-data break-words whitespace-pre-wrap">{data.markdown}</pre>
+            </div>
+          ) : (
+            // The title is this page's heading and the changes sit in the box above: neither is
+            // repeated at the top of the body.
+            <Markdown sections onHeadings={setHeadings} source={withoutSection(withoutTitle(data.markdown), (data.changes ?? []).length > 0 ? data.changes_from : null)} />
+          )}
+        </article>
+      </div>
     </div>
   );
 }

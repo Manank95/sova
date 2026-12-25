@@ -16,6 +16,9 @@ const HITS_SHOWN = 3;
 /** Items shown per group before "Show all". */
 const PER_GROUP = 4;
 
+/** The analyst writes the date as "2027-01-06"; anything else it wrote is shown as written. */
+const byWhen = (text: string) => (/^\d{4}-\d{2}-\d{2}$/.test(text) ? formatDate(`${text}T12:00:00Z`) : text);
+
 /** A text button that is at least 32 px tall on a phone. */
 const TAP = "inline-flex min-h-8 items-center sm:min-h-0";
 
@@ -26,11 +29,11 @@ function Hit({ hit }: { hit: NonNullable<WatchItemOut["hits"]>[number] }) {
   return (
     <li className="flex flex-col items-start gap-0.5">
       {/* A fetched headline: text only. It opens the event in the drawer. */}
-      <button type="button" aria-describedby={flagged ? flagId : undefined} onClick={() => chain.open("event", hit.event.id)} className={`${TAP} text-left text-ui [overflow-wrap:anywhere] underline decoration-line underline-offset-2 hover:decoration-text`}>
+      <button type="button" aria-describedby={flagged ? flagId : undefined} onClick={() => chain.open("event", hit.event.id)} className={`${TAP} text-left text-ui [overflow-wrap:anywhere] hover:underline hover:underline-offset-4`}>
         <Untrusted>{hit.event.title}</Untrusted>
       </button>
       <span className="font-data text-data text-muted">
-        matched {formatShortStamp(hit.matched_at)}, similarity {hit.similarity.toFixed(2)}
+        matched {formatShortStamp(hit.matched_at)}, {Math.round(hit.similarity * 100)}% alike
       </span>
       {flagged && <InjectionFlag id={flagId} />}
     </li>
@@ -60,17 +63,17 @@ function Steered({ item }: { item: WatchItemOut }) {
 function Item({ item }: { item: WatchItemOut }) {
   const hits = (item.hits ?? []).slice(0, HITS_SHOWN);
   return (
-    <li className="flex flex-col gap-1 py-1.5 first:pt-0 last:pb-0">
+    <li className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
       {/* Model-written: text only. */}
       <p className="m-0 text-ui break-words">{item.what}</p>
       <p className="m-0 font-data text-data text-muted">
-        Window {formatDate(item.issued_at)} to {formatDate(item.expires_at)}
-        {item.by_when && `, expected by ${item.by_when}`}
+        {formatDate(item.issued_at)} to {formatDate(item.expires_at)}
+        {item.by_when && `, expected by ${byWhen(item.by_when)}`}
       </p>
       {item.steered && <Steered item={item} />}
       {item.status === "retired" && <p className="m-0 font-data text-data text-muted">{item.counts_as === "open" ? "Retired by a later analysis, still scoreable until its window ends." : "Retired by a later analysis."}</p>}
       {hits.length > 0 && (
-        <ul aria-label="Matched headlines" className="m-0 flex list-none flex-col gap-1 border-l-2 border-line p-0 pl-2">
+        <ul aria-label="Matched headlines" className="m-0 flex list-none flex-col gap-2 border-l border-line p-0 pl-3">
           {hits.map((hit) => (
             <Hit key={hit.event.id} hit={hit} />
           ))}
@@ -85,8 +88,9 @@ function Group({ title, note, items }: { title: string; note: string; items: Wat
   const shown = all ? items : items.slice(0, PER_GROUP);
   return (
     <section aria-label={`${title} watch items`} className="flex min-w-0 flex-col gap-1.5">
-      <h3 className="m-0 text-ui font-semibold">
-        {title} <span className="font-data text-data font-normal text-muted">{items.length}, {note}</span>
+      <h3 className="m-0 border-b border-line pb-2 text-ui font-semibold">
+        {title} <span className="font-data">{items.length}</span>
+        <span className="block text-data font-normal text-muted">{note}</span>
       </h3>
       {items.length === 0 ? (
         <p className="m-0 text-data text-muted">None.</p>
@@ -127,7 +131,7 @@ function Matched({ id }: { id: string }) {
       {words && (
         <p className="m-0 text-ui">
           <span className="font-semibold">{words.headline}</span>
-          <span className="text-muted">, {words.open}. An open item is in neither side of the rate until its window ends.</span>
+          <span className="text-muted">, {words.open}. An open item counts once its time is up.</span>
         </p>
       )}
       {data.steered > 0 && (
@@ -135,7 +139,7 @@ function Matched({ id }: { id: string }) {
           {data.steered} of these watch items {data.steered === 1 ? "was" : "were"} written with owner notes in the prompt: the rate is the notes&apos; judgement as much as the analyst&apos;s.
         </p>
       )}
-      <div className="grid gap-gap xl:grid-cols-3">
+      <div className="grid gap-x-8 gap-y-6 @min-[56rem]:grid-cols-3">
         {WATCH_GROUPS.map((entry) => (
           <Group key={entry.group} title={entry.title} note={entry.note} items={groups[entry.group]} />
         ))}
@@ -156,7 +160,7 @@ export function WatchList({ theme, withNews }: { theme: ThemeDetail; withNews: b
         {next.map((item, index) => (
           <li key={`${index}:${item.what}`} className="py-1.5 first:pt-0 last:pb-0">
             <p className="m-0 text-ui break-words">{item.what}</p>
-            {item.by_when && <p className="m-0 font-data text-data text-muted">expected by {item.by_when}</p>}
+            {item.by_when && <p className="m-0 font-data text-data text-muted">expected by {byWhen(item.by_when)}</p>}
           </li>
         ))}
       </ul>

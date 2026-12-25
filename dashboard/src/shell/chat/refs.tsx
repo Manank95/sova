@@ -88,7 +88,8 @@ function refName(ref: ChatRef): string {
   return `${ref.n ? `Source ${ref.n}, ` : ""}${what}${ref.flagged ? " (flagged: possible injected instruction)" : ""}`;
 }
 
-const NUMBER = "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-cell border border-line px-0.5 font-data text-data leading-none";
+// Centred on the line it sits in (`align-middle`), and its digits centred in it.
+const NUMBER = "relative -top-px inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded-cell border border-line bg-raised px-1 align-middle font-data text-meta leading-none tabular-nums";
 
 /** The small numbered mark of a citation. A button when the row has a screen to open. */
 export function RefChip({ source: ref, onOpen, className }: { source: ChatRef; onOpen: (ref: ChatRef) => void; className?: string }) {
@@ -101,7 +102,7 @@ export function RefChip({ source: ref, onOpen, className }: { source: ChatRef; o
     );
   }
   return (
-    <button type="button" data-cite={ref.n} aria-label={refName(ref)} title={refName(ref)} onClick={() => onOpen(ref)} className={cx(NUMBER, "text-accent hover:border-accent", className)}>
+    <button type="button" data-cite={ref.n} aria-label={refName(ref)} title={refName(ref)} onClick={() => onOpen(ref)} className={cx(NUMBER, "text-accent hover:border-accent hover:bg-surface", className)}>
       {ref.n}
     </button>
   );
@@ -117,7 +118,7 @@ export function RefList({ refs, onOpen, label }: { refs: readonly ChatRef[]; onO
   return (
     <ul aria-label={label} className="m-0 flex list-none flex-col gap-1 p-0 text-data">
       {refs.map((ref) => (
-        <li key={`${ref.kind}:${ref.id}`} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+        <li key={`${ref.kind}:${ref.id}`} className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
           {ref.n ? <RefChip source={ref} onOpen={onOpen} /> : null}
           <span className="shrink-0 text-muted">{refNoun(ref.kind)}</span>
           {ref.n || refTarget(ref).type === "none" ? (

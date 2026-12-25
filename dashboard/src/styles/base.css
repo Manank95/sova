@@ -10,12 +10,27 @@
   [data-mode="day"] {
     color-scheme: light;
   }
+  /* The shell is one screen and only <main> scrolls. Without this the document itself can grow
+     (a visually hidden label is absolutely placed) and scroll the shell out of view. */
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+  }
+  @media print {
+    html,
+    body {
+      height: auto;
+      overflow: visible;
+    }
+  }
   body {
     margin: 0;
     background: var(--sv-bg);
     color: var(--sv-text);
     font-size: var(--size-ui);
-    line-height: 1.4;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
   }
   /* One focus treatment everywhere: the signal colour, never removed. */
   :focus-visible {
@@ -35,13 +50,51 @@
   button:disabled {
     cursor: not-allowed;
   }
+  /* Colour answers a pointer at once; nothing else about a control moves on hover. */
+  a,
+  button,
+  input,
+  textarea,
+  tr,
+  [role="button"],
+  [role="tab"] {
+    transition:
+      color 120ms ease,
+      background-color 120ms ease,
+      border-color 120ms ease,
+      opacity 120ms ease,
+      transform 120ms ease;
+  }
+  /* The number field has our own steppers; the browser's are off. */
+  input[type="number"] {
+    appearance: textfield;
+  }
+  input::-webkit-outer-spin-button,
+  input::-webkit-inner-spin-button {
+    appearance: none;
+    margin: 0;
+  }
+  input[type="search"]::-webkit-search-cancel-button {
+    appearance: none;
+  }
   code,
   kbd {
     font-family: var(--sv-font-data);
     font-size: 0.95em;
     background: var(--sv-raised);
     border-radius: var(--sv-radius-cell);
-    padding: 0 var(--step-2);
+    padding: 1px var(--step-2);
+  }
+  kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    border: 1px solid var(--sv-line);
+    font-size: var(--size-meta);
+    line-height: 1;
+    color: var(--sv-muted);
   }
   mark {
     background: transparent;
@@ -66,9 +119,10 @@
    is more. Styling the bar turns off the overlay bars that hide until a scroll starts (WebKit;
    Chromium also for `scrollbar-color`). */
 @layer components {
-  .sv-scroll {
+  .sv-scroll,
+  main {
     scrollbar-width: thin;
-    scrollbar-color: var(--sv-muted) transparent;
+    scrollbar-color: var(--sv-line) transparent;
   }
   .sv-scroll::-webkit-scrollbar {
     height: 8px;

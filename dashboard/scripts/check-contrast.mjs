@@ -95,9 +95,13 @@ export function separation(a, b, vision) {
   return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 }
 
+// The raw colours of every palette file: one palette may use another's (the category set).
+const primitives = new Map();
+for (const file of readdirSync(dir)) {
+  for (const m of readFileSync(join(dir, file), "utf8").matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)) primitives.set(m[1], m[2]);
+}
+
 function parsePalette(css) {
-  const primitives = new Map();
-  for (const m of css.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)) primitives.set(m[1], m[2]);
   const sets = [];
   const block = /\[data-palette="([a-z]+)"\]\[data-mode="([a-z]+)"\]\s*\{([^}]*)\}/g;
   for (const m of css.matchAll(block)) {

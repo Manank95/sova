@@ -1,5 +1,7 @@
 # P5 — dashboard, chat, memory, self-improvement: detailed plan
 
+*Look and layout since 2026-12-25: docs/design/p5-ui-refresh.md; where the two differ, that one wins.*
+
 ## 1. What P5 is for
 
 P5 turns that into one screen a fund manager opens each morning and answers, in this order and

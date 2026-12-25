@@ -3,8 +3,7 @@ import { Outlet, useRouterState } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { meQuery } from "../api/queries";
 import type { Me } from "../api/types";
-import { PHONE, useMediaQuery } from "../lib/useMediaQuery";
-import { useTheme } from "../theme/ThemeProvider";
+import { useMediaQuery } from "../lib/useMediaQuery";
 import { SkeletonRows } from "../ui";
 import { AuditDrawer } from "./AuditDrawer";
 import { BootError } from "./BootError";
@@ -19,7 +18,6 @@ import { useActivityFeed } from "./useActivityFeed";
 import { useDisplaySync } from "./useDisplaySync";
 import { ViewAsBanner } from "./ViewAsBanner";
 
-const Ticker = lazy(() => import("./ticker/Ticker"));
 const ChatDock = lazy(() => import("./chat/Dock"));
 
 /** The dock, once it has been opened. Its chunk loads on the first open and it stays mounted
@@ -68,19 +66,13 @@ function Layout({ me, feed }: { me: Me; feed: ReturnType<typeof useActivityFeed>
   const [paletteOpen, setPaletteOpen] = useState(false);
   usePaletteShortcut(() => setPaletteOpen(true));
   useDisplaySync(me);
-  // The ticker needs the news section, is off on a phone (plan §6.7) and can be switched off
-  // in Settings, Display. Its strip has a fixed height from the first frame, so the page does
-  // not move when the chunk and the headlines arrive.
-  const phone = useMediaQuery(PHONE);
-  const { theme } = useTheme();
-  const ticker = me.sections.includes("news") && theme.ticker === "on" && !phone;
   const chat = useChatUi();
   const onChatPage = useRouterState({ select: (state) => state.location.pathname === "/chat" });
   const covered = useMediaQuery(MODAL_CHAT) && chat.open && !onChatPage;
 
   return (
     <>
-      <div className="flex h-dvh flex-col bg-bg text-text print:block print:h-auto">
+      <div className="flex h-dvh flex-col overflow-clip bg-bg text-text print:block print:h-auto print:overflow-visible">
         <a href="#page" inert={covered} className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-surface focus:p-2">
           Skip to the page
         </a>
@@ -94,19 +86,14 @@ function Layout({ me, feed }: { me: Me; feed: ReturnType<typeof useActivityFeed>
           <div inert={covered} className="contents print:hidden">
             <Rail />
           </div>
-          {/* A container, so a page can lay out on its own width when the chat dock takes some. */}
-          <main id="page" tabIndex={-1} inert={covered} className="@container min-w-0 flex-1 overflow-auto outline-none print:overflow-visible">
+          {/* `relative`: a visually hidden label is absolutely placed, and without a positioned
+              scroll box here it would stretch the document below the shell.
+              A container, so a page can lay out on its own width when the chat dock takes some. */}
+          <main id="page" tabIndex={-1} inert={covered} className="@container relative min-w-0 flex-1 scroll-pt-4 overflow-auto outline-none print:overflow-visible">
             <Outlet />
           </main>
           <Dock />
         </div>
-        {ticker && (
-          <div inert={covered} className="h-8 shrink-0 border-t border-line bg-surface print:hidden">
-            <Suspense fallback={null}>
-              <Ticker />
-            </Suspense>
-          </div>
-        )}
         <div inert={covered} className="contents print:hidden">
           <BottomTabs />
         </div>

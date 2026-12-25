@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { MouseEvent } from "react";
 import type { ThemeRef } from "../../api/types";
 import { cx, Untrusted } from "../../ui";
+import { IMPORTANT, outOf100 } from "./words";
 
 export { InjectionFlag } from "../../ui";
 
@@ -27,18 +28,38 @@ export function ThemeChip({ theme }: { theme: ThemeRef }) {
   );
 }
 
-/** Importance 0 to 1 as a short bar with its number. */
-export function ImportanceBar({ value }: { value: number | null | undefined }) {
-  if (typeof value !== "number") return <span className="font-data text-data text-muted">not scored</span>;
+/** Importance as a number out of 100 over a short bar. From 60, where research opens, both are
+ * strong; below it they step back. */
+export function Score({ value }: { value: number | null | undefined }) {
+  if (typeof value !== "number") return <span className="text-data leading-tight text-muted">not scored</span>;
+  const strong = value >= IMPORTANT;
+  const points = outOf100(value);
   return (
-    <span className="inline-flex items-center gap-1.5 font-data text-data whitespace-nowrap">
-      <svg width="28" height="8" viewBox="0 0 28 8" aria-hidden="true" className="shrink-0">
-        <rect x="0" y="2" width="28" height="4" className="fill-raised" />
-        <rect x="0" y="2" width={Math.max(1, Math.min(1, value) * 28)} height="4" className="fill-text" />
-      </svg>
-      <span>
+    <span title={`Importance ${points} out of 100`} className="inline-flex w-10 flex-col gap-1">
+      <span className={cx("text-title leading-none tabular-nums", strong ? "font-semibold" : "font-normal text-muted")}>
         <span className="sr-only">importance </span>
-        {value.toFixed(2)}
+        {points}
+      </span>
+      <span aria-hidden="true" className="block h-1 bg-raised">
+        <span className={cx("block h-full", strong ? "bg-accent" : "bg-muted")} style={{ width: `${points}%` }} />
+      </span>
+    </span>
+  );
+}
+
+/** The same figure in one line, for a table cell or a line of facts. */
+export function ImportanceBar({ value }: { value: number | null | undefined }) {
+  if (typeof value !== "number") return <span className="text-data text-muted">not scored</span>;
+  const strong = value >= IMPORTANT;
+  const points = outOf100(value);
+  return (
+    <span className="inline-flex items-center gap-2 text-data whitespace-nowrap">
+      <span className={cx("tabular-nums", strong && "font-semibold")}>
+        <span className="sr-only">importance </span>
+        {points}
+      </span>
+      <span aria-hidden="true" className="block h-1 w-10 bg-raised">
+        <span className={cx("block h-full", strong ? "bg-accent" : "bg-muted")} style={{ width: `${points}%` }} />
       </span>
     </span>
   );

@@ -79,7 +79,7 @@ interface DialogProps {
   description?: ReactNode;
   /** Hide the title visually (a command palette); it is still announced. */
   hideTitle?: boolean;
-  /** Pin the dialog near the top instead of centring it. */
+  /** The search box: wider, and pinned near the top instead of centred. */
   top?: boolean;
   /** A signal-coloured frame: this dialog changes a safety limit. */
   guarded?: boolean;
@@ -104,9 +104,9 @@ export function Dialog({ open, onOpenChange, title, description, hideTitle = fal
           aria-describedby={description ? undefined : ""}
           className={cx(
             "fixed inset-0 z-50 flex flex-col bg-surface shadow-overlay data-[state=open]:animate-fade-in",
-            "sm:inset-auto sm:left-1/2 sm:max-h-[85dvh] sm:w-[min(34rem,calc(100vw-1.5rem))] sm:-translate-x-1/2 sm:rounded-panel sm:border",
+            "sm:inset-auto sm:left-1/2 sm:max-h-[85dvh] sm:-translate-x-1/2 sm:rounded-panel sm:border",
             guarded ? "border-t-4 border-signal sm:border-2 sm:border-t-4" : "sm:border-line",
-            top ? "sm:top-[12dvh]" : "sm:top-1/2 sm:-translate-y-1/2",
+            top ? "sm:top-[10dvh] sm:w-[min(46rem,calc(100vw-1.5rem))]" : "sm:top-1/2 sm:w-[min(34rem,calc(100vw-1.5rem))] sm:-translate-y-1/2",
           )}
         >
           <div className={cx(hideTitle ? "sr-only" : "flex items-start gap-gap border-b border-line p-pad")}>

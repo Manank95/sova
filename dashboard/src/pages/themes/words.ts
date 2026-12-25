@@ -26,13 +26,13 @@ export function attentionWords(attention: AttentionOut): string {
 export function attentionLabel(attention: AttentionOut): string {
   switch (attention.status) {
     case "ok":
-      return typeof attention.coverage_ratio === "number" ? `${attention.coverage_ratio.toFixed(1)}x usual coverage` : "read";
+      return typeof attention.coverage_ratio === "number" ? `${attention.coverage_ratio.toFixed(1)}x usual` : "no average yet";
     case "none":
-      return "never read";
+      return "not read yet";
     case "empty":
-      return "no coverage matched";
+      return "none found";
     case "throttled":
-      return "throttled";
+      return "reading refused";
     case "error":
       return "reading failed";
     default:

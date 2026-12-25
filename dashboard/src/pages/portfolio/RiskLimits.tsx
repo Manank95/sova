@@ -6,7 +6,7 @@ import { riskLimitsQuery } from "../../api/queries";
 import type { RiskLimitOut } from "../../api/types";
 import { formatAmount, formatStamp } from "../../lib/format";
 import { useControl } from "../../shell/controls";
-import { Button, DataTable, EmptyState, ErrorState, GuardedDialog, Panel, SelectField, SkeletonRows, TextField, type Column } from "../../ui";
+import { Button, DataTable, Disclosure, EmptyState, ErrorState, GuardedDialog, Panel, SelectField, SkeletonRows, Stat, TextField, type Column } from "../../ui";
 import { ChangeDiff } from "../shared/ChangeDiff";
 
 type Scope = "global" | "portfolio";
@@ -51,39 +51,13 @@ const COLUMNS: Column<RiskLimitOut>[] = [
     ),
     sortValue: (limit) => limit.source,
   },
+  { id: "band", header: "Allowed", help: "The values the owner may set it to.", align: "right", cell: (limit) => <span className="whitespace-nowrap">{limit.min} to {limit.max}</span> },
   {
     id: "overrides",
-    header: "Strategy overrides",
-    cell: (limit) => {
-      const overrides = limit.overridden_by ?? [];
-      if (overrides.length === 0) return <span className="text-muted">none</span>;
-      return (
-        <span className="flex flex-col">
-          {overrides.map((override) => (
-            <span key={override.strategy} className="whitespace-nowrap">
-              {override.strategy} {show(limit, override.value)}
-            </span>
-          ))}
-        </span>
-      );
-    },
+    header: "Strategies with their own",
+    align: "right",
+    cell: (limit) => (limit.overridden_by ?? []).length || <span className="text-muted">none</span>,
     sortValue: (limit) => (limit.overridden_by ?? []).length,
-  },
-  { id: "default", header: "Engine default", align: "right", cell: (limit) => show(limit, limit.default) },
-  { id: "band", header: "Allowed", align: "right", cell: (limit) => <span className="whitespace-nowrap">{limit.min} to {limit.max}</span> },
-  {
-    id: "set",
-    header: "Set by",
-    cell: (limit) => {
-      const row = winner(limit);
-      return row ? (
-        <span className="whitespace-nowrap">
-          {row.set_by ?? row.set_by_kind}, {formatStamp(row.set_at)}
-        </span>
-      ) : (
-        <span className="text-muted">never changed</span>
-      );
-    },
   },
 ];
 
@@ -155,14 +129,31 @@ function EditDialog({ limit: live, onClose }: { limit: RiskLimitOut; onClose: ()
 }
 
 function Detail({ limit, onEdit }: { limit: RiskLimitOut; onEdit: () => void }) {
+  const row = winner(limit);
+  const overrides = limit.overridden_by ?? [];
   return (
-    <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-      <p className="m-0 font-data text-data">
-        Every portfolio: {show(limit, limit.global_row?.value)}. This portfolio: {show(limit, limit.portfolio_row?.value)}. Engine default: {show(limit, limit.default)}. The engine reads the field <code>{limit.field}</code>.
-      </p>
-      <Button variant="danger" icon="warn" onClick={onEdit}>
-        Change limit
-      </Button>
+    <div className="flex flex-col gap-4">
+      <dl className="m-0 flex flex-wrap gap-x-10 gap-y-3">
+        <Stat label="Every portfolio">{show(limit, limit.global_row?.value)}</Stat>
+        <Stat label="This portfolio">{show(limit, limit.portfolio_row?.value)}</Stat>
+        <Stat label="Engine default">{show(limit, limit.default)}</Stat>
+        <Stat label="Last set by" sub={row ? formatStamp(row.set_at) : undefined}>{row ? (row.set_by ?? row.set_by_kind) : "never changed"}</Stat>
+        {overrides.length > 0 && (
+          <Stat label="Strategies with their own value">
+            {overrides.map((override) => (
+              <span key={override.strategy} className="block">
+                {override.strategy} {show(limit, override.value)}
+              </span>
+            ))}
+          </Stat>
+        )}
+        <Stat label="Setting">{limit.field}</Stat>
+      </dl>
+      <div>
+        <Button variant="danger" icon="warn" onClick={onEdit}>
+          Change limit
+        </Button>
+      </div>
     </div>
   );
 }
@@ -180,7 +171,7 @@ export function RiskLimits() {
   const target = data.limits.find((limit) => limit.key === editing);
   return (
     <div className="flex flex-col gap-gap">
-      <Panel title="Risk limits" meta={`${data.limits.length} limits, portfolio ${data.portfolio}`} flush>
+      <Panel title="Risk limits" meta={String(data.limits.length)} hint="An order that would break one of these is refused, whichever strategy asked. Open a row to change its limit." flush>
         <DataTable
           label="Risk limits"
           columns={COLUMNS}
@@ -190,34 +181,32 @@ export function RiskLimits() {
           expand={(limit) => <Detail limit={limit} onEdit={() => setEditing(limit.key)} />}
         />
       </Panel>
-      <div className="grid items-start gap-gap lg:grid-cols-2">
-        <Panel title="Change history" meta={data.history.length > 0 ? String(data.history.length) : undefined}>
-          {data.history.length === 0 ? (
-            <EmptyState compact title="No limit has been changed">
-              Every limit is at the engine default. A change is listed here with the old and new value, who made it and why.
-            </EmptyState>
-          ) : (
-            <ol className="m-0 flex list-none flex-col gap-3 p-0">
-              {data.history.map((change) => (
-                <li key={change.audit_id} className="flex flex-col gap-0.5 border-b border-line pb-3 last:border-b-0 last:pb-0">
-                  <p className="m-0 text-ui">
-                    {change.key} <span className="text-muted">({change.scope || "scope not recorded"}) by {change.actor ?? "the system"}, {formatStamp(change.at)}</span>
-                  </p>
-                  <ChangeDiff before={change.before} after={change.after} />
-                  {change.reason && <p className="m-0 text-data break-words text-muted">Reason: {change.reason}</p>}
-                </li>
-              ))}
-            </ol>
-          )}
-        </Panel>
-        <Panel title="Not editable anywhere">
-          <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-ui">
-            {data.not_editable.map((line) => (
-              <li key={line} className="break-words">{line}</li>
+      <Disclosure boxed summary={data.history.length > 0 ? `Change history, ${data.history.length}` : "Change history"}>
+        {data.history.length === 0 ? (
+          <EmptyState compact title="No limit has been changed">
+            Every limit is at the engine default. A change is listed here with the old and new value, who made it and why.
+          </EmptyState>
+        ) : (
+          <ol className="m-0 flex list-none flex-col gap-3 p-0">
+            {data.history.map((change) => (
+              <li key={change.audit_id} className="flex flex-col gap-0.5 border-b border-line pb-3 last:border-b-0 last:pb-0">
+                <p className="m-0 text-ui">
+                  {change.key} <span className="text-muted">({change.scope || "scope not recorded"}) by {change.actor ?? "the system"}, {formatStamp(change.at)}</span>
+                </p>
+                <ChangeDiff before={change.before} after={change.after} />
+                {change.reason && <p className="m-0 text-data break-words text-muted">Reason: {change.reason}</p>}
+              </li>
             ))}
-          </ul>
-        </Panel>
-      </div>
+          </ol>
+        )}
+      </Disclosure>
+      <Disclosure boxed summary="What cannot be changed from any screen">
+        <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-ui">
+          {data.not_editable.map((line) => (
+            <li key={line} className="break-words">{line}</li>
+          ))}
+        </ul>
+      </Disclosure>
       {target && <EditDialog key={target.key} limit={target} onClose={() => setEditing(null)} />}
     </div>
   );

@@ -1,65 +1,92 @@
+import type { ReactNode } from "react";
 import type { Money } from "../api/types";
 import { THEME_AXES, type Choice, type Theme } from "../theme/sets";
 import { useMe } from "../shell/MeContext";
 import { displayLockReason } from "../shell/useDisplaySync";
 import { useTheme } from "../theme/ThemeProvider";
-import { Badge, Button, cx, DataTable, Icon, MoneyText, Panel, Pct, RangeBar, Sparkline, StatusDot, useToast, type Column } from "../ui";
+import { Badge, Button, cx, DataTable, Icon, MoneyText, OptionCards, Panel, Pct, RangeBar, Sparkline, StatusDot, useToast, type Column } from "../ui";
 import { TimeChart, type ChartSeries } from "../ui/lazy";
 import { Prose } from "../ui/Prose";
 import { SettingsFrame } from "./settings/SettingsFrame";
 
 const LOCK_ID = "display-locked";
 
-const AXIS_LABEL: Record<keyof Theme, string> = {
-  mode: "Mode",
-  palette: "Palette",
-  font: "Fonts",
-  radius: "Corners",
-  density: "Density",
-  ticker: "News ticker",
-};
+/** A corner of the desk in miniature, drawn with the choice it stands for: the root attributes
+ * work on any element, so no colour or radius is repeated here. */
+function MiniDesk({ mode, palette }: { mode: string; palette: string }) {
+  return (
+    <span data-mode={mode} data-palette={palette} aria-hidden="true" className="flex h-20 overflow-hidden border border-line bg-bg">
+      <span className="flex w-1/5 flex-col gap-1.5 border-r border-line bg-surface p-1.5">
+        <span className="h-1 bg-text" />
+        <span className="h-1 bg-line" />
+        <span className="h-1 bg-line" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-1.5 p-1.5">
+        <span className="flex gap-1.5">
+          <span className="h-4 flex-1 border border-line bg-surface" />
+          <span className="h-4 flex-1 border border-line bg-surface" />
+          <span className="h-4 w-2 bg-signal" />
+        </span>
+        <span className="flex flex-1 items-end gap-1 border border-line bg-surface p-1">
+          {MINI_BARS.map((height, index) => (
+            <span key={index} className="flex-1 bg-accent" style={{ height: `${height}%` }} />
+          ))}
+          <span className="h-full w-1.5 self-end bg-gain" />
+          <span className="h-1/2 w-1.5 self-end bg-loss" />
+        </span>
+      </span>
+    </span>
+  );
+}
+const MINI_BARS = [35, 55, 45, 70, 60, 90];
+
+const MiniCorner = ({ radius }: { radius: string }) => (
+  <span data-radius={radius} aria-hidden="true" className="flex h-12 items-center justify-center gap-2">
+    <span className="flex h-8 items-center rounded-control border border-muted px-control-x text-data">Button</span>
+    <span className="flex h-5 items-center rounded-cell border border-muted px-tag text-meta leading-none">Tag</span>
+  </span>
+);
+
+const MiniRows = ({ density }: { density: string }) => (
+  <span aria-hidden="true" className="flex h-12 flex-col justify-center">
+    {(density === "compact" ? [0, 1, 2, 3] : [0, 1, 2]).map((row) => (
+      <span key={row} className={cx("flex items-center gap-2 border-b border-line", density === "compact" ? "h-2.5" : "h-3.5")}>
+        <span className="h-1 flex-1 bg-muted" />
+        <span className="h-1 w-6 bg-muted" />
+      </span>
+    ))}
+  </span>
+);
+
+const MiniType = ({ font }: { font: string }) => (
+  <span data-font={font} aria-hidden="true" className="flex h-12 items-center justify-between gap-2 font-ui">
+    <span className="text-title leading-none font-semibold">Ag</span>
+    <span className="font-data text-data">1,234.56</span>
+  </span>
+);
 
 interface AxisProps<K extends keyof Theme> {
   axis: K;
+  legend: string;
   choices: readonly Choice<Theme[K]>[];
-  /** The choices cannot be changed right now; the page says why above them. */
   locked: boolean;
+  layout?: string;
+  preview: (value: Theme[K]) => ReactNode;
 }
 
-function Axis<K extends keyof Theme>({ axis, choices, locked }: AxisProps<K>) {
+function Axis<K extends keyof Theme>({ axis, legend, choices, locked, layout, preview }: AxisProps<K>) {
   const { theme, setTheme } = useTheme();
   return (
-    <fieldset disabled={locked} aria-describedby={locked ? LOCK_ID : undefined} className="m-0 min-w-0 border-0 p-0 disabled:opacity-60">
-      <legend className="mb-1.5 p-0 text-ui font-semibold">{AXIS_LABEL[axis]}</legend>
-      <div className="flex flex-wrap gap-1.5">
-        {choices.map((choice) => {
-          const chosen = theme[axis] === choice.value;
-          return (
-            <label
-              key={choice.value}
-              className={cx(
-                "flex min-w-36 flex-1 flex-col rounded-control border px-2.5 py-1.5 has-focus-visible:outline-2 has-focus-visible:outline-signal",
-                !locked && "cursor-pointer",
-                chosen ? "border-text bg-raised" : "border-line hover:border-muted",
-              )}
-            >
-              <span className="flex items-center gap-1.5 text-ui font-semibold">
-                <input
-                  type="radio"
-                  name={axis}
-                  value={choice.value}
-                  checked={chosen}
-                  onChange={() => setTheme({ [axis]: choice.value } as Partial<Theme>)}
-                  className="accent-(--sv-accent) outline-none"
-                />
-                {choice.label}
-              </span>
-              <span className="text-data text-muted">{choice.note}</span>
-            </label>
-          );
-        })}
-      </div>
-    </fieldset>
+    <OptionCards
+      legend={legend}
+      name={axis}
+      value={theme[axis] as string}
+      onChange={(value) => setTheme({ [axis]: value } as Partial<Theme>)}
+      options={choices.map((choice) => ({ value: choice.value as string, label: choice.label, note: choice.note, preview: preview(choice.value) }))}
+      layout={layout}
+      disabled={locked}
+      describedBy={locked ? LOCK_ID : undefined}
+    />
   );
 }
 
@@ -101,7 +128,7 @@ const SAMPLE_COLUMNS: Column<SampleRow>[] = [
 
 function Preview() {
   return (
-    <Panel title="Preview" meta="sample content, not from your book">
+    <Panel title="Preview" meta="Sample content, not from your book">
       <div className="flex flex-col gap-gap">
         <DataTable label="Sample table" columns={SAMPLE_COLUMNS} rows={SAMPLE_ROWS} rowKey={(row) => row.name} />
         <div className="flex flex-wrap items-center gap-3">
@@ -127,11 +154,7 @@ function Preview() {
         </figure>
         <Prose>
           <p>
-            Reports are set in a reading serif at seventeen pixels with generous leading, because the long reports run to
-            several thousand words and are read, not scanned.
-          </p>
-          <p>
-            Figures such as 1,234.56 and ▲ +0.31% keep tabular widths, so a column of numbers lines up whichever font set is
+            This is how a report reads. Figures such as 1,234.56 and ▲ +0.31% keep tabular widths, so a column of numbers lines up whichever font set is
             chosen.
           </p>
         </Prose>
@@ -149,20 +172,20 @@ function Preview() {
  */
 export default function SettingsDisplay() {
   const me = useMe();
-  const { resetTheme } = useTheme();
+  const { theme, resetTheme } = useTheme();
   const toast = useToast();
   const locked = displayLockReason(me);
   return (
     <SettingsFrame
       page="display"
-      lead="Changes apply as you choose them, are saved to your account and are remembered in this browser. Gain, loss and the amber signal mean the same in every palette."
+      lead="Choices apply at once and are saved to your account."
       action={
         <Button
           disabled={locked !== null}
           aria-describedby={locked ? LOCK_ID : undefined}
           onClick={() => {
             resetTheme();
-            toast("Display reset to the night desk defaults");
+            toast("Display reset to the defaults");
           }}
         >
           Reset display
@@ -175,17 +198,22 @@ export default function SettingsDisplay() {
           <span className="min-w-0">{locked}</span>
         </p>
       )}
-      <div className="grid gap-gap xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] xl:items-start">
-        <Panel title="Look">
-          <div className="flex flex-col gap-4">
-            <Axis axis="mode" choices={THEME_AXES.mode} locked={locked !== null} />
-            <Axis axis="palette" choices={THEME_AXES.palette} locked={locked !== null} />
-            <Axis axis="font" choices={THEME_AXES.font} locked={locked !== null} />
-            <Axis axis="radius" choices={THEME_AXES.radius} locked={locked !== null} />
-            <Axis axis="density" choices={THEME_AXES.density} locked={locked !== null} />
-            {me.sections.includes("news") && <Axis axis="ticker" choices={THEME_AXES.ticker} locked={locked !== null} />}
-          </div>
-        </Panel>
+      <div className="grid gap-gap @4xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] @4xl:items-start">
+        <div className="flex flex-col gap-gap">
+          <Panel title="Colour">
+            <div className="flex flex-col gap-6">
+              <Axis axis="mode" legend="Mode" choices={THEME_AXES.mode} locked={locked !== null} preview={(value) => <MiniDesk mode={value} palette={theme.palette} />} />
+              <Axis axis="palette" legend="Palette" layout="grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]" choices={THEME_AXES.palette} locked={locked !== null} preview={(value) => <MiniDesk mode={theme.mode} palette={value} />} />
+            </div>
+          </Panel>
+          <Panel title="Shape and type">
+            <div className="flex flex-col gap-6">
+              <Axis axis="radius" legend="Corners" choices={THEME_AXES.radius} locked={locked !== null} preview={(value) => <MiniCorner radius={value} />} />
+              <Axis axis="density" legend="Density" choices={THEME_AXES.density} locked={locked !== null} preview={(value) => <MiniRows density={value} />} />
+              <Axis axis="font" legend="Fonts" choices={THEME_AXES.font} locked={locked !== null} preview={(value) => <MiniType font={value} />} />
+            </div>
+          </Panel>
+        </div>
         <Preview />
       </div>
     </SettingsFrame>

@@ -7,69 +7,110 @@ import type { AllocationChange, AllocationRow, AllocationsOut } from "../../api/
 import { formatPct, formatStamp } from "../../lib/format";
 import { canControl, useStrategyAction } from "../../shell/controls";
 import { useMe } from "../../shell/MeContext";
-import { AllocationBar, Button, EmptyState, ErrorState, Icon, MoneyText, Panel, SkeletonRows, StatusDot } from "../../ui";
+import { AllocationMeter, Button, DataTable, Disclosure, EmptyState, ErrorState, GLOSSARY, Icon, MoneyText, Panel, SkeletonRows, StackedBar, Stat, StatusDot, Term, type Column, type Part } from "../../ui";
+import { strategyTitle } from "../strategies/strategyName";
 import { statusLook } from "../strategies/strategyStatus";
 import { BoundsDialog } from "./BoundsDialog";
+import { capital, useStrategyName } from "./names";
 
 const share = (value: number | null, digits = 0) => (value === null ? "none" : formatPct(value, digits));
-const tilt = (points: number) => (Math.abs(points) < 0.005 ? "no tilt" : `tilt ${points > 0 ? "+" : "\u2212"}${Math.abs(points).toFixed(2)} pts`);
+/** Has money at work: trading, or paused while it still holds positions. */
+const inUse = ({ allocation: a }: AllocationRow) => !a.virtual || (a.used_pct ?? 0) > 0;
+const brief = (value: number) => formatPct(value, value % 1 === 0 ? 0 : 1);
 
-function Row({ row, scaleMax, owner, ranges }: { row: AllocationRow; scaleMax: number; owner: boolean; ranges: AllocationsOut["bounds_limits"] }) {
-  const act = useStrategyAction();
-  const [limits, setLimits] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const a = row.allocation;
-  const look = statusLook(row.status);
-  const editable = owner && !a.locked;
-  // Without the server's ranges the bounds cannot be checked here, so the change is not offered.
-  return (
-    <li className="flex flex-col gap-1.5 py-2.5">
-      <div className="grid items-center gap-x-4 gap-y-1.5 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_minmax(0,24rem)]">
-        <div className="flex min-w-0 items-center gap-2">
-          <StatusDot tone={look.tone} shape={look.shape} label={look.label} />
-          <Link to="/strategies/$key" params={{ key: row.strategy }} className="truncate text-ui font-semibold underline decoration-line underline-offset-2 hover:decoration-text">
-            {row.strategy}
-          </Link>
-          {a.locked && (
-            <span className="inline-flex items-center gap-1 text-data text-muted">
-              <Icon name="lock" size={12} /> owner-reserved
+function moved(points: number): string {
+  if (Math.abs(points) < 0.005) return "The allocator has not moved it.";
+  return `The allocator moved it ${points > 0 ? "up" : "down"} by ${Math.abs(points).toFixed(2)} points.`;
+}
+
+function columns(owner: boolean, onTarget: (strategy: string) => void): Column<AllocationRow>[] {
+  const out: Column<AllocationRow>[] = [
+    {
+      id: "strategy",
+      header: "Strategy",
+      primary: true,
+      width: "min-w-52",
+      sortValue: (row) => row.name,
+      cell: (row) => {
+        const look = statusLook(row.status);
+        return (
+          <span className="flex min-w-0 items-start gap-2.5">
+            <span className="mt-1.5 flex">
+              <StatusDot tone={look.tone} shape={look.shape} label={look.label} />
             </span>
-          )}
-        </div>
-        <AllocationBar
-          target={a.target_pct}
-          min={a.min_pct}
-          max={a.max_pct}
-          effective={a.effective_pct}
+            <span className="flex min-w-0 flex-col">
+              <Link to="/strategies/$key" params={{ key: row.strategy }} title={row.name} className="font-ui text-ui font-semibold underline decoration-line underline-offset-4 hover:decoration-text">
+                {strategyTitle(row.name, row.strategy)}
+              </Link>
+              <span className="text-muted">
+                {row.strategy}
+                {row.allocation.locked && ", reserved by the owner"}
+              </span>
+            </span>
+          </span>
+        );
+      },
+    },
+    {
+      id: "meter",
+      header: "Invested, of what it may use",
+      help: `A full bar is all the money this strategy may use now. ${GLOSSARY.effective.name}: ${GLOSSARY.effective.text}`,
+      primary: true,
+      width: "min-w-48",
+      sortValue: (row) => row.allocation.used_pct ?? 0,
+      cell: ({ allocation: a }) => (
+        <AllocationMeter
+          target={a.effective_pct}
           used={a.used_pct}
-          scaleMax={scaleMax}
-          label={`${row.strategy}: target ${a.target_pct}%, bounds ${share(a.min_pct)} to ${share(a.max_pct)}, ${tilt(a.tilt_pts)}, effective ${a.effective_pct.toFixed(1)}%, ${a.used_pct === null ? "share in use not available" : `${a.used_pct}% of equity in use`}`}
+          detail={`${a.used_pct === null ? "The invested share is not available" : `${a.used_pct}% of the book invested`}, of ${a.effective_pct.toFixed(1)}% it may use. Owner's target ${a.target_pct}%, allowed range ${share(a.min_pct)} to ${share(a.max_pct)}.`}
         />
-        <p className="m-0 font-data text-data">
-          {formatPct(a.target_pct, 1)} target <span className="text-muted">in {share(a.min_pct)} to {share(a.max_pct)},</span> {tilt(a.tilt_pts)}, {formatPct(a.effective_pct, 1)} effective
-        </p>
-      </div>
-      <p className="m-0 font-data text-data text-muted lg:pl-[16rem]">
-        Bucket <MoneyText value={a.bucket} className="text-text" />, in use <MoneyText value={a.used} className="text-text" />
-        {typeof a.used_of_bucket_pct === "number" && ` (${formatPct(a.used_of_bucket_pct, 0)} of the bucket)`}
-        {a.virtual && ". Not trading: on paper only, deploys nothing"}
-        {a.rationale && `. ${a.rationale}`}
+      ),
+    },
+    { id: "used", header: "Invested", help: GLOSSARY.used.text, align: "right", cell: (row) => <MoneyText value={row.allocation.used} /> },
+    { id: "bucket", header: "May use", align: "right", cell: (row) => <MoneyText value={row.allocation.bucket} /> },
+    { id: "target", header: "Target", help: GLOSSARY.target.text, primary: true, align: "right", sortValue: (row) => row.allocation.target_pct, cell: (row) => brief(row.allocation.target_pct) },
+    {
+      id: "range",
+      header: "Allowed range",
+      help: "The least and the most the target may be. The owner sets both.",
+      align: "right",
+      cell: ({ allocation: a }) => <span className="whitespace-nowrap">{a.min_pct === null && a.max_pct === null ? "not set" : `${share(a.min_pct)} to ${share(a.max_pct)}`}</span>,
+    },
+  ];
+  if (owner) {
+    out.push({
+      id: "set",
+      header: "Change",
+      align: "right",
+      blank: (row) => row.allocation.locked,
+      cell: (row) => (row.allocation.locked ? <Icon name="lock" size={14} className="text-muted" /> : <Button onClick={() => onTarget(row.strategy)}>Set target</Button>),
+    });
+  }
+  return out;
+}
+
+/** Why the target was adjusted, the stop limits, and (for the owner) the way to the bounds. */
+function Detail({ row, owner, ranges, onBounds }: { row: AllocationRow; owner: boolean; ranges: AllocationsOut["bounds_limits"]; onBounds: () => void }) {
+  const a = row.allocation;
+  return (
+    <div className="flex flex-col gap-4">
+      <dl className="m-0 flex flex-wrap gap-x-12 gap-y-3">
+        <Stat label="Adjusted target">{formatPct(a.effective_pct, 1)}</Stat>
+        <Stat label="Minimum">{share(a.min_pct, 1)}</Stat>
+        <Stat label="Maximum">{share(a.max_pct, 1)}</Stat>
+        <Stat label="Stops after losing">{share(a.loss_limit_pct, 1)}</Stat>
+        <Stat label="Stops after gaining">{share(a.profit_limit_pct, 1)}</Stat>
+      </dl>
+      <p className="m-0 max-w-[90ch] text-data text-muted">
+        {moved(a.tilt_pts)}
+        {a.rationale && ` Its reasons: ${a.rationale}.`}
+        {a.virtual && (inUse(row) ? " This strategy is not trading, but it still holds positions." : " This strategy is not trading, so it uses no money.")}
       </p>
-      {editable && (
-        <div className="flex flex-wrap items-center gap-2 lg:pl-[16rem]">
-          <Button onClick={() => act({ kind: "target", key: row.strategy })}>Set target</Button>
-          <Button variant="ghost" aria-expanded={limits} icon={limits ? "chevronDown" : "chevronRight"} onClick={() => setLimits((open) => !open)}>
-            Bounds and limits
-          </Button>
-        </div>
-      )}
-      {editable && limits && (
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-control border border-line p-2 lg:ml-[16rem]">
-          <p className="m-0 font-data text-data">
-            Minimum {share(a.min_pct, 1)}, maximum {share(a.max_pct, 1)}, loss limit {share(a.loss_limit_pct, 1)}, profit limit {share(a.profit_limit_pct, 1)}
-          </p>
+      {owner && !a.locked && (
+        // Without the server's ranges the bounds cannot be checked here, so the change is not offered.
+        <div>
           {ranges ? (
-            <Button variant="danger" icon="warn" onClick={() => setEditing(true)}>
+            <Button variant="danger" icon="warn" onClick={onBounds}>
               Change bounds
             </Button>
           ) : (
@@ -77,9 +118,26 @@ function Row({ row, scaleMax, owner, ranges }: { row: AllocationRow; scaleMax: n
           )}
         </div>
       )}
-      {editing && ranges && <BoundsDialog row={row} limits={ranges} onClose={() => setEditing(false)} />}
-    </li>
+    </div>
   );
+}
+
+/** The whole book on one bar: invested, promised to a strategy but not invested, outside every
+ * target, and the reserve. Null when the server did not send every share it needs. */
+function bookParts(data: AllocationsOut): Part[] | null {
+  const live = data.rows.filter(inUse);
+  if (data.budget_pct === null || live.length === 0 || live.some((row) => row.allocation.used_pct === null)) return null;
+  const invested = live.reduce((sum, row) => sum + (row.allocation.used_pct ?? 0), 0);
+  const waiting = live.reduce((sum, { allocation: a }) => sum + (a.virtual ? 0 : Math.max(0, a.effective_pct - (a.used_pct ?? 0))), 0);
+  const reserve = Math.max(0, data.reserve_pct ?? 100 - data.budget_pct);
+  const rest = 100 - invested - waiting - reserve;
+  const part = (key: string, label: string, value: number, colour: string): Part => ({ key, label, value, figure: formatPct(value, 1), colour });
+  return [
+    part("invested", "Invested", invested, "var(--sv-accent)"),
+    part("waiting", "Assigned to a strategy, not invested yet", waiting, "color-mix(in oklab, var(--sv-accent) 35%, var(--sv-surface))"),
+    ...(rest > 0.1 ? [part("rest", "Not assigned", rest, "var(--sv-raised)")] : []),
+    part("reserve", "Reserve", reserve, "var(--sv-line)"),
+  ];
 }
 
 const FIELDS: readonly { name: "target_pct" | "min_pct" | "max_pct" | "loss_limit_pct" | "profit_limit_pct"; label: string }[] = [
@@ -94,84 +152,127 @@ const FIELDS: readonly { name: "target_pct" | "min_pct" | "max_pct" | "loss_limi
 function whatChanged(change: AllocationChange, previous: AllocationChange | undefined): string {
   if (!previous) return `first allocation: target ${share(change.target_pct, 1)}, bounds ${share(change.min_pct)} to ${share(change.max_pct)}`;
   const parts = FIELDS.filter((field) => change[field.name] !== previous[field.name]).map((field) => `${field.label} ${share(previous[field.name], 1)} → ${share(change[field.name], 1)}`);
-  return parts.length > 0 ? parts.join(", ") : "same values, re-recorded";
+  return parts.length > 0 ? parts.join(", ") : "same values, recorded again";
 }
 
+const PAGE = 10;
+
 function History() {
+  const nameOf = useStrategyName();
+  const [limit, setLimit] = useState(PAGE);
   const { data, error, isPending, refetch } = useQuery(allocationHistoryQuery);
+  if (isPending) return <SkeletonRows rows={4} label="Loading allocation history" />;
+  if (error) return <ErrorState compact explanation={explainError(error, "Allocation history")} onRetry={() => void refetch()} />;
+  if (data.length === 0) {
+    return (
+      <EmptyState compact title="No allocation has been recorded">
+        Each target or bounds change is listed here with who made it and the reason given.
+      </EmptyState>
+    );
+  }
   return (
-    <Panel title="What changed and why" meta={data && data.length > 0 ? `${data.length} changes, newest first` : undefined}>
-      {isPending && <SkeletonRows rows={4} label="Loading allocation history" />}
-      {error && <ErrorState compact explanation={explainError(error, "Allocation history")} onRetry={() => void refetch()} />}
-      {data && data.length === 0 && (
-        <EmptyState compact title="No allocation has been recorded">
-          Each target or bounds change is listed here with who made it and the reason given.
-        </EmptyState>
-      )}
-      {data && data.length > 0 && (
-        <ol className="m-0 max-h-[28rem] list-none divide-y divide-line overflow-auto p-0">
-          {data.map((change, index) => {
-            const previous = data.slice(index + 1).find((older) => older.strategy === change.strategy);
-            return (
-              <li key={change.id} className="flex flex-col gap-0.5 py-2">
-                <p className="m-0 text-ui">
-                  <span className="font-semibold">{change.strategy ?? "Owner reserve"}</span> <span className="font-data text-data">{whatChanged(change, previous)}</span>
-                  {change.in_force && <span className="text-data text-muted"> (in force)</span>}
-                </p>
-                <p className="m-0 text-data text-muted">
-                  {formatStamp(change.effective_from)} by {change.set_by ?? change.set_by_kind}
+    <>
+      <ol aria-label="Allocation changes" className="m-0 list-none divide-y divide-line p-0">
+        {data.slice(0, limit).map((change, index) => {
+          const previous = data.slice(index + 1).find((older) => older.strategy === change.strategy);
+          return (
+            <li key={change.id} className="grid gap-x-6 gap-y-0.5 py-2.5 first:pt-0 sm:grid-cols-[12rem_minmax(0,1fr)]">
+              <time dateTime={change.effective_from} className="text-data text-muted">{formatStamp(change.effective_from)}</time>
+              <span className="min-w-0">
+                <span className="block text-ui">
+                  <span className="font-semibold">{change.strategy ? nameOf(change.strategy) : "Owner reserve"}</span> {whatChanged(change, previous)}
+                  {change.in_force && <span className="text-muted"> (in force)</span>}
+                </span>
+                <span className="block text-data text-muted">
+                  by {change.set_by ?? change.set_by_kind}
                   {change.rationale && `. ${change.rationale}`}
-                </p>
-              </li>
-            );
-          })}
-        </ol>
+                </span>
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      {data.length > limit && (
+        <div className="mt-2 flex items-center gap-3 text-data text-muted">
+          <Button onClick={() => setLimit((current) => current + PAGE)}>Show more</Button>
+          {limit} of {data.length} changes shown
+        </div>
       )}
-    </Panel>
+    </>
   );
 }
 
-/** One bar per strategy: the bounds as locks, the owner's target, the allocator's tilt, what
- * is effective and what is in use (plan §6.3), then the history of changes. */
+/** How the book is divided: one bar for all of it, one meter per strategy, and behind a click
+ * the bounds, the allocator's reasons and the history of changes. */
 export function Allocation() {
   const me = useMe();
+  const owner = canControl(me);
+  const act = useStrategyAction();
+  const [editing, setEditing] = useState<string | null>(null);
   const { data, error, isPending, refetch } = useQuery(allocationsQuery);
   const rows = data?.rows ?? [];
-  const scaleMax = Math.max(10, ...rows.map((row) => Math.max(row.allocation.max_pct ?? 0, row.allocation.effective_pct, row.allocation.target_pct))) * 1.05;
+  const live = rows.filter(inUse);
+  const trading = live.filter((row) => !row.allocation.virtual).length;
+  const idle = rows.filter((row) => !inUse(row));
+  const parts = data ? bookParts(data) : null;
+  const target = rows.find((row) => row.strategy === editing);
+
+  const table = (label: string, shown: readonly AllocationRow[]) => (
+    <DataTable
+      label={label}
+      columns={columns(owner, (strategy) => act({ kind: "target", key: strategy }))}
+      rows={shown}
+      rowKey={(row) => row.strategy}
+      expandLabel="bounds and limits"
+      expand={(row) => <Detail row={row} owner={owner} ranges={data?.bounds_limits} onBounds={() => setEditing(row.strategy)} />}
+    />
+  );
+
   return (
-    <div className="flex flex-col gap-gap">
-      <Panel
-        title="Allocation"
-        meta={data ? `targets of trading strategies sum to ${formatPct(data.targets_sum_pct, 1)}; ${data.budget_pct === null ? "no budget" : formatPct(data.budget_pct, 1)} of equity is outside the reserve` : undefined}
-      >
-        {isPending && <SkeletonRows rows={6} label="Loading allocations" />}
-        {error && <ErrorState compact explanation={explainError(error, "Allocations")} onRetry={() => void refetch()} />}
-        {data && rows.length === 0 && (
-          <EmptyState compact title="No strategy has an allocation">
-            Create the first with <code>sova paper init</code>.
-          </EmptyState>
-        )}
-        {rows.length > 0 && (
-          <>
-            <p className="m-0 mb-1 flex flex-wrap gap-x-5 gap-y-0.5 text-data text-muted">
-              <span>Scale: percent of equity, 0 to {scaleMax.toFixed(0)}.</span>
-              <span>Tall tick: owner target. Short ticks: minimum and maximum. Fill: in use. Lower segment: the allocator's tilt from target to effective.</span>
-            </p>
-            <ul aria-label="Allocations" className="m-0 list-none divide-y divide-line p-0">
-              {rows.map((row) => (
-                <Row key={row.strategy} row={row} scaleMax={scaleMax} owner={canControl(me)} ranges={data?.bounds_limits} />
-              ))}
-            </ul>
-          </>
-        )}
-        {(data?.notes ?? []).map((note) => (
-          <p key={note} className="m-0 mt-2 flex items-start gap-1.5 text-data text-muted">
-            <Icon name="info" size={14} className="mt-px shrink-0 text-info" />
-            {note}
-          </p>
-        ))}
-      </Panel>
-      <History />
+    <div className="flex animate-rise-in flex-col gap-gap">
+      {isPending && (
+        <Panel title="How the book is divided">
+          <SkeletonRows rows={6} label="Loading allocations" />
+        </Panel>
+      )}
+      {error && <ErrorState explanation={explainError(error, "Allocations")} onRetry={() => void refetch()} />}
+      {data && rows.length === 0 && (
+        <EmptyState title="No strategy has an allocation">
+          Create the first with <code>sova paper init</code>.
+        </EmptyState>
+      )}
+      {data && parts && (
+        <Panel title="How the book is divided" hint="The full bar is everything the book is worth.">
+          <StackedBar label={parts.map((part) => `${part.label} ${formatPct(part.value, 1)}`).join(", ")} parts={parts} total={100} />
+          <div className="mt-4 flex flex-wrap gap-x-6 gap-y-1 text-data text-muted">
+            <span>What the words mean:</span>
+            <Term id="target" />
+            <Term id="effective" />
+            <Term id="used" />
+            <Term id="reserve" />
+          </div>
+        </Panel>
+      )}
+      {live.length > 0 && (
+        <Panel title="By strategy" meta={`${trading} with money to use${live.length > trading ? `, ${live.length - trading} paused with positions` : ""}`} hint="How much of its allowance each strategy has invested, as a share of the whole book." flush>
+          {table("Allocations", live)}
+        </Panel>
+      )}
+      {(data?.notes ?? []).map((note) => (
+        <p key={note} className="m-0 flex items-start gap-1.5 text-data text-muted">
+          <Icon name="info" size={14} className="mt-0.5 shrink-0 text-info" />
+          {capital(note)}
+        </p>
+      ))}
+      {idle.length > 0 && (
+        <Disclosure boxed summary={`${idle.length} ${idle.length === 1 ? "strategy is" : "strategies are"} not trading and use no money`}>
+          <div className="-m-pad">{table("Allocations of strategies that are not trading", idle)}</div>
+        </Disclosure>
+      )}
+      <Disclosure boxed summary="What changed and why">
+        <History />
+      </Disclosure>
+      {target && data?.bounds_limits && <BoundsDialog key={target.strategy} row={target} limits={data.bounds_limits} onClose={() => setEditing(null)} />}
     </div>
   );
 }

@@ -24,6 +24,7 @@
   --radius-cell: var(--sv-radius-cell);
   --radius-control: var(--sv-radius-control);
   --radius-panel: var(--sv-radius-panel);
+  --radius-pill: var(--sv-radius-pill);
   --radius-full: 9999px;
 
   --font-*: initial;
@@ -32,16 +33,18 @@
   --font-prose: var(--sv-font-prose);
 
   --text-*: initial;
+  --text-meta: var(--size-meta);
+  --text-meta--line-height: 1.35;
   --text-data: var(--size-data);
-  --text-data--line-height: 1.3;
+  --text-data--line-height: 1.4;
   --text-ui: var(--size-ui);
-  --text-ui--line-height: 1.4;
+  --text-ui--line-height: 1.45;
   --text-body: var(--size-body);
   --text-body--line-height: 1.45;
   --text-title: var(--size-title);
-  --text-title--line-height: 1.3;
+  --text-title--line-height: 1.2;
   --text-figure: var(--size-figure);
-  --text-figure--line-height: 1.15;
+  --text-figure--line-height: 1.1;
   --text-prose: var(--size-prose);
   --text-prose--line-height: 1.6;
 
@@ -49,11 +52,13 @@
   --spacing-control: var(--sv-control-h);
   --spacing-pad: var(--sv-pad);
   --spacing-gap: var(--sv-gap);
-  --spacing-bar: 44px; /* top bar and phone tab bar */
-  --spacing-rail: 176px;
-  --spacing-rail-icons: 48px;
-  --spacing-dock: 320px;
-  --spacing-drawer: 440px;
+  --spacing-bar: 56px; /* top bar and phone tab bar */
+  --spacing-tag: var(--sv-tag-x);
+  --spacing-control-x: var(--sv-control-x);
+  --spacing-rail: 232px;
+  --spacing-rail-icons: 60px;
+  --spacing-dock: 400px;
+  --spacing-drawer: 520px;
   --spacing-measure: 68ch; /* reading width for prose */
 
   --shadow-*: initial;
@@ -67,8 +72,49 @@
   --animate-*: initial;
   --animate-heartbeat: heartbeat 2.4s ease-in-out infinite;
   --animate-shimmer: shimmer 1.6s linear infinite;
-  --animate-slide-in: slide-in 160ms ease-out;
-  --animate-fade-in: fade-in 120ms ease-out;
+  --animate-slide-in: slide-in 280ms var(--ease-out);
+  --animate-fade-in: fade-in 160ms var(--ease-out);
+  --animate-pop-in: pop-in 160ms var(--ease-out);
+  --animate-rise-in: rise-in 320ms var(--ease-out) both;
+  --animate-open: open 220ms var(--ease-out);
+  --animate-close: close 160ms var(--ease-out);
+
+  --ease-*: initial;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-move: cubic-bezier(0.77, 0, 0.175, 1);
+
+  /* A menu grows from its trigger: Radix states the origin of each kind of popup. */
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97) translateY(-4px);
+    }
+  }
+  /* A page's tiles arriving, once per navigation. */
+  @keyframes rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+  @keyframes open {
+    from {
+      height: 0;
+      opacity: 0;
+    }
+    to {
+      height: var(--radix-collapsible-content-height);
+    }
+  }
+  @keyframes close {
+    from {
+      height: var(--radix-collapsible-content-height);
+    }
+    to {
+      height: 0;
+      opacity: 0;
+    }
+  }
 
   @keyframes heartbeat {
     0%,
@@ -90,7 +136,7 @@
   }
   @keyframes slide-in {
     from {
-      transform: translateX(16px);
+      transform: translateX(24px);
       opacity: 0;
     }
   }

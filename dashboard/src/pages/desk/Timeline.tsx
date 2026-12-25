@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { explainError } from "../../api/errors";
 import { deskTimelineQuery } from "../../api/queries";
 import type { ActivityItem, ActivityKind } from "../../api/types";
 import { formatClock, formatStamp } from "../../lib/format";
 import { chainRefOf, useChainParam } from "../../shell/audit/chainRef";
 import { useMe } from "../../shell/MeContext";
-import { EmptyState, ErrorState, InjectionFlag, Panel, SkeletonRows, StatusDot, Untrusted, type DotShape, type Tone } from "../../ui";
+import { EmptyState, ErrorState, InjectionFlag, Panel, Segmented, SkeletonRows, StatusDot, Untrusted, type DotShape, type Tone } from "../../ui";
 
 const KIND: Partial<Record<ActivityKind, { word: string; tone: Tone; shape: DotShape }>> = {
   fill: { word: "fill", tone: "gain", shape: "on" },
@@ -16,11 +17,20 @@ const KIND: Partial<Record<ActivityKind, { word: string; tone: Tone; shape: DotS
   "prediction.scored": { word: "scored", tone: "info", shape: "partial" },
 };
 
+/** A scored call's title ends with its Brier score, which means nothing at a glance: it moves
+ * to the tooltip. */
+const BRIER = /, Brier ([\d.]+)$/;
+
+/** A fill price carries every digit the simulator kept; two decimals say it from 1 up. */
+const PRICE = /( at )([1-9]\d*\.\d{3,})/;
+
 function Entry({ item }: { item: ActivityItem }) {
   const me = useMe();
   const chain = useChainParam();
   const kind = KIND[item.kind] ?? { word: item.kind, tone: "neutral" as const, shape: "idle" as const };
   const target = me.sections.includes("positions") ? chainRefOf(item.refs) : null;
+  const brier = item.kind === "prediction.scored" ? BRIER.exec(item.title)?.[1] : undefined;
+  const title = (brier ? item.title.replace(BRIER, "") : item.title).replace(PRICE, (_, at: string, price: string) => `${at}${Number(price).toFixed(2)}`);
   const flagId = `activity-flag-${item.id}`;
   const body = (
     <>
@@ -29,8 +39,8 @@ function Entry({ item }: { item: ActivityItem }) {
       </time>
       <StatusDot tone={kind.tone} shape={kind.shape} label={kind.word} />
       {/* Plain text: a title can quote a fetched headline; a flagged one carries the flag. */}
-      <span className="text-ui break-words">
-        <Untrusted>{item.title}</Untrusted>
+      <span title={brier && `Brier score ${brier}, 0 is perfect`} className="line-clamp-2 text-ui [overflow-wrap:anywhere]">
+        <Untrusted>{title}</Untrusted>
         {item.needs_human_review && (
           <>
             {" "}
@@ -38,14 +48,14 @@ function Entry({ item }: { item: ActivityItem }) {
           </>
         )}
       </span>
-      {item.detail && <span className="col-start-3 line-clamp-2 text-data break-words text-muted">{item.detail}</span>}
+      {item.detail && <span className="col-start-3 text-data text-muted [overflow-wrap:anywhere]">{item.detail}</span>}
     </>
   );
-  const grid = "grid w-full grid-cols-[auto_auto_minmax(0,1fr)] items-baseline gap-x-2 py-1 text-left";
+  const grid = "grid w-full grid-cols-[auto_auto_minmax(0,1fr)] items-baseline gap-x-2 px-pad py-2 text-left";
   return (
     <li>
       {target ? (
-        <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${item.title}. Show the audit chain`} aria-describedby={item.needs_human_review ? flagId : undefined} className={`${grid} hover:bg-raised`}>
+        <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${title}. Show the audit chain`} aria-describedby={item.needs_human_review ? flagId : undefined} className={`${grid} hover:bg-raised`}>
           {body}
         </button>
       ) : (
@@ -55,27 +65,71 @@ function Entry({ item }: { item: ActivityItem }) {
   );
 }
 
-/** Decisions, orders, fills and calls of the last 24 hours, newest first, fed live. */
+type Show = "trades" | "calls" | "all";
+const isCall = (item: ActivityItem) => item.kind.startsWith("prediction.");
+const SHOWN = 4;
+
+/** Decisions, orders, fills and calls of the last 24 hours, newest first, fed live. It opens
+ * on the trades: the calls come in batches that would bury them. */
 export function Timeline() {
   const { data, error, isPending, refetch } = useQuery(deskTimelineQuery);
+  const [show, setShow] = useState<Show>("trades");
+  const [whole, setWhole] = useState(false);
+  const items = (data ?? []).filter((item) => show === "all" || isCall(item) === (show === "calls"));
+  const rows = whole ? items : items.slice(0, SHOWN);
   return (
-    <Panel title="Today" meta="last 24 hours, your time" flush>
-      <div className="max-h-[32rem] overflow-auto px-pad py-1">
-        {isPending && <SkeletonRows rows={5} label="Loading today's activity" />}
-        {error && <ErrorState compact explanation={explainError(error, "Today's activity")} onRetry={() => void refetch()} />}
-        {data && data.length === 0 && (
-          <EmptyState compact title="No decisions, orders, fills or calls in the last 24 hours">
-            They appear here as the worker makes them, without a reload.
-          </EmptyState>
-        )}
-        {data && data.length > 0 && (
-          <ol className="m-0 list-none divide-y divide-line p-0">
-            {data.map((item) => (
-              <Entry key={item.id} item={item} />
-            ))}
-          </ol>
-        )}
-      </div>
+    <Panel
+      title="Last 24 hours"
+      actions={
+        <Segmented
+          label="Show"
+          value={show}
+          onChange={setShow}
+          options={[
+            { value: "trades", label: "Trades" },
+            { value: "calls", label: "Calls" },
+            { value: "all", label: "All" },
+          ]}
+        />
+      }
+      flush
+      className="h-full"
+    >
+      {isPending && (
+        <div className="p-pad">
+          <SkeletonRows rows={5} label="Loading today's activity" />
+        </div>
+      )}
+      {error && (
+        <div className="p-pad">
+          <ErrorState compact explanation={explainError(error, "Today's activity")} onRetry={() => void refetch()} />
+        </div>
+      )}
+      {data && items.length === 0 && (
+        <div className="p-pad">
+          {data.length === 0 ? (
+            <EmptyState compact title="No decisions, orders, fills or calls in the last 24 hours">
+              They appear here as the worker makes them, without a reload.
+            </EmptyState>
+          ) : (
+            <EmptyState compact title={show === "trades" ? "No trades in the last 24 hours" : "No calls in the last 24 hours"}>
+              {show === "trades" ? "Choose Calls to see the forecasts made and checked." : "Choose Trades to see what was bought and sold."}
+            </EmptyState>
+          )}
+        </div>
+      )}
+      {rows.length > 0 && (
+        <ol aria-label="Last 24 hours" className="m-0 list-none divide-y divide-line p-0">
+          {rows.map((item) => (
+            <Entry key={item.id} item={item} />
+          ))}
+        </ol>
+      )}
+      {items.length > SHOWN && (
+        <button type="button" aria-expanded={whole} onClick={() => setWhole((on) => !on)} className="flex min-h-row w-full items-center border-t border-line px-pad text-left text-data text-accent hover:bg-raised">
+          {whole ? "Show fewer" : `Show all ${items.length}`}
+        </button>
+      )}
     </Panel>
   );
 }

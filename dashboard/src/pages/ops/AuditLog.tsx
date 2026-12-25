@@ -8,12 +8,16 @@ import { formatRelative, formatStamp } from "../../lib/format";
 import { PHONE, useMediaQuery } from "../../lib/useMediaQuery";
 import { useNow } from "../../lib/useNow";
 import type { OpsSearch } from "../../router";
-import { Button, DataTable, Drawer, EmptyState, ErrorState, InjectionFlag, KeyValueTree, Panel, SkeletonRows, TextField, Untrusted, type Column } from "../../ui";
+import { Button, DataTable, DateField, Disclosure, Drawer, EmptyState, ErrorState, InjectionFlag, KeyValueTree, Panel, SkeletonRows, TextField, Untrusted, type Column } from "../../ui";
+import { readable } from "../portfolio/names";
 
 const route = getRouteApi("/ops");
 
 const FILTER_KEYS = ["actor", "action", "object_type", "object_id", "since", "until", "id"] as const;
 type Draft = Record<(typeof FILTER_KEYS)[number], string>;
+
+const WORDS: Record<(typeof FILTER_KEYS)[number], string> = { actor: "who", action: "action", object_type: "kind of thing", object_id: "its id", since: "from day", until: "to day", id: "row number" };
+const words = (key: (typeof FILTER_KEYS)[number]) => WORDS[key];
 
 const filtersOf = (search: OpsSearch): AuditFilters => ({ actor: search.actor, action: search.action, object_type: search.object_type, object_id: search.object_id, since: search.since, until: search.until, id: search.id });
 const draftOf = (search: OpsSearch): Draft => ({ actor: search.actor ?? "", action: search.action ?? "", object_type: search.object_type ?? "", object_id: search.object_id ?? "", since: search.since ?? "", until: search.until ?? "", id: search.id === undefined ? "" : String(search.id) });
@@ -60,17 +64,27 @@ function CutNote({ row }: { row: AuditLogRow }) {
   );
 }
 
+/** What was done in words, over the exact name the filters take. */
+function Action({ row }: { row: AuditLogRow }) {
+  return (
+    <>
+      <span className="font-ui text-ui font-semibold [overflow-wrap:anywhere]">{readable(row.action)}</span>
+      <span className="text-muted [overflow-wrap:anywhere]">{row.action}</span>
+    </>
+  );
+}
+
 /** The phone card: the action (and the flag) as its title with the time under it, then who
  * and what. */
 function cardColumns(now: number): Column<AuditLogRow>[] {
   return [
     {
       id: "action",
-      header: "Action",
+      header: "What was done",
       primary: true,
       cell: (row) => (
         <span className="flex flex-col items-start gap-0.5">
-          <span className="font-ui text-ui font-semibold [overflow-wrap:anywhere]">{row.action}</span>
+          <Action row={row} />
           <span className="text-muted">
             <time dateTime={row.ts}>{formatStamp(row.ts)}</time> your time, {formatRelative(row.ts, now)}
           </span>
@@ -79,15 +93,14 @@ function cardColumns(now: number): Column<AuditLogRow>[] {
         </span>
       ),
     },
-    { id: "actor", header: "Actor", primary: true, cell: (row) => <Actor row={row} /> },
-    { id: "object", header: "Object", primary: true, blank: (row) => !row.object_type && !row.object_id, cell: (row) => <Subject row={row} /> },
+    { id: "actor", header: "Who", primary: true, cell: (row) => <Actor row={row} /> },
+    { id: "object", header: "On what", primary: true, blank: (row) => !row.object_type && !row.object_id, cell: (row) => <Subject row={row} /> },
     { id: "id", header: "Row", cell: (row) => row.id },
   ];
 }
 
 function columns(now: number): Column<AuditLogRow>[] {
   return [
-    { id: "id", header: "Row", align: "right", cell: (row) => row.id },
     {
       id: "ts",
       header: "When, your time",
@@ -101,19 +114,20 @@ function columns(now: number): Column<AuditLogRow>[] {
     },
     {
       id: "action",
-      header: "Action",
+      header: "What was done",
       primary: true,
       cell: (row) => (
         <span className="flex flex-col items-start gap-0.5">
-          <span className="font-ui text-ui font-semibold [overflow-wrap:anywhere]">{row.action}</span>
+          <Action row={row} />
           {/* The row is about an event whose headline triage flagged: its JSON may quote it. */}
           {row.needs_human_review && <InjectionFlag id={`audit-flag-${row.id}`} />}
           <CutNote row={row} />
         </span>
       ),
     },
-    { id: "actor", header: "Actor", primary: true, cell: (row) => <Actor row={row} /> },
-    { id: "object", header: "Object", cell: (row) => <Subject row={row} /> },
+    { id: "actor", header: "Who", primary: true, cell: (row) => <Actor row={row} /> },
+    { id: "object", header: "On what", cell: (row) => <Subject row={row} /> },
+    { id: "id", header: "Row", align: "right", cell: (row) => <span className="text-muted">{row.id}</span> },
   ];
 }
 
@@ -180,13 +194,13 @@ function RowDrawer({ id, onClose }: { id: number; onClose: () => void }) {
                 <dd className="m-0 font-data [overflow-wrap:anywhere]">{row.action}</dd>
               </div>
               <div className="flex flex-wrap justify-between gap-x-4 border-b border-line py-1">
-                <dt className="text-muted">Actor</dt>
+                <dt className="text-muted">Who</dt>
                 <dd className="m-0 font-data">
                   <Actor row={row} />
                 </dd>
               </div>
               <div className="flex flex-wrap justify-between gap-x-4 py-1">
-                <dt className="text-muted">Object</dt>
+                <dt className="text-muted">On what</dt>
                 <dd className="m-0 font-data">
                   <Subject row={row} />
                 </dd>
@@ -224,7 +238,6 @@ export default function AuditLog() {
     setDraft(draftOf(search));
   }
   const log = useInfiniteQuery(opsAuditLogQuery(filters));
-  // On a phone the seven fields would fill the first screen: they sit behind "Filters".
   const phone = useMediaQuery(PHONE);
   const items = log.data?.pages.flatMap((page) => page.items) ?? [];
   const idText = draft.id.trim();
@@ -245,36 +258,32 @@ export default function AuditLog() {
 
   return (
     <div className="flex flex-col gap-gap">
-      <details open={!phone} className="rounded-panel border border-line bg-surface">
-      <summary className="cursor-pointer px-pad py-1.5 text-ui font-semibold">
-        Filters <span className="font-normal text-muted">{active.length === 0 ? "none applied" : `${active.length} applied: ${active.map((key) => key.replace("_", " ")).join(", ")}`}</span>
-      </summary>
-      <form onSubmit={apply} aria-label="Audit log filters" className="flex flex-col gap-2 border-t border-line p-pad">
-        <div className="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-4">
-          <TextField label="Actor" value={draft.actor} onChange={set("actor")} placeholder="user, agent, system, risk_engine or an id" help="A kind, or one exact actor id." />
-          <TextField label="Action" value={draft.action} onChange={set("action")} placeholder="strategy.paused or user.*" help="Exact, or a prefix ending in *." />
-          <TextField label="Object type" value={draft.object_type} onChange={set("object_type")} placeholder="strategy, user, event" help="Exact." />
-          <TextField label="Object id" value={draft.object_id} onChange={set("object_id")} placeholder="call_follower" help="Exact." />
-          <TextField label="From day" type="date" value={draft.since} onChange={set("since")} help="From 00:00 UTC of this day." />
-          <TextField label="To day" type="date" value={draft.until} onChange={set("until")} help={datesValid ? "To the end of this day, UTC." : "The last day is before the first: nothing can match."} />
-          <TextField label="Row id" value={draft.id} onChange={set("id")} placeholder="18244" help={idValid ? "One pasted row number; the other filters still apply." : "A row id is a whole number above zero."} />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" variant="primary" disabled={!idValid || !datesValid}>
-            Apply filters
-          </Button>
-          <Button disabled={active.length === 0 && JSON.stringify(draft) === applied} onClick={clear}>
-            Clear filters
-          </Button>
-          <span className="text-data text-muted">{active.length === 0 ? "No filter: every row, newest first." : `Filtered by ${active.map((key) => key.replace("_", " ")).join(", ")}.`}</span>
-        </div>
-      </form>
-      </details>
+      <Disclosure boxed defaultOpen={active.length > 0 && !phone} summary={<><span className="font-semibold text-text">Filters</span> {active.length === 0 ? "none applied" : `${active.length} applied: ${active.map(words).join(", ")}`}</>}>
+        <form onSubmit={apply} aria-label="Audit log filters" className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 gap-x-gap gap-y-4 sm:grid-cols-2 xl:grid-cols-4">
+            <TextField label="Who" value={draft.actor} onChange={set("actor")} placeholder="agent" help="user, agent, system, risk_engine or one exact id." />
+            <TextField label="Action" value={draft.action} onChange={set("action")} placeholder="strategy.paused" help="Exact, or a start ending in *, such as user.*" />
+            <DateField label="From day" value={draft.since} onChange={set("since")} help="From 00:00 UTC of this day." />
+            <DateField label="To day" value={draft.until} onChange={set("until")} help={datesValid ? "To the end of this day, UTC." : "The last day is before the first: nothing can match."} />
+            <TextField label="Kind of thing" value={draft.object_type} onChange={set("object_type")} placeholder="strategy" help="Exact, such as strategy, user or event." />
+            <TextField label="Its id" value={draft.object_id} onChange={set("object_id")} placeholder="call_follower" help="Exact." />
+            <TextField label="Row number" value={draft.id} onChange={set("id")} placeholder="18244" help={idValid ? "The other filters still apply." : "A row number is a whole number above zero."} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" variant="primary" disabled={!idValid || !datesValid}>
+              Apply filters
+            </Button>
+            <Button disabled={active.length === 0 && JSON.stringify(draft) === applied} onClick={clear}>
+              Clear filters
+            </Button>
+          </div>
+        </form>
+      </Disclosure>
       {log.isPending && <SkeletonRows rows={8} label="Loading the audit log" />}
       {log.error && <ErrorState explanation={explainError(log.error, "The audit log")} onRetry={() => void log.refetch()} />}
       {log.data && (
         <>
-          <Panel title="Audit log" meta={`${items.length} ${items.length === 1 ? "row" : "rows"} loaded, newest first; a row opens its before, after and context`} flush>
+          <Panel title="Audit log" meta={`${items.length} ${items.length === 1 ? "row" : "rows"} loaded`} hint="Every recorded change, newest first. Select a row to see the values before and after." flush>
             <DataTable
               label="Audit log"
               columns={phone ? cardColumns(now) : columns(now)}
@@ -285,7 +294,7 @@ export default function AuditLog() {
               empty={
                 <div className="p-pad">
                   <EmptyState compact title={active.length === 0 ? "The audit log is empty" : "No audit row matches these filters"}>
-                    {active.length === 0 ? "Rows are written when a strategy is paused, a limit changes, access changes or a proposal is decided." : "Actor, action, object type and object id match exactly; an action prefix needs a * at its end."}
+                    {active.length === 0 ? "Rows are written when a strategy is paused, a limit changes, access changes or a proposal is decided." : "Every filter but the days matches exactly; the start of an action needs a * at its end."}
                   </EmptyState>
                 </div>
               }

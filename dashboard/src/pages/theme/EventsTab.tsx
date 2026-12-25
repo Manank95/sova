@@ -4,35 +4,49 @@ import { themeEventsQuery } from "../../api/intel";
 import type { ThemeEventRow } from "../../api/types";
 import { formatShortStamp, formatStamp, humanize } from "../../lib/format";
 import { useChainParam } from "../../shell/audit/chainRef";
-import { DataTable, EmptyState, ErrorState, Panel, SkeletonRows, Untrusted, type Column } from "../../ui";
+import { DataTable, EmptyState, ErrorState, GLOSSARY, Panel, SkeletonRows, Untrusted, type Column } from "../../ui";
 import { DelayNote } from "../intel/IntelFrame";
 import { ImportanceBar, InjectionFlag } from "../news/marks";
 import { carriedBy } from "../news/words";
 import { LoadMore } from "../shared/LoadMore";
 
 const when = (row: ThemeEventRow) => row.event.occurred_at ?? row.event.discovered_at ?? null;
-const ROLE: Record<string, string> = { current: "part of the story", antecedent: "earlier cause or precedent" };
+const ROLE: Record<string, string> = { current: "part of it now", antecedent: "earlier cause or precedent" };
 
 // Titles are fetched headlines and notes are model-written: text only.
 const COLUMNS: Column<ThemeEventRow>[] = [
-  { id: "when", header: "When", cell: (row) => (when(row) ? <span className="whitespace-nowrap" title={formatStamp(when(row)!)}>{formatShortStamp(when(row)!)}</span> : <span className="text-muted">unknown</span>), sortValue: (row) => when(row) ?? undefined },
+  { id: "importance", header: "Importance", help: GLOSSARY.importance.text, primary: true, cell: (row) => <ImportanceBar value={row.event.importance} />, sortValue: (row) => row.event.importance ?? undefined },
   {
     id: "title",
     header: "Event",
     primary: true,
-    width: "min-w-64",
+    title: true,
+    width: "w-1/2 min-w-64",
     cell: (row) => (
-      <span className="flex flex-col items-start gap-0.5 py-0.5 font-ui">
-        <Untrusted className="text-ui [overflow-wrap:anywhere]">{row.event.title}</Untrusted>
+      <span className="flex flex-col items-start gap-1">
+        <Untrusted className="text-ui font-semibold [overflow-wrap:anywhere]">{row.event.title}</Untrusted>
         {(row.needs_human_review || row.event.needs_human_review) && <InjectionFlag />}
-        {row.note && <span className="text-data [overflow-wrap:anywhere] text-muted">{row.note}</span>}
+        {row.note && (
+          <span title={row.note} className="line-clamp-2 text-data [overflow-wrap:anywhere] text-muted">
+            {row.note}
+          </span>
+        )}
       </span>
     ),
   },
-  { id: "role", header: "Role", primary: true, cell: (row) => ROLE[row.role] ?? row.role, sortValue: (row) => row.role },
-  { id: "importance", header: "Importance", primary: true, cell: (row) => <ImportanceBar value={row.event.importance} />, sortValue: (row) => row.event.importance ?? undefined },
-  { id: "type", header: "Type", cell: (row) => humanize(row.event_type), sortValue: (row) => row.event_type },
-  { id: "outlets", header: "Carried by", cell: (row) => carriedBy(row.outlets, row.source_count), sortValue: (row) => row.outlets },
+  { id: "when", header: "When", primary: true, cell: (row) => (when(row) ? <span className="whitespace-nowrap" title={formatStamp(when(row)!)}>{formatShortStamp(when(row)!)}</span> : <span className="text-muted">unknown</span>), sortValue: (row) => when(row) ?? undefined },
+  { id: "role", header: "Part in the story", cell: (row) => ROLE[row.role] ?? row.role, sortValue: (row) => row.role },
+  {
+    id: "type",
+    header: "Kind",
+    cell: (row) => (
+      <span className="flex flex-col">
+        <span>{humanize(row.event_type)}</span>
+        <span className="text-muted">{carriedBy(row.outlets, row.source_count)}</span>
+      </span>
+    ),
+    sortValue: (row) => row.event_type,
+  },
 ];
 
 /** Every event filed under the theme, newest first, a page at a time. A row opens the event. */

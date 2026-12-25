@@ -85,7 +85,7 @@ export function QueueMoved({ now }: { now: Queue }) {
 
 /** What setting a target does, with the allocation the dialog opened on. */
 export function targetWords(current: number, lo: number, hi: number): string {
-  return `The owner target is ${formatPct(current, 1)} of equity. The new target must stay inside the stored bounds, ${formatPct(lo, 1)} to ${formatPct(hi, 1)}, and is the base at once: each run sizes the bucket from it plus the allocator's tilt from realized results. The stored target shows the new base alone until the allocator's next review. The bounds themselves do not change.`;
+  return `The owner target is ${formatPct(current, 1)} of equity. The new target must stay inside the stored bounds, ${formatPct(lo, 1)} to ${formatPct(hi, 1)}, and counts at once. The allocator may still move what the strategy can use a little up or down from it, by its results. The bounds themselves do not change.`;
 }
 
 function StatusDialog({ action, onClose }: { action: { kind: StatusKind; key: string }; onClose: () => void }) {
@@ -106,6 +106,14 @@ function StatusDialog({ action, onClose }: { action: { kind: StatusKind; key: st
       {moved && action.kind !== "resume" && <QueueMoved now={moved} />}
     </ConfirmDialog>
   );
+}
+
+/** The field arrives after the dialog, with the allocation, so it takes the focus itself;
+ * unless a reason is already being written. */
+function focusField(box: HTMLDivElement | null): void {
+  const active = document.activeElement;
+  if (active instanceof HTMLTextAreaElement && active.value !== "") return;
+  box?.querySelector("input")?.focus();
 }
 
 function TargetDialog({ strategy, onClose }: { strategy: string; onClose: () => void }) {
@@ -141,7 +149,9 @@ function TargetDialog({ strategy, onClose }: { strategy: string; onClose: () => 
       onConfirm={(reason, attemptKey) => control(setTarget(strategy, { target_pct: target, reason }), attemptKey, `Set the target of ${strategy} to ${formatPct(target, 1)}`)}
     >
       {allocation && (
+        <div ref={focusField}>
         <TextField label="New target, percent of equity" type="number" min={lo} max={hi} value={value} onChange={setValue} help={`Between ${lo} and ${hi}. Now ${allocation.target_pct}.`} />
+        </div>
       )}
     </ConfirmDialog>
   );

@@ -3,7 +3,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { OPS_TABS, type OpsTab } from "../router";
 import { canControl } from "../shell/controls";
 import { useMe } from "../shell/MeContext";
-import { EmptyState, SkeletonRows, TabPanel, Tabs } from "../ui";
+import { EmptyState, PageHeader, SkeletonRows, TabPanel, Tabs } from "../ui";
 
 const route = getRouteApi("/ops");
 // Each tab is its own chunk, fetched when it is first opened.
@@ -15,8 +15,8 @@ const AuditLog = lazy(() => import("./ops/AuditLog"));
 const Activity = lazy(() => import("./ops/Activity"));
 
 const TABS: readonly { value: OpsTab; label: string; loading: string }[] = [
-  { value: "jobs", label: "Jobs", loading: "Loading the jobs" },
-  { value: "doctor", label: "Doctor", loading: "Loading the doctor's checks" },
+  { value: "jobs", label: "Health and jobs", loading: "Loading the jobs" },
+  { value: "doctor", label: "System checks", loading: "Loading the system checks" },
   { value: "cost", label: "Cost", loading: "Loading the model spend" },
   { value: "quality", label: "Data quality", loading: "Loading the data-quality reads" },
   { value: "audit", label: "Audit log", loading: "Loading the audit log" },
@@ -48,10 +48,7 @@ export default function Ops() {
   const panel = { jobs: <Jobs />, doctor: <Doctor />, cost: <Cost />, quality: <DataQuality />, audit: <AuditLog />, activity: <Activity /> } satisfies Record<OpsTab, ReactNode>;
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <div>
-        <h1 className="m-0 text-title font-semibold">Operations</h1>
-        <p className="m-0 max-w-measure text-ui text-muted">What runs, what it costs and what was changed. Read-only: nothing here starts, stops or changes anything.</p>
-      </div>
+      <PageHeader title="Operations" lead="Is Sova running, what does it cost, and what was changed. Nothing on this page starts, stops or changes anything." />
       {/* Each tab keeps its own address: the other tabs' filters are dropped on a switch. */}
       <Tabs label="Operations" value={current} onValueChange={(value) => void navigate({ search: { tab: value === "jobs" ? undefined : (value as OpsTab) } })} tabs={TABS}>
         {TABS.map((entry) => (

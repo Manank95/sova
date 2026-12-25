@@ -1,5 +1,6 @@
-import type { Feature, FeatureCollection, Geometry } from "geojson";
-import { feature } from "topojson-client";
+import { geoArea, geoCentroid, geoDistance } from "d3-geo";
+import type { Feature, FeatureCollection, Geometry, MultiLineString, Polygon, Position } from "geojson";
+import { feature, mesh } from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 import world from "../../assets/countries-110m.json";
 
@@ -31,6 +32,57 @@ export function countryShapes(): CountryShape[] {
   return cached;
 }
 
+export type LonLat = [number, number];
+
+export interface CountryPlace {
+  shape: CountryShape;
+  /** The middle of the country's largest area: where a label or a link is attached (Alaska
+   * and Hawaii do not pull the United States away). */
+  anchor: LonLat;
+  /** A circle on the sphere that holds the whole country, in radians: what is outside the
+   * view, or away from the pointer, is skipped without looking at its outline. */
+  centre: LonLat;
+  radius: number;
+}
+
+let places: CountryPlace[] | null = null;
+let borders: MultiLineString | null = null;
+
+export function countryPlaces(): CountryPlace[] {
+  if (places) return places;
+  places = countryShapes().map((shape) => {
+    const { geometry } = shape.feature;
+    const parts: Position[][][] = geometry.type === "MultiPolygon" ? geometry.coordinates : geometry.type === "Polygon" ? [geometry.coordinates] : [];
+    const polygons = parts.map((coordinates): Polygon => ({ type: "Polygon", coordinates }));
+    const areas = polygons.map((polygon) => geoArea(polygon));
+    const main = polygons[areas.indexOf(Math.max(...areas))];
+    const centre = geoCentroid(shape.feature);
+    let radius = 0;
+    for (const polygon of parts) for (const point of polygon[0] ?? []) radius = Math.max(radius, geoDistance(centre, point as LonLat));
+    return { shape, anchor: main ? geoCentroid(main) : centre, centre, radius };
+  });
+  return places;
+}
+
+/** Every coast and border once: one stroke for the whole map. */
+export function countryBorders(): MultiLineString {
+  borders ??= mesh(topology, topology.objects.countries) as MultiLineString;
+  return borders;
+}
+
+/** The middle of some places on the sphere, or null when they cancel out. */
+export function middleOf(points: readonly LonLat[]): LonLat | null {
+  let [x, y, z] = [0, 0, 0];
+  for (const [lon, lat] of points) {
+    const [a, b] = [(lon * Math.PI) / 180, (lat * Math.PI) / 180];
+    x += Math.cos(b) * Math.cos(a);
+    y += Math.cos(b) * Math.sin(a);
+    z += Math.sin(b);
+  }
+  if (Math.hypot(x, y, z) < 0.2 * points.length || points.length === 0) return null;
+  return [(Math.atan2(y, x) * 180) / Math.PI, (Math.atan2(z, Math.hypot(x, y)) * 180) / Math.PI];
+}
+
 /** API rows by the numeric code the map joins on. Rows whose code no shape carries are
  * returned apart, so nothing silently disappears. */
 export function joinByNumeric<T extends { numeric: string }>(rows: readonly T[], shapes: readonly CountryShape[] = countryShapes()): { joined: Map<string, T>; unplaced: T[] } {
@@ -46,11 +98,13 @@ export function joinByNumeric<T extends { numeric: string }>(rows: readonly T[],
 }
 
 // ---------------------------------------------------------------------- colours
-export const NO_DATA = "url(#map-hatch)";
-export const NEUTRAL = "var(--sv-raised)";
+/** Land this layer has nothing for: a plain grey that no step of a scale uses. */
+export const NO_DATA = "color-mix(in oklab, var(--sv-line) 55%, var(--sv-raised))";
+/** A measured move of exactly zero: a value, so a stronger grey than no data. */
+export const NEUTRAL = "color-mix(in oklab, var(--sv-muted) 55%, var(--sv-raised))";
 
 /** Five steps of one hue (info) towards the raised surface: heat, light to dark. */
-export const HEAT_STEPS = [16, 32, 50, 70, 92].map((pct) => `color-mix(in oklab, var(--sv-info) ${pct}%, var(--sv-raised))`);
+export const HEAT_STEPS = [26, 42, 58, 76, 95].map((pct) => `color-mix(in oklab, var(--sv-accent) ${pct}%, var(--sv-raised))`);
 
 /** Heat class 0 .. 4 of a score against the largest one, on a square-root scale: one
  * country with ten times the news would otherwise leave every other one in the first step. */
@@ -110,26 +164,29 @@ const trim = (value: number) => String(Number(value.toFixed(2)));
 export function moveLegend(bound: number): { fill: string; label: string }[] {
   const breaks = moveBreaks(bound);
   const from = (index: number) => (index === 0 ? 0 : breaks[index - 1]!);
-  const loss = ARM.map((_, index) => ({ fill: LOSS_STEPS[index]!, label: index === 0 ? `0 to \u2212${trim(breaks[0]!)} %` : `\u2212${trim(from(index))} to \u2212${trim(breaks[index]!)} %` })).reverse();
-  const gain = ARM.map((_, index) => ({ fill: GAIN_STEPS[index]!, label: index === 0 ? `0 to +${trim(breaks[0]!)} %` : `+${trim(from(index))} to +${trim(breaks[index]!)} %` }));
+  const loss = ARM.map((_, index) => ({ fill: LOSS_STEPS[index]!, label: index === 0 ? `0 to \u2212${trim(breaks[0]!)}%` : `\u2212${trim(from(index))} to \u2212${trim(breaks[index]!)}%` })).reverse();
+  const gain = ARM.map((_, index) => ({ fill: GAIN_STEPS[index]!, label: index === 0 ? `0 to +${trim(breaks[0]!)}%` : `+${trim(from(index))} to +${trim(breaks[index]!)}%` }));
   loss[0]!.label = `\u25BC ${loss[0]!.label}`;
   gain[gain.length - 1]!.label = `\u25B2 ${gain[gain.length - 1]!.label}`;
   return [...loss, ...gain];
 }
 
+/** The theme overlay: how strongly a country is touched (events there plus events naming it). */
 export const TOUCH_STEPS = [45, 68, 92].map((pct) => `color-mix(in oklab, var(--sv-accent) ${pct}%, var(--sv-raised))`);
 
 export function touchFill(count: number, max: number): string {
-  if (!(count > 0) || !(max > 0)) return NEUTRAL;
+  if (!(count > 0) || !(max > 0)) return NO_DATA;
   return TOUCH_STEPS[Math.min(TOUCH_STEPS.length - 1, Math.floor((count / max) * TOUCH_STEPS.length))]!;
 }
 
-/** "+1.25 %" / "−0.40 %": the sign is always written, colour is never the only cue. */
+/** "+1.25%" / "−0.40%": the sign is always written, colour is never the only cue. */
 export function signedPct(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined) return "no value";
-  const arrow = value > 0 ? "\u25B2" : value < 0 ? "\u25BC" : "";
-  const sign = value > 0 ? "+" : value < 0 ? "\u2212" : "";
-  return `${arrow}${arrow ? " " : ""}${sign}${Math.abs(value).toFixed(digits)} %`;
+  // Rounded first: a move too small to print is a zero and not a "-0.00".
+  const shown = Number(value.toFixed(digits));
+  const arrow = shown > 0 ? "\u25B2" : shown < 0 ? "\u25BC" : "";
+  const sign = shown > 0 ? "+" : shown < 0 ? "\u2212" : "";
+  return `${arrow}${arrow ? " " : ""}${sign}${Math.abs(value).toFixed(digits)}%`;
 }
 
 /** A theme's links the map can draw: both ends are different countries with a shape. The rest

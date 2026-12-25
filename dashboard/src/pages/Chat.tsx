@@ -10,7 +10,7 @@ import { Conversation } from "../shell/chat/Conversation";
 import { DeleteSessionDialog, RenameSessionDialog, renameLockReason, sessionTitle } from "../shell/chat/SessionControls";
 import { useChat } from "../shell/chat/useChat";
 import { useMe } from "../shell/MeContext";
-import { Button, cx, EmptyState, ErrorState, IconButton, SkeletonRows, Untrusted } from "../ui";
+import { Button, cx, EmptyState, ErrorState, IconButton, PageHeader, SkeletonRows, Untrusted } from "../ui";
 
 const route = getRouteApi("/chat");
 
@@ -25,7 +25,7 @@ function History({ current }: { current: string | null }) {
   return (
     <section aria-label="Conversations" className="flex min-h-0 min-w-0 flex-col gap-2">
       <Button
-        icon="chat"
+        icon="plus"
         className="self-start"
         onClick={() => {
           store.select(null);
@@ -41,28 +41,31 @@ function History({ current }: { current: string | null }) {
           Each conversation you start, here or in the dock, is kept in this list until you delete it.
         </EmptyState>
       )}
-      <ul className="m-0 flex min-h-0 list-none flex-col gap-1 overflow-y-auto p-0">
+      <ul className="relative m-0 flex min-h-0 list-none flex-col divide-y divide-line overflow-y-auto border-y border-line p-0 empty:hidden">
         {(data ?? []).map((session) => (
-          <li key={session.id} className={cx("flex items-start gap-1 rounded-control border border-line", session.id === current && "border-text bg-raised")}>
-            <Link to="/chat" search={{ session: session.id }} aria-current={session.id === current ? "true" : undefined} className="flex min-w-0 flex-1 flex-col px-2.5 py-1.5">
-              <Untrusted className="truncate text-ui font-semibold">{sessionTitle(session)}</Untrusted>
-              <span className="font-data text-data text-muted">
+          <li key={session.id} className={cx("group relative flex items-center border-l-2 border-l-transparent hover:bg-raised", session.id === current && "border-l-text bg-raised")}>
+            <Link to="/chat" search={{ session: session.id }} aria-current={session.id === current ? "true" : undefined} className="flex min-w-0 flex-1 flex-col px-2.5 py-2">
+              <Untrusted className="truncate text-ui">{sessionTitle(session)}</Untrusted>
+              <span className="text-meta text-muted">
                 {formatStamp(session.updated_at)}, {session.messages ?? 0} {session.messages === 1 ? "message" : "messages"}
                 {session.pending_launch && ", a research launch waits for confirmation"}
                 {!session.actions_enabled && ", read only"}
               </span>
             </Link>
-            <button
-              type="button"
-              disabled={renameLock !== null}
-              title={renameLock ?? undefined}
-              aria-label={`Rename the conversation ${sessionTitle(session)}`}
-              onClick={() => setRenaming(session)}
-              className="inline-flex h-control shrink-0 items-center rounded-control px-1.5 text-data text-muted hover:bg-raised hover:text-text disabled:opacity-50"
-            >
-              Rename
-            </button>
-            <IconButton icon="close" label={`Delete the conversation ${sessionTitle(session)}`} onClick={() => setDeleting(session)} />
+            {/* Always there for touch and the keyboard; a mouse sees them on the row it is on. */}
+            <span className="flex shrink-0 items-center pr-1 [@media(hover:hover)]:absolute [@media(hover:hover)]:inset-y-0 [@media(hover:hover)]:right-0 [@media(hover:hover)]:bg-raised [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100">
+              <button
+                type="button"
+                disabled={renameLock !== null}
+                title={renameLock ?? undefined}
+                aria-label={`Rename the conversation ${sessionTitle(session)}`}
+                onClick={() => setRenaming(session)}
+                className="inline-flex h-control items-center rounded-control px-1.5 text-data text-muted hover:text-text disabled:opacity-50"
+              >
+                Rename
+              </button>
+              <IconButton icon="close" label={`Delete the conversation ${sessionTitle(session)}`} onClick={() => setDeleting(session)} />
+            </span>
           </li>
         ))}
       </ul>
@@ -100,8 +103,8 @@ export default function Chat() {
   const opened = session !== undefined;
   return (
     <div className="flex h-full min-h-0 flex-col gap-gap p-pad">
-      <h1 className="m-0 text-title font-semibold">Chat</h1>
-      <div className="grid min-h-0 flex-1 gap-gap lg:grid-cols-[18rem_minmax(0,1fr)]">
+      <PageHeader title="Chat" />
+      <div className="grid min-h-0 flex-1 gap-gap lg:grid-cols-[19rem_minmax(0,1fr)]">
         <div className={cx("min-h-0", opened && "hidden lg:block")}>
           <History current={state.activeId} />
         </div>

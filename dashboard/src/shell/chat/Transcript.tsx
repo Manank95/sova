@@ -1,8 +1,8 @@
 import { Link } from "@tanstack/react-router";
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import type { ChatMessageOut, ChatPendingLaunch, ChatRef, ChatToolCall } from "../../api/types";
 import { humanize } from "../../lib/format";
-import { Button, Icon, InjectionFlag, Untrusted } from "../../ui";
+import { Button, Disclosure, Icon, InjectionFlag, Untrusted } from "../../ui";
 import { canControl } from "../controls";
 import { useMe } from "../MeContext";
 import { ProposalItem } from "../proposals/ProposalItem";
@@ -21,10 +21,10 @@ const toLine = (call: ChatToolCall): ToolLine => ({ id: call.id, name: call.name
 
 /** One line per tool call: what was read, how long it took, how many rows came back. The
  * tool's output itself is never shown. */
-function ToolLines({ tools }: { tools: readonly ToolLine[] }) {
+function ToolLines({ tools, label }: { tools: readonly ToolLine[]; label: string }) {
   if (tools.length === 0) return null;
   return (
-    <ul aria-label="What was read" className="m-0 flex list-none flex-col gap-0.5 p-0 font-data text-data text-muted">
+    <ul aria-label={label} className="m-0 flex list-none flex-col gap-1 p-0 text-data text-muted">
       {tools.map((tool) => (
         <li key={tool.id} data-tool={tool.state} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
           <span className="shrink-0">
@@ -40,7 +40,7 @@ function ToolLines({ tools }: { tools: readonly ToolLine[] }) {
           )}
           {tool.state === "failed" && (
             <span className="flex min-w-0 basis-full items-start gap-1 text-text">
-              <Icon name="fault" size={12} className="mt-0.5 shrink-0 text-fault" />
+              <Icon name="fault" size={14} className="mt-0.5 shrink-0 text-fault" />
               <span className="min-w-0 [overflow-wrap:anywhere]">
                 failed{tool.summary && ": "}
                 {tool.summary && <Untrusted>{tool.summary}</Untrusted>}
@@ -53,12 +53,41 @@ function ToolLines({ tools }: { tools: readonly ToolLine[] }) {
   );
 }
 
-function Sources({ refs, onOpen }: { refs: readonly ChatRef[]; onOpen: (ref: ChatRef) => void }) {
-  if (refs.length === 0) return null;
+/** The tool calls of a reply: line by line while it is being written; once it is done the
+ * ones that worked fold into one line, and one that failed stays in view. */
+function Tools({ tools, writing }: { tools: readonly ToolLine[]; writing: boolean }) {
+  if (tools.length === 0) return null;
+  if (writing) return <ToolLines tools={tools} label="What was read" />;
+  const failed = tools.filter((tool) => tool.state === "failed");
+  const done = tools.filter((tool) => tool.state !== "failed");
   return (
-    <div className="border-t border-line pt-1.5">
-      <p className="m-0 mb-0.5 text-data text-muted">Sources</p>
-      <RefList refs={refs} onOpen={onOpen} label="Sources" />
+    <>
+      {done.length > 0 && (
+        <Disclosure summary={`${done.length} ${done.length === 1 ? "lookup" : "lookups"} in Sova's records`}>
+          <ToolLines tools={done} label="What was read" />
+        </Disclosure>
+      )}
+      <ToolLines tools={failed} label="What could not be read" />
+    </>
+  );
+}
+
+const SOURCES_SHOWN = 4;
+
+function Sources({ refs, onOpen }: { refs: readonly ChatRef[]; onOpen: (ref: ChatRef) => void }) {
+  const [all, setAll] = useState(false);
+  if (refs.length === 0) return null;
+  // One more line is no longer than the button that would hide it.
+  const folded = !all && refs.length > SOURCES_SHOWN + 1;
+  return (
+    <div className="border-t border-line pt-2">
+      <p className="m-0 mb-1.5 text-data font-semibold">Sources</p>
+      <RefList refs={folded ? refs.slice(0, SOURCES_SHOWN) : refs} onOpen={onOpen} label="Sources" />
+      {folded && (
+        <button type="button" onClick={() => setAll(true)} className="mt-1.5 text-data text-muted underline underline-offset-2 hover:text-text">
+          Show all {refs.length} sources
+        </button>
+      )}
     </div>
   );
 }
@@ -69,7 +98,7 @@ function Sources({ refs, onOpen }: { refs: readonly ChatRef[]; onOpen: (ref: Cha
  */
 function Note({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <div data-note className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-control border border-line bg-raised px-2 py-1 text-data">
+    <div data-note className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-control border border-line bg-raised px-3 py-2 text-data">
       <Icon name="info" size={14} className="shrink-0 text-info" />
       <span className="min-w-0 flex-1 basis-40">{children}</span>
       {action}
@@ -119,8 +148,9 @@ interface ReplyProps {
 
 function Reply({ text, tools, cited, refs, onOpen, writing = false, children }: ReplyProps) {
   return (
-    <article aria-label="Reply" aria-busy={writing} className="flex min-w-0 flex-col gap-2">
-      <ToolLines tools={tools} />
+    <article aria-label="Reply" aria-busy={writing} className="flex min-w-0 flex-col gap-2.5">
+      <p className="m-0 text-data font-semibold text-muted">Sova</p>
+      <Tools tools={tools} writing={writing} />
       {text && <AnswerText source={text} refs={refs} onOpen={onOpen} />}
       {writing && <p className="m-0 text-data text-muted">{text ? "Writing" : tools.length > 0 ? "Working" : "Thinking"}…</p>}
       {children}
@@ -131,7 +161,7 @@ function Reply({ text, tools, cited, refs, onOpen, writing = false, children }: 
 
 function UserTurn({ text }: { text: string }) {
   return (
-    <div aria-label="Your message" role="group" className="ml-6 self-end rounded-panel bg-raised px-2.5 py-1.5 text-ui whitespace-pre-wrap [overflow-wrap:anywhere]">
+    <div aria-label="Your message" role="group" className="mt-3 ml-8 max-w-[85%] self-end rounded-panel border border-line bg-raised px-3 py-2 text-ui leading-relaxed whitespace-pre-wrap first:mt-0 [overflow-wrap:anywhere]">
       {text}
     </div>
   );
@@ -173,7 +203,7 @@ const StoredMessage = memo(function StoredMessage({ message, refs, onOpen, onChe
         </Note>
       )}
       {typeof message.cost_usd === "number" && (
-        <p className="m-0 font-data text-data text-muted">
+        <p className="m-0 text-meta text-muted">
           {tokens(message.tokens_in ?? 0)} tokens in, {tokens(message.tokens_out ?? 0)} out, {cost(message.cost_usd)}
           <SawNotes ids={message.memory_ids ?? []} />
         </p>
@@ -243,7 +273,7 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
   const shownByTurn = lastLive?.launches.some((launch) => launch.status === "needs_confirmation" && launch.token === pending?.token) ?? false;
 
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="flex min-w-0 flex-col gap-4">
       {messages.map((message) => (
         <StoredMessage key={message.id} message={message} refs={storedRefs} onOpen={onOpen} onCheckSaved={onCheckSaved} />
       ))}
@@ -255,7 +285,7 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
             <UserTurn text={(turn.ids && storedText.get(turn.ids.user)) ?? turn.userText} />
             <Reply text={turn.text} tools={turn.tools} cited={turn.cited} refs={refs} onOpen={onOpen} writing={turn.end === "streaming"}>
               {turn.errors.map((error, index) => (
-                <p key={index} role="alert" className="m-0 flex items-start gap-1.5 rounded-control border border-line bg-raised px-2 py-1 text-ui">
+                <p key={index} role="alert" className="m-0 flex items-start gap-1.5 rounded-control border border-line bg-raised px-3 py-2 text-ui">
                   <Icon name="fault" className="mt-0.5 shrink-0 text-fault" />
                   <span className="min-w-0 [overflow-wrap:anywhere]">{explainStreamError(error)}</span>
                 </p>
@@ -302,7 +332,7 @@ export function Transcript({ stored, live, pending, onOpen, onConfirmLaunch, onC
               })}
               {label && <Note action={UNSURE.includes(turn.end) || (turn.end === "cancelled" && !turn.ids) ? check : undefined}>{label}</Note>}
               {usage && (
-                <p className="m-0 font-data text-data text-muted">
+                <p className="m-0 text-meta text-muted">
                   {tokens(usage.tokens_in)} tokens in, {tokens(usage.tokens_out)} out, {cost(usage.cost_usd)}
                   {usage.estimated && " (estimated: the reply was stopped part-way)"}
                   {typeof usage.month_remaining_usd === "number" && `; ${cost(usage.month_remaining_usd)} of this month's chat allowance left`}

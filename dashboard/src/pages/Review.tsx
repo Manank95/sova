@@ -10,7 +10,9 @@ import { canControl } from "../shell/controls";
 import { useMe } from "../shell/MeContext";
 import { ProposalItem, useProposalDialog } from "../shell/proposals/ProposalItem";
 import { useProposals } from "../shell/proposals/useOpenProposals";
-import { EmptyState, ErrorState, Icon, SkeletonRows, TabPanel, Tabs, Untrusted } from "../ui";
+import { EmptyState, ErrorState, Icon, PageHeader, SkeletonRows, TabPanel, Tabs, Untrusted } from "../ui";
+import { ProposalTitle } from "../shell/proposals/Heading";
+import { Group, OneAtATime } from "./review/Group";
 
 const route = getRouteApi("/review");
 // The owner-memory screens are their own chunk: fetched only for a viewer whose plan has memory.
@@ -23,19 +25,6 @@ const Tuning = lazy(() => import("./review/Tuning").then((m) => ({ default: m.Tu
 const DecidedTuning = lazy(() => import("./review/Tuning").then((m) => ({ default: m.DecidedTuning })));
 const WeeklyRuns = lazy(() => import("./review/WeeklyRuns"));
 
-/** One queue of the inbox. */
-function Queue({ title, note, children }: { title: string; note: string; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="flex min-w-0 flex-col gap-2">
-      <div>
-        <h2 className="m-0 text-body font-semibold">{title}</h2>
-        <p className="m-0 text-data text-muted">{note}</p>
-      </div>
-      {children}
-    </section>
-  );
-}
-
 /** A queue's cards. The decision dialog is the queue's, checked against `all` (every proposal
  * as the lists hold it now): one decided elsewhere leaves `items`, and its dialog stays open
  * to say so. */
@@ -47,13 +36,9 @@ function Proposals({ items, all, empty }: { items: readonly ProposalOut[]; all: 
       {items.length === 0 ? (
         empty
       ) : (
-        <ul className="m-0 flex max-w-3xl list-none flex-col gap-gap p-0">
-          {items.map((proposal) => (
-            <li key={proposal.id}>
-              <ProposalItem proposal={proposal} onOpenRef={openRef} rejectLabel="Reject" showChat onDecide={start} />
-            </li>
-          ))}
-        </ul>
+        <OneAtATime items={items} idOf={(proposal) => proposal.id} summary={(proposal) => <ProposalTitle proposal={proposal} />}>
+          {(proposal) => <ProposalItem proposal={proposal} onOpenRef={openRef} rejectLabel="Reject" showChat onDecide={start} />}
+        </OneAtATime>
       )}
       {dialog}
     </>
@@ -113,11 +98,11 @@ export default function Review() {
   );
   const ready = (!owner || proposals.data) && (!memory || notes.data);
   const tabs = [
-    { value: "waiting", label: `Waiting (${open})` },
+    { value: "waiting", label: "Waiting", count: open },
     ...(owner
       ? [
-          { value: "skills", label: inbox ? `Skill versions (${inbox.skill_versions})` : "Skill versions" },
-          { value: "tuning", label: `Parameters & allocation (${tuningOpen})` },
+          { value: "skills", label: "Skill versions", count: inbox?.skill_versions },
+          { value: "tuning", label: "Parameters & allocation", count: tuningOpen },
           { value: "runs", label: "Weekly review" },
         ]
       : []),
@@ -126,12 +111,9 @@ export default function Review() {
   ];
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <div>
-        <h1 className="m-0 text-title font-semibold">Review</h1>
-        <p className="m-0 text-ui text-muted">{readOnly ? "A read-only preview: nothing here can be decided or changed." : "Drafts wait here for your yes or no. Nothing below has changed anything."}</p>
-      </div>
+      <PageHeader title="Review" lead={readOnly ? "A read-only preview: nothing here can be decided or changed." : "Drafts wait here for your yes or no. Nothing below has changed anything."} />
       {readOnly && me.viewing_as && (
-        <p role="note" className="m-0 flex max-w-3xl items-start gap-1.5 rounded-control border border-line bg-raised px-2 py-1 text-ui">
+        <p role="note" className="m-0 flex items-start gap-1.5 rounded-control border border-line bg-raised px-3 py-2 text-ui">
           <Icon name="eye" className="mt-0.5 shrink-0 text-info" />
           <span className="min-w-0">
             You are previewing the owner notes of <Untrusted>{me.viewing_as.display_name}</Untrusted> as they would see them. Read-only: writes are refused while previewing, and action proposals are the owner's own.
@@ -149,9 +131,13 @@ export default function Review() {
         >
           <TabPanel value="waiting">
             {/* The two queues side by side where there is room for both (plan §6.5). */}
-            <div className="grid grid-cols-1 items-start gap-6 min-[1400px]:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-6 @min-[60rem]:grid-cols-2">
               {owner && (
-                <Queue title="Action proposals" note="Drafted by the assistant in chat: pause, resume, flatten, a new allocation target, a theme merge. Risk limits and allocation bounds can never be proposed.">
+                <Group
+                  title="Action proposals"
+                  note="Actions the assistant drafted when you asked for them in chat."
+                  help="It can draft a pause, a resume, a flatten, a new allocation target or a theme merge. Risk limits and allocation bounds can never be proposed."
+                >
                   <Proposals
                     all={all}
                     items={waiting}
@@ -161,7 +147,7 @@ export default function Review() {
                       </EmptyState>
                     }
                   />
-                </Queue>
+                </Group>
               )}
               {memory && notes.data && (
                 <Notes>
@@ -199,7 +185,7 @@ export default function Review() {
           <TabPanel value="history">
             <div className="flex flex-col gap-6">
               {owner && (
-                <Queue title="Action proposals" note="Accepted, rejected and expired drafts, newest first. An accepted one names the audit entry of the action it became.">
+                <Group title="Action proposals" note="Accepted, rejected and expired drafts, newest first. An accepted one names the audit entry of the action it became.">
                   <Proposals
                     all={all}
                     items={decided}
@@ -209,7 +195,7 @@ export default function Review() {
                       </EmptyState>
                     }
                   />
-                </Queue>
+                </Group>
               )}
               {owner && tuning.some((proposal) => proposal.status !== "proposed") && (
                 <Later label="Loading the decided review proposals">

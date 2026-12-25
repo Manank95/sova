@@ -8,6 +8,7 @@ import { useNow } from "../../lib/useNow";
 import { useStable } from "../../lib/useStable";
 import { useMe } from "../MeContext";
 import { Button, EmptyState, ErrorState, Icon, IconButton, SkeletonRows } from "../../ui";
+import { loadAnswerMarkdown } from "./AnswerText";
 import { useChatUi } from "./ChatUi";
 import { Composer } from "./Composer";
 import { endLabel, explainNotice, limitWords, usageWords } from "./explain";
@@ -60,7 +61,7 @@ function UsageFooter() {
   if (!data) return null;
   const paused = data.available ? null : limitWords(data.reason_code, me.is_admin, now);
   return (
-    <p className="m-0 border-t border-line px-pad py-1 font-data text-data text-muted">
+    <p className="m-0 border-t border-line px-pad py-1.5 text-meta text-muted">
       {usageWords(data)}
       {paused && <span className="text-text"> {paused}</span>}
     </p>
@@ -104,6 +105,8 @@ interface ConversationProps {
 export function Conversation({ onNavigate, pageContext = true, shown = true }: ConversationProps) {
   const { store, state } = useChat();
   const ui = useChatUi();
+  // Ahead of the first answer, so it does not start as plain text.
+  useEffect(() => void loadAnswerMarkdown().catch(() => undefined), []);
   const id = state.activeId;
   const session = useQuery({ ...chatSessionQuery(id ?? ""), enabled: id !== null });
   const live = id ? (state.live[id] ?? []) : [];
@@ -164,8 +167,9 @@ export function Conversation({ onNavigate, pageContext = true, shown = true }: C
           const box = event.currentTarget;
           follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
         }}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-pad"
+        className="relative min-h-0 flex-1 overflow-y-auto"
       >
+        <div className="mx-auto flex min-h-full w-full max-w-[60rem] flex-col gap-3 p-pad">
         {id !== null && session.isPending && <SkeletonRows rows={4} label="Loading the conversation" />}
         {gone && live.length === 0 && (
           <EmptyState compact title="This conversation no longer exists">
@@ -188,6 +192,7 @@ export function Conversation({ onNavigate, pageContext = true, shown = true }: C
           onConfirmLaunch={confirmLaunch}
         />
         {notice && <Refusal notice={notice} onDismiss={() => store.dismissNotice(id)} onOpen={(session) => store.select(session)} />}
+        </div>
       </div>
       {/* The one live region of the conversation: the end of each reply, said once. */}
       <p role="status" aria-live="polite" className="sr-only">

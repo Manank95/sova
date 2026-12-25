@@ -1,0 +1,61 @@
+/* Palette "carbon": true black and white; the data line is white too, so colour on a screen always
+   means a state. State and category colours are Geist's. */
+:root {
+  --carbon-black: #000000;
+  --carbon-950: #0a0a0a;
+  --carbon-900: #171717;
+  --carbon-800: #2b2b2b;
+  --carbon-400: #a3a3a3;
+  --carbon-0: #fafafa;
+  --carbon-white: #ffffff;
+  --carbon-50: #f7f7f7;
+  --carbon-100: #eeeeee;
+  --carbon-200: #dcdcdc;
+  --carbon-600: #5c5c5c;
+}
+
+[data-palette="carbon"][data-mode="night"] {
+  --sv-bg: var(--carbon-black);
+  --sv-surface: var(--carbon-950);
+  --sv-raised: var(--carbon-900);
+  --sv-line: var(--carbon-800);
+  --sv-text: var(--carbon-0);
+  --sv-muted: var(--carbon-400);
+  --sv-signal: var(--geist-amber-400);
+  --sv-signal-ink: var(--carbon-black);
+  --sv-gain: var(--geist-green-400);
+  --sv-loss: var(--geist-red-400);
+  --sv-info: var(--geist-blue-400);
+  --sv-fault: var(--geist-fault-400);
+  --sv-accent: var(--carbon-0);
+  --sv-accent-ink: var(--carbon-black);
+  --sv-cat-1: var(--geist-cat-blue-night);
+  --sv-cat-2: var(--geist-cat-orange-night);
+  --sv-cat-3: var(--geist-cat-aqua-night);
+  --sv-cat-4: var(--geist-cat-violet-night);
+  --sv-cat-5: var(--geist-cat-magenta-night);
+  --sv-cat-6: var(--geist-cat-green-night);
+}
+
+[data-palette="carbon"][data-mode="day"] {
+  --sv-bg: var(--carbon-50);
+  --sv-surface: var(--carbon-white);
+  --sv-raised: var(--carbon-100);
+  --sv-line: var(--carbon-200);
+  --sv-text: var(--carbon-950);
+  --sv-muted: var(--carbon-600);
+  --sv-signal: var(--geist-amber-800);
+  --sv-signal-ink: var(--carbon-white);
+  --sv-gain: var(--geist-green-800);
+  --sv-loss: var(--geist-red-700);
+  --sv-info: var(--geist-blue-700);
+  --sv-fault: var(--geist-fault-800);
+  --sv-accent: var(--carbon-950);
+  --sv-accent-ink: var(--carbon-white);
+  --sv-cat-1: var(--geist-cat-blue-day);
+  --sv-cat-2: var(--geist-cat-orange-day);
+  --sv-cat-3: var(--geist-cat-aqua-day);
+  --sv-cat-4: var(--geist-cat-violet-day);
+  --sv-cat-5: var(--geist-cat-magenta-day);
+  --sv-cat-6: var(--geist-cat-green-day);
+}

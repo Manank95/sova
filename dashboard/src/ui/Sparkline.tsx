@@ -6,10 +6,13 @@ interface SparklineProps {
   height?: number;
 }
 
+const STROKE = { gain: "stroke-gain", loss: "stroke-loss", flat: "stroke-muted" };
+const DOT = { gain: "fill-gain", loss: "fill-loss", flat: "fill-muted" };
+
 /**
  * A trend line without axes. Two linear maps and a polyline, written out so the strategy board
  * does not pull a scale library into the first load. The stroke takes the direction of first
- * to last value; the colours are token utilities, so the line follows the theme.
+ * to last value, grey when they are equal; the colours are token utilities, so the line follows the theme.
  */
 export function Sparkline({ values, label, width = 96, height = 24 }: SparklineProps) {
   if (values.length < 2) return null;
@@ -22,11 +25,11 @@ export function Sparkline({ values, label, width = 96, height = 24 }: SparklineP
   const y = (value: number) => height - pad - ((value - base) / span) * (height - 2 * pad);
   const path = values.map((value, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(2)},${y(value).toFixed(2)}`).join("");
   const last = values[values.length - 1]!;
-  const up = last >= values[0]!;
+  const tone = last > values[0]! ? "gain" : last < values[0]! ? "loss" : "flat";
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label}>
-      <path d={path} fill="none" strokeWidth="1.5" strokeLinejoin="round" className={up ? "stroke-gain" : "stroke-loss"} />
-      <circle cx={x(values.length - 1)} cy={y(last)} r="2" className={up ? "fill-gain" : "fill-loss"} />
+    <svg width={width} height={height} className="h-auto max-w-full" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label}>
+      <path d={path} fill="none" strokeWidth="1.5" strokeLinejoin="round" className={STROKE[tone]} />
+      <circle cx={x(values.length - 1)} cy={y(last)} r="2" className={DOT[tone]} />
     </svg>
   );
 }

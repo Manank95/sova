@@ -148,30 +148,29 @@ describe("6. the end of a reply", () => {
 describe("9. widths", () => {
   it("keeps the docked chat narrow enough to leave the rail and 900 px of page", async () => {
     const width = window.innerWidth;
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
     localStorage.setItem("sova_chat_width", "560");
     try {
       stubApi(CHAT_OWNER, chatApi());
       renderAt(QUIET);
       const dock = await openDock();
-      // 1440 - 176 (rail) - 900 = 364
-      expect(dock.style.width).toBe("364px");
-      expect(within(dock).getByRole("separator", { name: "Chat width" }).getAttribute("aria-valuemax")).toBe("364");
+      // 1600 - 232 (rail) - 900 = 468
+      expect(dock.style.width).toBe("468px");
+      expect(within(dock).getByRole("separator", { name: "Chat width" }).getAttribute("aria-valuemax")).toBe("468");
     } finally {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
     }
   });
 
-  it("lets the strategy board leave its sparkline and next-run columns when the table is narrow", async () => {
+  it("lets the strategy board leave its sparkline and position columns when the table is narrow", async () => {
     const row = { key: "call_follower", name: "Call follower", family: "ai", markets: ["US"], status: "paper", target_pct: 30, min_pct: 0, max_pct: 60, used_pct: 7, positions_open: 1, pending_orders: 0, sparkline: [0, 1], next_run: null, day_pnl: null, total_pnl: { amount: "0.00", currency: "USD" }, return_on_bucket_pct: 0, last_decision: null, calls: null, flags: [] };
     stubApi(CHAT_OWNER, { "/api/v1/strategies": [row] });
     renderAt("/strategies");
     const table = await screen.findByRole("table", { name: "Strategies" });
     const narrowOnly = (name: string) => within(table).getByRole("columnheader", { name }).className;
-    expect(narrowOnly("Trend")).toContain("hidden @min-[67rem]:table-cell");
-    expect(narrowOnly("Next run")).toContain("hidden @min-[67rem]:table-cell");
-    expect(narrowOnly("Calls")).toContain("hidden @min-[58rem]:table-cell");
-    expect(narrowOnly("Last decision")).not.toContain("hidden");
+    expect(narrowOnly("Last 30 days")).toContain("hidden @min-[68rem]:table-cell");
+    expect(narrowOnly("Positions")).toContain("hidden @min-[48rem]:table-cell");
+    expect(narrowOnly("Last decision")).toContain("hidden @min-[60rem]:table-cell");
     // The scroll box is the container the rule measures, and shows its bar.
     expect(table.parentElement!.className).toContain("@container");
     expect(table.parentElement!.className).toContain("sv-scroll");

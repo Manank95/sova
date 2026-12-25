@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { formatStamp } from "../../lib/format";
 import { useMe } from "../../shell/MeContext";
 import { hasIntelligence } from "../../shell/nav";
-import { cx, EmptyState, Icon } from "../../ui";
+import { cx, EmptyState, Icon, PageHeader } from "../../ui";
 import { INTEL_PAGES, intelPagesFor, type IntelPage } from "./sections";
 
 interface IntelFrameProps {
@@ -12,16 +12,19 @@ interface IntelFrameProps {
   title?: string;
   /** One line under the heading: what the page answers. */
   lead?: ReactNode;
+  /** Beside the heading: what can be done on this page. */
+  actions?: ReactNode;
   /** The page brings its own heading (a theme's title): none is drawn here. */
   bare?: boolean;
   children: ReactNode;
 }
 
 /**
- * The frame of every Intelligence sub-page: heading, the sub-navigation limited to the pages
- * the viewer's sections unlock, and a plain refusal when this page is not one of them.
+ * The frame of every Intelligence sub-page: heading, the pages the viewer's sections unlock,
+ * and a plain refusal when this page is not one of them. From 1024 px the left rail lists the
+ * same pages, so the links here are for narrower screens only.
  */
-export function IntelFrame({ page, title, lead, bare = false, children }: IntelFrameProps) {
+export function IntelFrame({ page, title, lead, actions, bare = false, children }: IntelFrameProps) {
   const me = useMe();
   const open = intelPagesFor(me);
   const current = INTEL_PAGES.find((entry) => entry.id === page)!;
@@ -32,21 +35,16 @@ export function IntelFrame({ page, title, lead, bare = false, children }: IntelF
   const pages = hasIntelligence(me) ? open : [];
   return (
     <div className="flex flex-col gap-gap p-pad">
-      {(!bare || !allowed) && (
-        <header className="flex flex-col gap-1">
-          <h1 className="m-0 text-title font-semibold break-words">{title ?? current.label}</h1>
-          {lead && <p className="m-0 max-w-measure text-ui text-muted">{lead}</p>}
-        </header>
-      )}
+      {(!bare || !allowed) && <PageHeader title={title ?? current.label} lead={allowed ? lead : undefined} actions={allowed ? actions : undefined} />}
       {pages.length > 0 && (
-        <nav aria-label="Intelligence" className="flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--sv-line)] print:hidden">
+        <nav aria-label="Intelligence" className="flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--sv-line)] lg:hidden print:hidden">
           {pages.map((entry) => (
             <Link
               key={entry.id}
               to={entry.to}
               aria-current={entry.id === page ? "page" : undefined}
               className={cx(
-                "inline-flex h-control shrink-0 items-center border-b-2 px-3 text-ui whitespace-nowrap",
+                "inline-flex h-10 shrink-0 items-center border-b-2 px-3 text-ui whitespace-nowrap",
                 entry.id === page ? "border-text font-semibold text-text" : "border-transparent text-muted hover:text-text",
               )}
             >
@@ -86,10 +84,10 @@ export function DelayNote({ until }: { until: string | null | undefined }) {
 export function Notes({ notes }: { notes: readonly string[] | undefined }) {
   if (!notes || notes.length === 0) return null;
   return (
-    <ul className="m-0 flex max-w-measure list-none flex-col gap-1 p-0 text-data text-muted">
+    <ul className="m-0 flex max-w-[80ch] list-none flex-col gap-1 p-0 text-data text-muted">
       {notes.map((note) => (
         <li key={note} className="flex items-start gap-1.5">
-          <Icon name="info" size={14} className="mt-px shrink-0 text-info" />
+          <Icon name="info" size={14} className="mt-px shrink-0 text-muted" />
           <span className="min-w-0 break-words">{note}</span>
         </li>
       ))}

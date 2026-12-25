@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReportEntry } from "../../api/types";
 import { reportDay, sizeWords } from "./reportRef";
 
-const ROW = "grid grid-cols-[minmax(0,1fr)] gap-x-3 px-pad py-1.5 sm:grid-cols-[10.5rem_minmax(0,1fr)_auto]";
+const ROW = "grid grid-cols-[minmax(0,1fr)] gap-x-4 gap-y-0.5 px-pad py-2.5 sm:grid-cols-[10.5rem_minmax(0,1fr)_auto] sm:items-baseline";
 
 /** Reports of one kind, newest first: the date, market and variant where the report has
  * them, and its first heading (written by our own report writer). A report over the size the

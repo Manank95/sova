@@ -8,37 +8,38 @@ export interface Choice<T extends string> {
 }
 
 export const MODES = [
-  { value: "night", label: "Night", note: "Dark desk, the default" },
-  { value: "day", label: "Day", note: "Light variant of the same palette" },
+  { value: "night", label: "Night", note: "Dark, the default" },
+  { value: "day", label: "Day", note: "Light" },
 ] as const satisfies readonly Choice<string>[];
 
 export const PALETTES = [
-  { value: "sova", label: "Sova", note: "Blue-black ink with one amber signal" },
-  { value: "geist", label: "Geist", note: "Neutral greys with a blue accent" },
-  { value: "once", label: "Once", note: "Violet-tinted neutrals, violet and cyan" },
+  { value: "sova", label: "Sova", note: "Blue-black ink" },
+  { value: "geist", label: "Geist", note: "Neutral greys, blue data" },
+  { value: "once", label: "Once", note: "Violet-tinted, violet data" },
+  { value: "carbon", label: "Carbon", note: "Black and white only" },
+  { value: "stone", label: "Stone", note: "Warm greys, paper by day" },
 ] as const satisfies readonly Choice<string>[];
 
 export const FONTS = [
-  { value: "plex", label: "Plex", note: "IBM Plex Sans, Condensed in tables, Source Serif 4 in reports" },
-  { value: "geist", label: "Geist", note: "Geist Sans and Geist Mono, downloaded when chosen" },
-  { value: "system", label: "System", note: "Your device's own fonts, nothing downloaded" },
+  { value: "plex", label: "Plex", note: "IBM Plex Sans, a serif for reports" },
+  { value: "geist", label: "Geist", note: "Geist Sans" },
+  { value: "system", label: "System", note: "Your device's own fonts" },
 ] as const satisfies readonly Choice<string>[];
 
 export const RADII = [
-  { value: "sharp", label: "Sharp", note: "2 / 4 / 6 px" },
-  { value: "soft", label: "Soft", note: "4 / 8 / 12 px" },
-  { value: "round", label: "Round", note: "8 / 12 / 20 px" },
+  { value: "sharp", label: "Sharp", note: "Square, no curve" },
+  { value: "soft", label: "Soft", note: "A slight curve" },
+  { value: "round", label: "Round", note: "Full curves, more padding" },
 ] as const satisfies readonly Choice<string>[];
 
 export const DENSITIES = [
-  { value: "compact", label: "Compact", note: "28 px rows" },
-  { value: "comfortable", label: "Comfortable", note: "36 px rows" },
+  { value: "comfortable", label: "Comfortable", note: "More room per row" },
+  { value: "compact", label: "Compact", note: "More rows on screen" },
 ] as const satisfies readonly Choice<string>[];
 
-export const TICKERS = [
-  { value: "on", label: "On", note: "Latest triaged headlines along the bottom, from 640 px wide" },
-  { value: "off", label: "Off", note: "No ticker; the news stream is unchanged" },
-] as const satisfies readonly Choice<string>[];
+/** The news ticker was removed (the Desk has a news tile). The server still keeps the value with
+ * the others and wants all six, so it is always sent as "off". */
+export const TICKERS = [{ value: "off", label: "Off", note: "" }] as const satisfies readonly Choice<string>[];
 
 export interface Theme {
   mode: (typeof MODES)[number]["value"];
@@ -46,17 +47,16 @@ export interface Theme {
   font: (typeof FONTS)[number]["value"];
   radius: (typeof RADII)[number]["value"];
   density: (typeof DENSITIES)[number]["value"];
-  /** Not a look, but a display choice kept with the others: the news ticker in the shell. */
   ticker: (typeof TICKERS)[number]["value"];
 }
 
 export const DEFAULT_THEME: Theme = {
   mode: "night",
-  palette: "sova",
+  palette: "geist",
   font: "plex",
   radius: "sharp",
-  density: "compact",
-  ticker: "on",
+  density: "comfortable",
+  ticker: "off",
 };
 
 export const THEME_AXES = {

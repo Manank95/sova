@@ -1,41 +1,41 @@
 import { useQuery } from "@tanstack/react-query";
-import { explainError } from "../../api/errors";
+import { Link } from "@tanstack/react-router";
 import { opsHealthQuery } from "../../api/queries";
 import { formatSpan, humanize } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
-import { EmptyState, ErrorState, Panel, SkeletonRows, StatusDot } from "../../ui";
+import { StatusDot } from "../../ui";
+
+const SHOWN = 2;
 
 function Elapsed({ startedAt }: { startedAt: string }) {
   const now = useNow();
   return <span className="font-data">{formatSpan(Math.max(1000, now - new Date(startedAt).getTime()))}</span>;
 }
 
-/** Jobs and swarms in flight, with a ticking elapsed time. Reads ops health (admin only). */
+/** Jobs and swarms in flight, on one line, with a ticking elapsed time. Reads ops health
+ * (admin only). Operations has the rest. */
 export function NowRunning() {
-  const { data, error, isPending, refetch } = useQuery(opsHealthQuery);
-  const running = data?.running ?? [];
+  const { data, isError } = useQuery(opsHealthQuery);
+  if (isError) return <span>Running jobs could not be read</span>;
+  if (!data) return null;
+  const running = data.running ?? [];
+  if (running.length === 0) return <span>Nothing is running</span>;
   return (
-    <Panel title="Now running" meta={running.length > 0 ? String(running.length) : undefined}>
-      {isPending && <SkeletonRows rows={1} label="Loading running jobs" />}
-      {error && <ErrorState compact explanation={explainError(error, "The list of running jobs")} onRetry={() => void refetch()} />}
-      {data && running.length === 0 && (
-        <EmptyState compact title="Nothing is running">
-          Agent runs and research swarms appear here while they work.
-        </EmptyState>
+    <ul aria-label="Now running" className="m-0 flex list-none flex-wrap items-center gap-x-4 gap-y-1 p-0">
+      {running.slice(0, SHOWN).map((job) => (
+        <li key={job.run_id} title={`Started by: ${humanize(job.trigger)}`} className="flex items-center gap-1.5">
+          <StatusDot tone="gain" shape="on" label="running" pulse />
+          <span className="text-text">{humanize(job.agent)}</span>
+          <Elapsed startedAt={job.started_at} />
+        </li>
+      ))}
+      {running.length > SHOWN && (
+        <li>
+          <Link to="/ops" className="text-accent hover:underline hover:underline-offset-4">
+            {running.length - SHOWN} more running
+          </Link>
+        </li>
       )}
-      {running.length > 0 && (
-        <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-ui">
-          {running.map((job) => (
-            <li key={job.run_id} className={`flex items-center gap-2 ${job.parent_run_id ? "pl-4" : ""}`}>
-              <StatusDot tone="gain" shape="on" label="running" pulse />
-              <span className="min-w-0 flex-1 truncate">
-                {humanize(job.agent)} <span className="text-muted">{humanize(job.trigger)}</span>
-              </span>
-              <Elapsed startedAt={job.started_at} />
-            </li>
-          ))}
-        </ul>
-      )}
-    </Panel>
+    </ul>
   );
 }

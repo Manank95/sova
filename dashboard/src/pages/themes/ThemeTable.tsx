@@ -3,9 +3,9 @@ import type { ReactNode } from "react";
 import type { ThemeRow } from "../../api/types";
 import { formatRelative, formatStamp } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
-import { DataTable, Untrusted, type Column } from "../../ui";
-import { Stage, Watch } from "./cells";
-import { ThemeExposure } from "./ThemeExposure";
+import { cx, DataTable, GLOSSARY, Untrusted, type Column } from "../../ui";
+import { Stage, STAGE_NOTE, Watch } from "./cells";
+import { EXPOSURE_NOTE, ThemeExposure } from "./ThemeExposure";
 import { attentionLabel, attentionWords } from "./words";
 
 function LastEvent({ at }: { at: string }) {
@@ -23,8 +23,9 @@ function Attention({ row }: { row: ThemeRow }) {
   const reading = row.attention;
   // An old reading says how old in the cell itself, not only in the tooltip.
   const stale = reading.status === "ok" && !reading.fresh && reading.fetched_at;
+  const known = typeof reading.coverage_ratio === "number" && reading.status === "ok";
   return (
-    <span title={attentionWords(reading)} className="flex max-w-56 min-w-32 flex-col">
+    <span title={attentionWords(reading)} className={cx("flex max-w-48 min-w-28 flex-col", !known && "text-muted")}>
       <span>{attentionLabel(reading)}</span>
       {stale && <span className="text-muted">read {formatRelative(reading.fetched_at!, now)}</span>}
     </span>
@@ -36,10 +37,10 @@ const columns = (delayed: boolean): Column<ThemeRow>[] => [
     id: "title",
     header: "Theme",
     primary: true,
-    width: "min-w-64",
+    width: "w-1/3 min-w-64",
     cell: (row) => (
-      <span className="flex min-w-0 flex-col py-0.5 font-ui">
-        <Link to="/themes/$id" params={{ id: row.id }} search={{}} onClick={(event) => event.stopPropagation()} className="font-semibold [overflow-wrap:anywhere] underline decoration-line underline-offset-2 hover:decoration-text">
+      <span className="flex min-w-0 flex-col">
+        <Link to="/themes/$id" params={{ id: row.id }} search={{}} onClick={(event) => event.stopPropagation()} title={row.title} className="line-clamp-2 text-ui font-semibold [overflow-wrap:anywhere] hover:underline hover:underline-offset-4">
           <Untrusted>{row.title}</Untrusted>
         </Link>
         {row.merged_into && <span className="text-data text-muted">merged into {row.merged_into.ref}</span>}
@@ -47,32 +48,35 @@ const columns = (delayed: boolean): Column<ThemeRow>[] => [
     ),
     sortValue: (row) => row.title,
   },
-  { id: "stage", header: "Stage", primary: true, cell: (row) => <Stage row={row} />, sortValue: (row) => row.stage ?? undefined },
+  { id: "stage", header: "Stage", help: STAGE_NOTE, primary: true, cell: (row) => <Stage row={row} />, sortValue: (row) => row.stage ?? undefined },
   {
     id: "events",
-    header: "Events, last 72 h",
-    align: "right",
+    header: "News in 3 days",
+    help: "News items filed under the theme in the last 72 hours, then all of them and when the newest one came in.",
     primary: true,
     cell: (row) => (
-      <span className="whitespace-nowrap">
-        {row.events}
-        <span className="text-muted">, {row.events_72h} recent</span>
+      <span className="flex flex-col whitespace-nowrap">
+        <span>{row.events_72h}</span>
+        <span className="text-muted">
+          of {row.events}, last <LastEvent at={row.last_event_at} />
+        </span>
       </span>
     ),
     sortValue: (row) => row.events_72h,
   },
-  { id: "last", header: "Last event", cell: (row) => <LastEvent at={row.last_event_at} />, sortValue: (row) => row.last_event_at },
-  { id: "watch", header: "Watch items, resolved", cell: (row) => <Watch row={row} delayed={delayed} />, sortValue: (row) => row.watch?.rate_resolved ?? undefined },
   {
     id: "attention",
-    header: "GDELT attention",
+    header: "Press coverage",
+    help: "How much the world's press writes about the theme against its own weekly average, from GDELT, a public news index. It is read in turn, so some themes have no reading yet.",
     cell: (row) => <Attention row={row} />,
     sortValue: (row) => row.attention.coverage_ratio ?? undefined,
   },
+  { id: "watch", header: "Watch list hits", help: GLOSSARY.watchHitRate.text, cell: (row) => <Watch row={row} delayed={delayed} />, sortValue: (row) => row.watch?.rate_resolved ?? undefined },
   {
     id: "exposure",
-    header: "Call-linked exposure",
-    cell: (row) => (row.exposure ? <ThemeExposure bar={row.exposure} /> : <span className="text-muted">none</span>),
+    header: "Money on it",
+    help: EXPOSURE_NOTE,
+    cell: (row) => (row.exposure && (row.exposure.over || (row.exposure.pct_of_capital ?? row.exposure.pct ?? 0) > 0) ? <ThemeExposure bar={row.exposure} /> : <span className="text-muted">none</span>),
     sortValue: (row) => row.exposure?.pct_of_capital ?? undefined,
   },
   { id: "calls", header: "Open calls", align: "right", cell: (row) => row.open_calls ?? <span className="text-muted">hidden</span>, sortValue: (row) => row.open_calls ?? undefined },

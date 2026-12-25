@@ -1,8 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { StrategyRow } from "../../api/types";
-import { formatClock, formatPct, formatRelative, formatStamp, humanize } from "../../lib/format";
+import { formatPct, formatRelative, formatShortStamp, formatStamp, humanize } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
-import { Badge, DataTable, EmptyState, MoneyText, Pct, RangeBar, Sparkline, StatusDot, type Column } from "../../ui";
+import type { ReactNode } from "react";
+import { Accuracy, AllocationMeter, Badge, DataTable, EmptyState, GLOSSARY, MoneyText, Pct, Sparkline, StatusDot, type Column } from "../../ui";
+import { strategyMethod, strategyTitle } from "./strategyName";
 import { statusLook } from "./strategyStatus";
 
 const pct = (value: number | null | undefined, digits = 0) => (typeof value === "number" ? formatPct(value, digits) : "none");
@@ -16,50 +18,37 @@ function effectiveOf(row: StrategyRow): number | null {
 
 function allocationLabel(row: StrategyRow): string {
   const effective = effectiveOf(row);
-  return `Target ${pct(row.target_pct)} within ${pct(row.min_pct)} to ${pct(row.max_pct)}${effective === null ? "" : `, ${pct(effective, 1)} effective after the allocator's tilt`}, ${pct(row.used_pct, 1)} in use`;
+  return `${pct(row.used_pct, 1)} of the book is invested. Target ${pct(row.target_pct)}${effective === null ? "" : `, adjusted to ${pct(effective, 1)} by the allocator`}, limits ${pct(row.min_pct)} to ${pct(row.max_pct)}`;
 }
 
 function Name({ row }: { row: StrategyRow }) {
   const look = statusLook(row.status);
   const flags = row.flags ?? [];
   return (
-    <span className="flex min-w-0 items-center gap-2">
-      <StatusDot tone={look.tone} shape={look.shape} label={look.label} />
+    <span className="flex min-w-0 items-start gap-2.5">
+      <span className="flex h-5 items-center">
+        <StatusDot tone={look.tone} shape={look.shape} label={look.label} />
+      </span>
       <span className="flex min-w-0 flex-col">
-        <span className="flex items-center gap-1.5 whitespace-nowrap">
-          <span className="font-ui text-ui font-semibold">{row.key}</span> <span className="text-muted">{row.markets.join(", ")}</span>
-          {flags.map((flag) => (
+        <span className="flex items-center gap-2">
+          <span className="max-w-72 truncate text-ui font-semibold" title={row.name}>
+            {strategyTitle(row.name, row.key)}
+          </span>
+          {flags.slice(0, 2).map((flag) => (
             <Badge key={flag} tone="signal">
               {humanize(flag)}
             </Badge>
           ))}
+          {flags.length > 2 && <span className="text-muted" title={flags.slice(2).map(humanize).join(", ")}>+{flags.length - 2}</span>}
         </span>
-        <span className="max-w-[min(100%,70vw)] truncate text-muted sm:max-w-44 xl:max-w-52" title={row.name}>
-          {row.name}
-        </span>
+        <span className="text-muted">{row.key}</span>
       </span>
     </span>
   );
 }
 
 function Allocation({ row }: { row: StrategyRow }) {
-  return (
-    <span className="flex items-center gap-2">
-      <span className="w-12 shrink-0">
-        <RangeBar value={row.used_pct} target={row.target_pct} min={row.min_pct} max={row.max_pct} scaleMax={100} label={allocationLabel(row)} />
-      </span>
-      {typeof row.target_pct === "number" ? (
-        <span className="flex flex-col whitespace-nowrap">
-          <span>{pct(row.target_pct)} target</span>
-          {/* The owner's base target stays; the tilted figure is added beside it, labelled. */}
-          {effectiveOf(row) !== null && <span data-effective>{pct(effectiveOf(row), 1)} effective</span>}
-          <span className="text-muted">{pct(row.used_pct, 1)} used</span>
-        </span>
-      ) : (
-        <span className="whitespace-nowrap text-muted">no allocation</span>
-      )}
-    </span>
-  );
+  return <AllocationMeter target={effectiveOf(row) ?? row.target_pct} used={row.used_pct} detail={allocationLabel(row)} />;
 }
 
 function Total({ row }: { row: StrategyRow }) {
@@ -91,27 +80,13 @@ function LastDecision({ row }: { row: StrategyRow }) {
   const failed = decision.failed_checks ?? [];
   const rejected = decision.status === "rejected";
   return (
-    <span className="flex flex-col" title={formatStamp(decision.at)}>
-      <span className="flex items-center gap-1.5 whitespace-nowrap">
-        {rejected && <StatusDot tone="fault" shape="alert" label="rejected" />}
-        <span className="uppercase">{decision.action}</span> {decision.symbol} {decision.status}
+    <span className="flex max-w-56 flex-col" title={formatStamp(decision.at)}>
+      <span className="truncate">
+        <span className="inline-block first-letter:uppercase">{decision.action}</span> {decision.symbol}
       </span>
-      <span className="whitespace-nowrap text-muted">
-        {formatClock(decision.at)}
-        {failed.length > 0 && `, failed: ${failed.map(humanize).join(", ")}`}
-      </span>
-    </span>
-  );
-}
-
-function Calls({ row }: { row: StrategyRow }) {
-  const calls = row.calls;
-  if (!calls) return <span className="text-muted">no calls</span>;
-  return (
-    <span className="flex flex-col whitespace-nowrap" title={`Agent ${calls.agent}`}>
-      <span>{calls.scored} scored</span>
-      <span className="text-muted">
-        {[calls.hit_rate !== null && `${formatPct(calls.hit_rate * 100, 0)} hit`, calls.brier !== null && `Brier ${calls.brier.toFixed(2)}`].filter(Boolean).join(", ")}
+      <span className="flex items-center gap-1.5 text-muted">
+        {rejected && <StatusDot tone="fault" shape="alert" label="refused" />}
+        <span className="truncate">{rejected ? `refused${failed.length > 0 ? `: ${failed.map(humanize).join(", ")}` : ""}` : `${decision.status}, ${formatShortStamp(decision.at)}`}</span>
       </span>
     </span>
   );
@@ -119,7 +94,7 @@ function Calls({ row }: { row: StrategyRow }) {
 
 function NextRun({ at }: { at: string | null | undefined }) {
   const now = useNow();
-  if (!at) return <span className="whitespace-nowrap text-muted" title="No scheduled job runs this strategy">no job</span>;
+  if (!at) return <span className="whitespace-nowrap text-muted" title="No scheduled job runs this strategy">not scheduled</span>;
   return (
     <time dateTime={at} title={formatStamp(at)} className="whitespace-nowrap">
       {formatRelative(at, now)}
@@ -133,27 +108,70 @@ const signedPct = (value: number) => `${value > 0 ? "+" : value < 0 ? "\u2212" :
 function Trend({ row }: { row: StrategyRow }) {
   const values = row.sparkline ?? [];
   if (values.length < 2) return null;
-  return <Sparkline values={values} width={56} height={20} label={`Cumulative return on the bucket, ${values.length} days, now ${signedPct(values[values.length - 1]!)}`} />;
+  return <Sparkline values={values} width={88} height={24} label={`Cumulative return on the bucket, ${values.length} days, now ${signedPct(values[values.length - 1]!)}`} />;
 }
 
 const amount = (value: { amount: string | null } | null | undefined) => (value?.amount ? Number(value.amount) : undefined);
 
-/** The board is about 1060 px wide in full. Narrower (the Desk at 1440 px, or any page beside
- * the docked chat) it leaves out columns that a strategy's own page repeats instead of hiding
- * the rest behind a scroll: the sparkline and the next run first, then the calls. */
-const WIDE_ONLY = "hidden @min-[67rem]:table-cell";
-const MID_ONLY = "hidden @min-[58rem]:table-cell";
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-data text-muted">{label}</dt>
+      <dd className="m-0 mt-0.5 text-data">{children}</dd>
+    </div>
+  );
+}
+
+/** What the row leaves out, under its arrow: the limits, the schedule and the calls. */
+function Details({ row }: { row: StrategyRow }) {
+  const method = strategyMethod(row.name);
+  const calls = row.calls;
+  const effective = effectiveOf(row);
+  return (
+    <div className="flex flex-col gap-3 py-1">
+      {method && <p className="m-0 max-w-measure text-ui">{method}</p>}
+      <dl className="m-0 grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))]">
+        <Fact label="Status">{statusLook(row.status).label}</Fact>
+        {(row.flags ?? []).length > 0 && <Fact label="Flags">{(row.flags ?? []).map(humanize).join(", ")}</Fact>}
+        <Fact label="Markets">{row.markets.join(", ")}</Fact>
+        <Fact label="Target">
+          {pct(row.target_pct)}
+          {effective !== null && <span data-effective className="text-muted"> adjusted to {pct(effective, 1)}</span>}
+        </Fact>
+        <Fact label="Limits">
+          {pct(row.min_pct)} to {pct(row.max_pct)}
+        </Fact>
+        <Fact label="Next run">
+          <NextRun at={row.next_run} />
+        </Fact>
+        <Fact label="Last decision">
+          <LastDecision row={row} />
+        </Fact>
+        <Fact label="Calls">{calls ? `${calls.scored} scored${calls.hit_rate !== null ? `, ${formatPct(calls.hit_rate * 100, 0)} came true` : ""}` : "none scored"}</Fact>
+        {calls && (
+          <Fact label="Accuracy of its calls">
+            <Accuracy brier={calls.brier} subject={strategyTitle(row.name, row.key)} />
+          </Fact>
+        )}
+      </dl>
+    </div>
+  );
+}
+
+/** The table's scroll box is a container: beside the docked chat the trend and then the
+ * position count leave the row instead of pushing the rest behind a scroll. */
+const WIDE_ONLY = "hidden @min-[68rem]:table-cell";
+const DECISION_ONLY = "hidden @min-[60rem]:table-cell";
+const MID_ONLY = "hidden @min-[48rem]:table-cell";
 
 const COLUMNS: Column<StrategyRow>[] = [
-  { id: "strategy", header: "Strategy", primary: true, cell: (row) => <Name row={row} />, sortValue: (row) => row.key },
-  { id: "allocation", header: "Allocation", primary: true, cell: (row) => <Allocation row={row} />, sortValue: (row) => row.target_pct ?? undefined },
+  { id: "strategy", header: "Strategy", primary: true, cell: (row) => <Name row={row} />, sortValue: (row) => strategyTitle(row.name, row.key) },
+  { id: "allocation", header: "Invested", help: `${GLOSSARY.used.text} A full bar is all it may use: ${GLOSSARY.effective.text.toLowerCase()}`, primary: true, width: "w-48", cell: (row) => <Allocation row={row} />, sortValue: (row) => row.used_pct ?? undefined },
   { id: "day", header: "Today", align: "right", cell: (row) => (row.day_pnl ? <MoneyText value={row.day_pnl} signed /> : null), sortValue: (row) => amount(row.day_pnl) },
-  { id: "pnl", header: "Total P&L", primary: true, align: "right", cell: (row) => <Total row={row} />, sortValue: (row) => amount(row.total_pnl) ?? row.return_on_bucket_pct ?? undefined },
-  { id: "trend", header: "Trend", cell: (row) => <Trend row={row} />, className: WIDE_ONLY },
-  { id: "positions", header: "Positions", align: "right", cell: (row) => <Positions row={row} />, sortValue: (row) => row.positions_open ?? undefined },
-  { id: "decision", header: "Last decision", cell: (row) => <LastDecision row={row} />, sortValue: (row) => row.last_decision?.at },
-  { id: "calls", header: "Calls", cell: (row) => <Calls row={row} />, sortValue: (row) => row.calls?.scored, className: MID_ONLY },
-  { id: "next", header: "Next run", cell: (row) => <NextRun at={row.next_run} />, sortValue: (row) => row.next_run ?? undefined, className: WIDE_ONLY },
+  { id: "pnl", header: "Total result", help: "Profit or loss since the strategy started, in money and as a share of the money it was assigned.", primary: true, align: "right", cell: (row) => <Total row={row} />, sortValue: (row) => amount(row.total_pnl) ?? row.return_on_bucket_pct ?? undefined },
+  { id: "trend", header: "Last 30 days", cell: (row) => <Trend row={row} />, className: WIDE_ONLY },
+  { id: "positions", header: "Positions", align: "right", cell: (row) => <Positions row={row} />, sortValue: (row) => row.positions_open ?? undefined, className: MID_ONLY },
+  { id: "decision", header: "Last decision", cell: (row) => <LastDecision row={row} />, sortValue: (row) => row.last_decision?.at, className: DECISION_ONLY },
 ];
 
 /** One row per strategy, sortable; a row opens the strategy's page. Used by the Desk and by
@@ -168,6 +186,8 @@ export function StrategyTable({ rows, empty }: { rows: readonly StrategyRow[]; e
       rowKey={(row) => row.key}
       onRowClick={(row) => void navigate({ to: "/strategies/$key", params: { key: row.key } })}
       rowActionLabel="Open strategy"
+      expand={(row) => <Details row={row} />}
+      expandLabel="strategy details"
       empty={
         empty && (
           <div className="p-pad">

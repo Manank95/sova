@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { canControl } from "../../shell/controls";
 import { useMe } from "../../shell/MeContext";
-import { cx } from "../../ui";
+import { cx, PageHeader } from "../../ui";
 
 const PAGES = [
   { id: "display", label: "Display", to: "/settings/display" },
@@ -28,14 +28,7 @@ export function SettingsFrame({ page, lead, action, children }: SettingsFramePro
   const current = PAGES.find((entry) => entry.id === page)!;
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <header className="flex flex-wrap items-end gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="m-0 text-data text-muted">Settings</p>
-          <h1 className="m-0 text-title font-semibold">{current.label}</h1>
-          <p className="m-0 max-w-measure text-ui text-muted">{lead}</p>
-        </div>
-        {action}
-      </header>
+      <PageHeader title={current.label} lead={lead} actions={action} />
       {pages.length > 1 && (
         <nav aria-label="Settings" className="flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--sv-line)]">
           {pages.map((entry) => (

@@ -65,29 +65,35 @@ interface BadgeProps {
   title?: string;
 }
 
-/** A short label. The text stays in the text colour; the tone is carried by a mark beside it. */
+const TAG = "inline-flex h-[1.375rem] shrink-0 items-center gap-1.5 rounded-cell px-tag text-meta leading-none whitespace-nowrap";
+
+/** A short label, its text centred on the box. The text stays in the text colour; the tone is
+ * carried by a mark beside it. */
 export function Badge({ tone = "neutral", children, title }: BadgeProps) {
   if (tone === "signal") {
     return (
-      <span
-        title={title}
-        className="inline-flex items-center rounded-cell bg-signal px-1.5 text-data font-semibold whitespace-nowrap text-signal-ink"
-      >
+      <span title={title} className={cx(TAG, "bg-signal font-semibold text-signal-ink")}>
         {children}
       </span>
     );
   }
   return (
-    <span
-      title={title}
-      className="inline-flex items-center gap-1 rounded-cell border border-line px-1.5 text-data whitespace-nowrap text-text"
-    >
+    <span title={title} className={cx(TAG, "border border-line bg-raised text-text")}>
       {tone !== "neutral" && (
-        <svg width="6" height="6" viewBox="0 0 6 6" aria-hidden="true">
+        <svg width="6" height="6" viewBox="0 0 6 6" aria-hidden="true" className="shrink-0">
           <circle cx="3" cy="3" r="3" className={FILL[tone]} />
         </svg>
       )}
       {children}
+    </span>
+  );
+}
+
+/** A count beside a label (tabs, the rail): centred digits, wide enough for one to stay square. */
+export function Count({ value, signal = false, label }: { value: number; signal?: boolean; label?: string }) {
+  return (
+    <span aria-label={label} className={cx("inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-cell px-1 text-meta leading-none font-semibold", signal ? "bg-signal text-signal-ink" : "bg-raised text-muted")}>
+      {value}
     </span>
   );
 }

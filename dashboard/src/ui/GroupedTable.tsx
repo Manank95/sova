@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { PHONE, useMediaQuery } from "../lib/useMediaQuery";
 import { cx } from "./cx";
 import { Cards, type Column } from "./DataTable";
+import { Help } from "./Help";
 
 export interface TableGroup<T> {
   key: string;
@@ -44,8 +45,9 @@ export function GroupedTable<T>({ label, columns, groups, rowKey, onRowClick, ro
         <thead>
           <tr>
             {columns.map((column) => (
-              <th key={column.id} scope="col" className={cx("h-row border-b border-line px-2 font-normal whitespace-nowrap text-muted", column.align === "right" ? "text-right" : "text-left", column.width, column.className)}>
+              <th key={column.id} scope="col" className={cx("h-row border-b border-line px-3 font-normal whitespace-nowrap first:pl-pad last:pr-pad text-muted", column.align === "right" ? "text-right" : "text-left", column.width, column.className)}>
                 {column.header}
+                {column.help && <Help about={column.header}>{column.help}</Help>}
               </th>
             ))}
           </tr>
@@ -53,7 +55,7 @@ export function GroupedTable<T>({ label, columns, groups, rowKey, onRowClick, ro
         {groups.map((group) => (
           <tbody key={group.key}>
             <tr className="bg-raised">
-              <th scope="rowgroup" colSpan={columns.length} className="h-row border-b border-line px-2 text-left font-normal">
+              <th scope="rowgroup" colSpan={columns.length} className="h-row border-b border-line px-pad text-left font-normal">
                 {group.header}
               </th>
             </tr>
@@ -76,7 +78,7 @@ export function GroupedTable<T>({ label, columns, groups, rowKey, onRowClick, ro
                 className={cx("border-b border-line", onRowClick && "cursor-pointer hover:bg-raised")}
               >
                 {columns.map((column) => (
-                  <td key={column.id} className={cx("px-2 py-1 align-top", column.align === "right" && "text-right", column.width, column.className)}>
+                  <td key={column.id} className={cx("px-3 py-2 align-middle first:pl-pad last:pr-pad", column.align === "right" && "text-right", column.width, column.className)}>
                     {column.cell(row)}
                   </td>
                 ))}

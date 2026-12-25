@@ -8,6 +8,7 @@ import { useControl } from "../../shell/controls";
 import { ProposalItem, useProposalDialog, type StartProposalDecision } from "../../shell/proposals/ProposalItem";
 import { blocked, changedSince } from "../../shell/proposals/words";
 import { Badge, Button, ConfirmDialog, EmptyState, Icon, Untrusted } from "../../ui";
+import { Group, OneAtATime } from "./Group";
 import { Facts, ModelText, Note, plain, ReviewerWords, signed, WRAP } from "./parts";
 
 const STATE: Record<ProposalOut["status"], string> = { proposed: "Waiting for you", accepted: "Accepted", rejected: "Rejected", expired: "Expired" };
@@ -222,7 +223,7 @@ export function ParamProposal({ proposal, onDecide }: { proposal: ProposalOut; o
   const mismatch = paramMismatch(proposal, request);
   const strategy = request?.strategy ?? review.strategy;
   return (
-    <article data-proposal={proposal.id} className="flex min-w-0 flex-col gap-2 rounded-panel border border-line bg-surface p-pad">
+    <article data-proposal={proposal.id} className="flex min-w-0 flex-col gap-3 rounded-panel border border-line bg-surface p-pad">
       <header className="flex flex-wrap items-start gap-x-2 gap-y-1">
         <Icon name="review" className="mt-0.5 shrink-0 text-muted" />
         <h3 className={`m-0 min-w-0 flex-1 basis-40 text-ui font-semibold ${WRAP}`}>{proposal.summary}</h3>
@@ -266,7 +267,7 @@ export function ParamProposal({ proposal, onDecide }: { proposal: ProposalOut; o
       <ReviewerWords model={review.model} />
       {review.judge && <p className="m-0 text-ui">{review.judge}.</p>}
       <Facts facts={review.facts} />
-      <p className="m-0 font-data text-data text-muted">
+      <p className="m-0 text-data text-muted">
         Drafted {formatStamp(proposal.created_at)} by the weekly review
         {proposal.decided_at && `. ${STATE[proposal.status]} ${formatStamp(proposal.decided_at)}`}
         {typeof proposal.audit_id === "number" && `. Audit entry ${proposal.audit_id} is the change it became`}.
@@ -302,24 +303,24 @@ const FIGURE_WORDS: [string, string, (value: unknown) => string][] = [
   ["tilt_pts", "Allocator tilt", (v) => `${signed(number(v), 2)} points`],
   ["step_pts", "This proposal moves the target by", (v) => `${signed(number(v), 2)} points`],
   ["granted_pts", "Already moved by accepted proposals", (v) => `${signed(number(v), 2)} points`],
-  ["registers_calls", "Registers calls", (v) => (v === true ? "yes" : "no, so no Brier term")],
+  ["registers_calls", "Registers calls", (v) => (v === true ? "yes" : "no, so its accuracy is not counted")],
   ["closed_trades", "Closed trades", String],
   ["hit_rate", "Closed trades that won", (v) => (number(v) === null ? "none" : `${Math.round(number(v)! * 100)}%`)],
   ["sharpe", "Realized Sharpe", (v) => plain(number(v), 2)],
   ["sharpe_days", "Days of realized P&L", String],
   ["drawdown_pct", "Drawdown, % of bucket", (v) => plain(number(v), 1)],
   ["scored_predictions", "Scored calls", String],
-  ["brier", "Brier", (v) => plain(number(v), 3)],
+  ["brier", "Brier score, lower is better", (v) => plain(number(v), 3)],
 ];
 
 /** The allocator's figures behind an allocation proposal: the number is the formula's. */
 function AllocationEvidence({ review }: { review: ReviewProposalDetail }) {
   const figures = review.figures ?? {};
   return (
-    <section aria-label="The allocator's figures" className="flex flex-col gap-1 rounded-control border border-line p-2">
+    <section aria-label="The allocator's figures" className="flex flex-col gap-2 border-l-2 border-line pl-3">
       <p className="m-0 text-ui">
         The allocator&apos;s own formula says <span className="font-semibold">{review.direction ?? "no change"}</span>: the target above is its number, clamped to the stored bounds {String(figures.min_pct ?? "?")}% to {String(figures.max_pct ?? "?")}%. The reviewer only endorsed it.
-        {" "}Once accepted, the new target is the base at once, and each run sizes the bucket from it plus the allocator&apos;s tilt.
+        {" "}Once accepted, the new target counts at once; the allocator may still move it a little up or down by results.
         {number(figures.effective_after_pct) !== null && ` With today's tilt that is about ${figures.effective_after_pct}% in force, an estimate. The stored target shows the new base alone until the allocator's next review.`}
       </p>
       <dl className="m-0 grid grid-cols-2 gap-x-6 gap-y-0.5 font-data text-data sm:grid-cols-3">
@@ -339,29 +340,15 @@ function AllocationEvidence({ review }: { review: ReviewProposalDetail }) {
 function List({ items, empty, render }: { items: readonly ProposalOut[]; empty: ReactNode; render: (proposal: ProposalOut) => ReactNode }) {
   if (items.length === 0) return <>{empty}</>;
   return (
-    <ul className="m-0 flex max-w-3xl list-none flex-col gap-gap p-0">
-      {items.map((proposal) => (
-        <li key={proposal.id}>{render(proposal)}</li>
-      ))}
-    </ul>
+    <OneAtATime items={items} idOf={(proposal) => proposal.id} summary={(proposal) => <Untrusted>{proposal.summary}</Untrusted>}>
+      {render}
+    </OneAtATime>
   );
 }
 
 function Allocation({ proposal, onDecide }: { proposal: ProposalOut; onDecide?: StartProposalDecision }) {
   const openRef = useOpenRef();
   return <ProposalItem proposal={proposal} onOpenRef={openRef} rejectLabel="Reject" showChat onDecide={onDecide} extra={proposal.review ? <AllocationEvidence review={proposal.review} /> : null} />;
-}
-
-function Section({ title, note, children }: { title: string; note: string; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="flex min-w-0 flex-col gap-2">
-      <div>
-        <h2 className="m-0 text-body font-semibold">{title}</h2>
-        <Note>{note}</Note>
-      </div>
-      {children}
-    </section>
-  );
 }
 
 /** Review › Parameters & allocation (M5): what the weekly review proposes for the code strategies. */
@@ -373,13 +360,13 @@ export function Tuning({ items }: { items: readonly ProposalOut[] }) {
   const param = useParamDialog(liveOf);
   const allocation = useProposalDialog(liveOf);
   return (
-    <div className="grid grid-cols-1 items-start gap-6 min-[1400px]:grid-cols-2">
-      <Section title="Parameter proposals" note="One key of one strategy, inside a range taken from the strategy's own spec. Never sizing, capital, allocation, limits, status, universe or broker. Each is backtested against the value in force before it is shown, where a backtest can measure it.">
+    <div className="grid grid-cols-1 items-start gap-6 @min-[60rem]:grid-cols-2">
+      <Group title="Parameter proposals" note="One setting of one strategy, moved inside the range its own spec allows." help="Never sizing, capital, allocation, limits, status, universe or broker. Each is backtested against the value in force before it is shown, where a backtest can measure it.">
         <List items={params} render={(proposal) => <ParamProposal proposal={proposal} onDecide={param.start} />} empty={<EmptyState compact icon="check" title="No parameter proposal is waiting">The weekly review proposes a parameter only where a figure shows a problem the range allows it to address.</EmptyState>} />
-      </Section>
-      <Section title="Allocation proposals" note="A new owner target inside the stored bounds, only where every realized input of the allocator is measured and its formula is at its cap (it asks for more than the monthly tilt may give). The number is the formula's, and the allocator keeps tilting on top of it; accepting runs the allocation control.">
+      </Group>
+      <Group title="Allocation proposals" note="A new target for a strategy's share of the book, inside the bounds you set." help="Proposed only where every realized input of the allocator is measured and its formula asks for more than the monthly adjustment may give. The number is the formula's, and the allocator keeps adjusting on top of it; accepting runs the allocation control.">
         <List items={allocations} render={(proposal) => <Allocation proposal={proposal} onDecide={allocation.start} />} empty={<EmptyState compact icon="check" title="No allocation proposal is waiting">Most strategies do not have enough closed trades and days of realized P&L yet for the evidence bar.</EmptyState>} />
-      </Section>
+      </Group>
       {param.dialog}
       {allocation.dialog}
     </div>
@@ -390,8 +377,8 @@ export function Tuning({ items }: { items: readonly ProposalOut[] }) {
 export function DecidedTuning({ items }: { items: readonly ProposalOut[] }) {
   const decided = items.filter((proposal) => proposal.status !== "proposed");
   return (
-    <Section title="Parameter and allocation proposals" note="The weekly review's proposals you accepted or rejected, and those that expired after 14 days.">
+    <Group title="Parameter and allocation proposals" note="The weekly review's proposals you accepted or rejected, and those that expired after 14 days.">
       <List items={decided} empty={null} render={(proposal) => (proposal.kind === "param" ? <ParamProposal proposal={proposal} /> : <Allocation proposal={proposal} />)} />
-    </Section>
+    </Group>
   );
 }

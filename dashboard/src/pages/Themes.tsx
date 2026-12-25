@@ -8,8 +8,8 @@ import { useMe } from "../shell/MeContext";
 import { EmptyState, ErrorState, Panel, Segmented, SkeletonRows } from "../ui";
 import { DelayNote, IntelFrame, Notes } from "./intel/IntelFrame";
 import { DebouncedField } from "./shared/DebouncedField";
+import { FilterBar } from "./shared/FilterBar";
 import { Duplicates } from "./themes/Duplicates";
-import { EXPOSURE_NOTE } from "./themes/ThemeExposure";
 import { ThemeTable } from "./themes/ThemeTable";
 
 const route = getRouteApi("/themes");
@@ -28,11 +28,11 @@ function Page() {
   const { data, error, isPending, refetch } = useQuery(themesQuery(status, search.q));
   return (
     <>
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-        <Segmented label="Status" value={status} onChange={(next) => void navigate({ search: (previous) => ({ ...previous, status: next === "active" ? undefined : next }), replace: true })} options={STATUS_OPTIONS} />
-        <DebouncedField label="Search titles, summaries and watch items" type="search" value={search.q ?? ""} onCommit={(q) => void navigate({ search: (previous) => ({ ...previous, q: q || undefined }), replace: true })} className="w-full sm:w-80" />
-      </div>
-      <Panel title="Themes" meta={data ? `${data.items.length} ${status === "all" ? "in all" : status}` : undefined} flush>
+      <Panel title={status === "dormant" ? "Dormant themes" : status === "all" ? "All themes" : "Active themes"} meta={data ? String(data.items.length) : undefined} flush>
+        <FilterBar active={Boolean(search.q || search.status)} onClear={() => void navigate({ search: (previous) => ({ ...previous, q: undefined, status: undefined }), replace: true })}>
+          <DebouncedField label="Search titles, summaries and watch items" hideLabel type="search" placeholder="Search themes" value={search.q ?? ""} onCommit={(q) => void navigate({ search: (previous) => ({ ...previous, q: q || undefined }), replace: true })} className="w-full sm:w-80" />
+          <Segmented label="Status" value={status} onChange={(next) => void navigate({ search: (previous) => ({ ...previous, status: next === "active" ? undefined : next }), replace: true })} options={STATUS_OPTIONS} />
+        </FilterBar>
         {isPending && (
           <div className="p-pad">
             <SkeletonRows rows={8} label="Loading themes" />
@@ -55,7 +55,7 @@ function Page() {
                 </EmptyState>
               ) : (
                 <EmptyState compact title={status === "dormant" ? "No theme is dormant" : "No theme is being tracked"}>
-                  The theme map groups triaged events into themes on its next run; they appear here without a reload.
+                  News is grouped into themes several times a day; new ones appear here without a reload.
                 </EmptyState>
               )
             }
@@ -65,7 +65,7 @@ function Page() {
       {data && (
         <div className="flex flex-col gap-1">
           <DelayNote until={data.delayed_until} />
-          <Notes notes={[...(me.sections.includes("portfolio") ? [EXPOSURE_NOTE] : []), ...(data.notes ?? [])]} />
+          <Notes notes={data.notes} />
         </div>
       )}
       {canControl(me) && <Duplicates />}
@@ -76,7 +76,7 @@ function Page() {
 /** Themes (plan §6.4): what the engine thinks is going on across events. */
 export default function Themes() {
   return (
-    <IntelFrame page="themes" lead="Stories the engine is following across events: how far along each is, whether what it said to watch for happened, and how much of the book rides on it.">
+    <IntelFrame page="themes" lead="Stories behind the news: how far along, how often right, and how much money rides on them.">
       <Page />
     </IntelFrame>
   );

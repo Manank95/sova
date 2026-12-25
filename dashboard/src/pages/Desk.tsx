@@ -1,43 +1,54 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { lazy, Suspense } from "react";
-import { useDockedChat } from "../shell/chat/ChatUi";
+import { lazy, Suspense, type ReactNode } from "react";
+import { deskSummaryQuery } from "../api/queries";
+import { formatClock, formatStamp } from "../lib/format";
 import { useMe } from "../shell/MeContext";
-import { cx } from "../ui";
 import { destinationsFor } from "../shell/nav";
-import { EmptyState, Panel, SkeletonRows } from "../ui";
+import { cx, EmptyState, PageHeader, Panel, SkeletonRows } from "../ui";
 import { Attention } from "./desk/Attention";
-import { KpiStrip } from "./desk/KpiStrip";
+import { Book } from "./desk/Book";
 import { NowRunning } from "./desk/NowRunning";
 import { StrategyBoard } from "./desk/StrategyBoard";
 import { Timeline } from "./desk/Timeline";
 
-// The two intelligence panels sit at the foot of their columns and load after the first
-// paint, so the board and the attention list are not held up by them (size budget, plan §3).
+// The panels of the engine load after the first paint, so the book and the attention list are
+// not held up by them.
+const TopNews = lazy(() => import("./desk/TopNews"));
 const ActiveThemes = lazy(() => import("./desk/ActiveThemes"));
 const CallsMaturing = lazy(() => import("./desk/CallsMaturing"));
 
-function Loading({ title }: { title: string }) {
+function Later({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <Panel title={title}>
-      <SkeletonRows rows={4} label={`Loading ${title.toLowerCase()}`} />
-    </Panel>
+    <Suspense
+      fallback={
+        <Panel title={title} className="h-full">
+          <SkeletonRows rows={5} label={`Loading ${title.toLowerCase()}`} />
+        </Panel>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
+
+function AsOf() {
+  const { data } = useQuery(deskSummaryQuery);
+  if (!data) return null;
+  return (
+    <span title={formatStamp(data.as_of)}>
+      {data.portfolio}, as of {formatClock(data.as_of)}
+    </span>
   );
 }
 
 /**
- * The operating picture (plan §6.1): is anything wrong, what did the book do, what is waiting.
- * On a phone the order is summary, attention, strategies, today, themes, calls maturing.
+ * The operating picture: what the book is worth, what matters in the news, what needs the
+ * owner, then the strategies. The rows follow the width of the page itself,
+ * which the docked chat narrows.
  */
-// Two columns from 1024 px of viewport; with the chat docked beside the page, only when the
-// page itself is wide enough for the strategy board beside the right column.
-const SPLIT = {
-  viewport: { grid: "lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start", column: "lg:flex lg:min-w-0 lg:flex-col lg:gap-gap" },
-  page: { grid: "@min-[86rem]:grid @min-[86rem]:grid-cols-[minmax(0,1fr)_20rem] @min-[86rem]:items-start", column: "@min-[86rem]:flex @min-[86rem]:min-w-0 @min-[86rem]:flex-col @min-[86rem]:gap-gap" },
-};
-
 export default function Desk() {
   const me = useMe();
-  const split = SPLIT[useDockedChat() ? "page" : "viewport"];
   if (!me.sections.includes("performance")) {
     const first = destinationsFor(me)[0];
     return (
@@ -49,43 +60,51 @@ export default function Desk() {
       </EmptyState>
     );
   }
+  const news = me.sections.includes("news");
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <h1 className="sr-only">Desk</h1>
-      <KpiStrip />
-      <div className={cx("flex flex-col gap-gap", split.grid)}>
-        <div className={cx("contents", split.column)}>
-          <div className="order-2 min-w-0">
-            <StrategyBoard />
+      <PageHeader
+        title="Desk"
+        lead="How the paper book is doing, and what needs you."
+        actions={
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-data text-muted">
+            {me.is_admin && <NowRunning />}
+            <AsOf />
           </div>
-          {me.sections.includes("themes") && (
-            <div className="order-5 min-w-0">
-              <Suspense fallback={<Loading title="Active themes" />}>
-                <ActiveThemes />
-              </Suspense>
-            </div>
-          )}
-        </div>
-        <div className={cx("contents", split.column)}>
-          <div className="order-1">
-            <Attention />
-          </div>
-          {me.is_admin && (
-            <div className="order-3">
-              <NowRunning />
-            </div>
-          )}
-          <div className="order-4">
+        }
+      />
+      <Book />
+      <div className="grid gap-gap @min-[60rem]:grid-cols-12">
+        <div className={cx("flex min-w-0 flex-col gap-gap", news ? "@min-[60rem]:order-last @min-[60rem]:col-span-4" : "@min-[60rem]:col-span-12")}>
+          <Attention />
+          <div className="flex-1">
             <Timeline />
           </div>
-          {me.sections.includes("calls") && (
-            <div className="order-6">
-              <Suspense fallback={<Loading title="Calls maturing" />}>
-                <CallsMaturing />
-              </Suspense>
-            </div>
-          )}
         </div>
+        {news && (
+          <div className="min-w-0 @min-[60rem]:col-span-8">
+            <Later title="Top news">
+              <TopNews />
+            </Later>
+          </div>
+        )}
+      </div>
+      <StrategyBoard />
+      <div className="grid gap-gap @min-[60rem]:grid-flow-col @min-[60rem]:auto-cols-fr">
+        {me.sections.includes("themes") && (
+          <div className="min-w-0">
+            <Later title="Active themes">
+              <ActiveThemes />
+            </Later>
+          </div>
+        )}
+        {me.sections.includes("calls") && (
+          <div className="min-w-0">
+            <Later title="Calls due next">
+              <CallsMaturing />
+            </Later>
+          </div>
+        )}
       </div>
     </div>
   );

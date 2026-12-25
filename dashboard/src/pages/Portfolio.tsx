@@ -5,9 +5,10 @@ import { portfolioPositionsQuery, strategiesQuery } from "../api/queries";
 import type { PortfolioSearch, PortfolioTab } from "../router";
 import { canControl } from "../shell/controls";
 import { useMe } from "../shell/MeContext";
-import { EmptyState, ErrorState, Panel, Segmented, SkeletonRows, TabPanel, Tabs } from "../ui";
+import { EmptyState, ErrorState, PageHeader, Panel, Segmented, SkeletonRows, TabPanel, Tabs } from "../ui";
 import { Allocation } from "./portfolio/Allocation";
 import { Blotter } from "./portfolio/Blotter";
+import { useStrategyName } from "./portfolio/names";
 import { Overview } from "./portfolio/Overview";
 import { RiskLimits } from "./portfolio/RiskLimits";
 import { PositionsGrid } from "./shared/PositionsGrid";
@@ -21,9 +22,10 @@ const GROUPS = [
 ] as const;
 
 function Positions({ group, onGroup }: { group: NonNullable<PortfolioSearch["group"]>; onGroup: (group: NonNullable<PortfolioSearch["group"]>) => void }) {
+  const nameOf = useStrategyName();
   const { data, error, isPending, refetch } = useQuery(portfolioPositionsQuery(group));
   return (
-    <Panel title="Positions" meta={data ? `${data.count} open` : undefined} actions={<Segmented label="Group by" value={group} onChange={onGroup} options={GROUPS} />} flush>
+    <Panel title="Open positions" meta={data ? String(data.count) : undefined} hint="Select a row to see why we hold it; the arrow shows quantity, fees and the first purchase." actions={<Segmented label="Group by" value={group} onChange={onGroup} options={GROUPS} />} flush>
       {isPending && (
         <div className="p-pad">
           <SkeletonRows rows={8} label="Loading positions" />
@@ -34,7 +36,7 @@ function Positions({ group, onGroup }: { group: NonNullable<PortfolioSearch["gro
           <ErrorState compact explanation={explainError(error, "Positions")} onRetry={() => void refetch()} />
         </div>
       )}
-      {data && <PositionsGrid data={data} withStrategy={group !== "strategy"} />}
+      {data && <PositionsGrid data={data} withStrategy={group !== "strategy"} nameOf={nameOf} />}
     </Panel>
   );
 }
@@ -62,17 +64,17 @@ export default function Portfolio() {
     { value: "overview", label: "Overview" },
     ...(positions ? [{ value: "positions" as const, label: "Positions" }] : []),
     { value: "allocation", label: "Allocation" },
-    ...(positions ? [{ value: "blotter" as const, label: "Blotter" }] : []),
+    ...(positions ? [{ value: "blotter" as const, label: "Orders and fills" }] : []),
     ...(owner ? [{ value: "limits" as const, label: "Risk limits" }] : []),
   ];
   const tab = tabs.some((entry) => entry.value === search.tab) ? search.tab! : "overview";
 
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <h1 className="m-0 text-title font-semibold">Portfolio</h1>
+      <PageHeader title="Portfolio" lead="What the paper book holds, how it has done, and how its money is divided." />
       <Tabs label="Portfolio sections" value={tab} onValueChange={(value) => set({ tab: value as PortfolioTab }, false)} tabs={tabs}>
         <TabPanel value="overview">
-          <Overview range={search.range ?? "3m"} onRange={(range) => set({ range })} by={search.by ?? "strategy"} onBy={(by) => set({ by })} />
+          <Overview range={search.range ?? "3m"} onRange={(range) => set({ range })} by={search.by ?? "strategy"} onBy={(by) => set({ by })} onPositions={positions ? () => set({ tab: "positions" }, false) : undefined} />
         </TabPanel>
         <TabPanel value="positions">
           <Positions group={search.group ?? "strategy"} onGroup={(group) => set({ group })} />
@@ -84,7 +86,7 @@ export default function Portfolio() {
           <Blotter
             kind={search.blotter ?? "orders"}
             filters={{ strategy: search.strategy, symbol: search.symbol, status: search.status }}
-            strategies={(board.data ?? []).map((row) => row.key)}
+            strategies={board.data ?? []}
             onKind={(blotter) => set({ blotter })}
             onFilters={(filters) => set({ strategy: filters.strategy, symbol: filters.symbol, status: filters.status })}
           />

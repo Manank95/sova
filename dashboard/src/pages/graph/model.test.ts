@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { gedge, gnode, hood } from "../../test/graphFixtures";
 import { computeLayout } from "./layout";
 import { runLayout } from "./layoutJob";
-import { buildGraph, canvasLabel, COMMUNITY_COLOURS, communitySlots, edgesOf, layoutInput, truncationWords, withheldWords } from "./model";
+import { buildGraph, CANVAS_LABEL, canvasLabel, COMMUNITY_COLOURS, communitySlots, edgesOf, layoutInput, truncationWords, withheldWords } from "./model";
 
 describe("building the graph from the API", () => {
   it("keeps to the stated caps, never draws a dangling or repeated edge, and marks inferred edges dashed", () => {
@@ -31,14 +31,14 @@ describe("building the graph from the API", () => {
     expect(canvasLabel(gnode("event:x", { label: "\u2068a\u2069\u200Bb\u00ADc\uFEFF" }))).toBe("abc");
     expect(canvasLabel(gnode("event:x", { label: "line one\r\nline\ttwo\u2028three\u0000" }))).toBe("line one line two three");
     expect(canvasLabel(gnode("event:x", { label: "buy now", needs_human_review: true }))).toBe("\u2691 flagged: buy now");
-    expect(canvasLabel(gnode("event:x", { label: "W".repeat(200) }))).toBe(`${"W".repeat(59)}\u2026`);
+    expect(canvasLabel(gnode("event:x", { label: "W".repeat(200) }))).toBe(`${"W".repeat(CANVAS_LABEL - 1)}\u2026`);
     // A pair of surrogates straddling the cut stays whole; a lone one is dropped.
-    const cut = canvasLabel(gnode("event:x", { label: `${"x".repeat(58)}\u{1F600}\u{1F600}\u{1F600}` }));
-    expect(cut).toBe(`${"x".repeat(58)}\u{1F600}\u2026`);
+    const cut = canvasLabel(gnode("event:x", { label: `${"x".repeat(CANVAS_LABEL - 2)}\u{1F600}\u{1F600}\u{1F600}` }));
+    expect(cut).toBe(`${"x".repeat(CANVAS_LABEL - 2)}\u{1F600}\u2026`);
     expect(/[\uD800-\uDFFF]/.test(cut.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""))).toBe(false);
     expect(canvasLabel(gnode("event:x", { label: "a\uD83Db" }))).toBe("ab");
-    // Sixty code points fit as they are, whatever their length in UTF-16.
-    expect(canvasLabel(gnode("event:x", { label: "\u{1F600}".repeat(60) }))).toBe("\u{1F600}".repeat(60));
+    // That many code points fit as they are, whatever their length in UTF-16.
+    expect(canvasLabel(gnode("event:x", { label: "\u{1F600}".repeat(CANVAS_LABEL) }))).toBe("\u{1F600}".repeat(CANVAS_LABEL));
   });
 
   it("colours communities by size in a fixed order and folds the rest into the muted ink", () => {

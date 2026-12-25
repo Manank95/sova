@@ -11,6 +11,7 @@ import type { PaletteGroup, PaletteItem } from "../ui/CommandPalette";
 import { useChainParam } from "./audit/chainRef";
 import { useChatUi } from "./chat/ChatUi";
 import { canControl, useStrategyAction, type StrategyActionKind } from "./controls";
+import { intelPagesFor, type IntelPage } from "../pages/intel/sections";
 import { useMe } from "./MeContext";
 import { destinationsFor } from "./nav";
 import { hitTarget, KIND_LABEL, matchesLocal, MIN_SEARCH, parseQuery, SEARCH_DEBOUNCE_MS, useDebounced, type HitTarget } from "./search";
@@ -25,28 +26,37 @@ interface PaletteProps {
 }
 
 const KIND_ICON: Partial<Record<SearchKind, IconName>> = {
-  instrument: "portfolio",
+  instrument: "candles",
   strategy: "strategies",
-  prediction: "intelligence",
-  event: "reports",
-  theme: "intelligence",
+  entity: "graph",
+  prediction: "calls",
+  event: "news",
+  theme: "themes",
   report: "reports",
-  source: "reports",
-  agent: "intelligence",
-  job: "operations",
+  source: "book",
+  agent: "bot",
+  job: "clock",
   memory: "review",
-  skill: "review",
+  skill: "spark",
   proposal: "review",
-  audit: "operations",
+  audit: "history",
 };
 
 /** The Display axes the palette offers besides the mode switch (plan §7.4: the switcher is
- * "also reachable from search"). Corners and the ticker stay on the Display page. */
+ * "also reachable from search"). Corners stay on the Display page. */
 const DISPLAY_AXES = [
   { axis: "palette", word: "Palette", keywords: ["colour", "color", "theme", "display"] },
   { axis: "font", word: "Fonts", keywords: ["font", "typeface", "type", "display"] },
   { axis: "density", word: "Density", keywords: ["rows", "spacing", "compact", "comfortable", "display"] },
 ] as const satisfies readonly { axis: keyof Theme; word: string; keywords: string[] }[];
+
+const INTEL_WORDS: Record<IntelPage["id"], string[]> = {
+  calls: ["predictions", "forecasts", "accuracy"],
+  themes: ["trends", "topics"],
+  news: ["events", "headlines", "sources"],
+  graph: ["network", "entities", "links", "relations"],
+  map: ["world", "globe", "countries", "heat", "geography"],
+};
 
 const SCOPE_NOTE = {
   all: "Type > for pages and actions, $ for instruments, # for themes.",
@@ -82,7 +92,7 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
 
   // "View as" needs the list of people; only an owner who is not already previewing asks.
   const people = useQuery({ ...usersQuery, enabled: owner });
-  const destinations = useMemo(() => destinationsFor(me), [me]);
+  const destinations = useMemo(() => destinationsFor(me).filter((destination) => destination.id !== "intelligence"), [me]);
   const nextMode = theme.mode === "night" ? "day" : "night";
   const targets = new Map<string, HitTarget>();
 
@@ -93,10 +103,8 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
       label: destination.id === "settings" ? "Display settings" : destination.label,
       icon: destination.icon,
     }));
-    if (me.sections.includes("portfolio")) pages.push({ value: "goto:allocation", label: "Allocation", keywords: ["target", "bounds", "capital", "portfolio"], icon: "portfolio" });
-    // M6: the graph and the map, each with the sections that unlock it (intel/sections.ts).
-    if (["news", "themes", "calls"].some((section) => me.sections.includes(section))) pages.push({ value: "goto:graph", label: "Open graph", keywords: ["network", "entities", "links", "relations"], icon: "intelligence" });
-    if (["news", "themes", "performance"].some((section) => me.sections.includes(section))) pages.push({ value: "goto:map", label: "Open map", keywords: ["world", "countries", "heat", "geography"], icon: "intelligence" });
+    if (me.sections.includes("portfolio")) pages.push({ value: "goto:allocation", label: "Allocation", keywords: ["target", "bounds", "capital", "portfolio"], icon: "scale" });
+    for (const page of intelPagesFor(me)) pages.push({ value: `goto:${page.id}`, label: page.label, keywords: ["intelligence", ...INTEL_WORDS[page.id]], icon: page.id });
     if (chat.available) pages.push({ value: "goto:chat", label: "Chat history", keywords: ["conversations", "assistant", "ask"], icon: "chat" });
     // A Display choice is saved to the viewer's own account; while someone is previewed it
     // cannot be, so the entries are listed but do not run, and say why.
@@ -172,8 +180,6 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
     else if (target?.type === "job") void navigate({ to: "/ops", search: { tab: "jobs", job: target.key } });
     else if (target?.type === "audit") void navigate({ to: "/ops", search: { tab: "audit", id: target.id, row: target.id } });
     else if (target?.type === "review") void navigate({ to: "/review", search: { tab: target.tab === "waiting" ? undefined : target.tab } });
-    else if (value === "goto:graph") void navigate({ to: "/graph", search: {} });
-    else if (value === "goto:map") void navigate({ to: "/map", search: {} });
     else if (value === "action:mode") setTheme({ mode: nextMode });
     else if (value.startsWith("display:")) {
       const [, axis, choice] = value.split(":");
@@ -188,7 +194,7 @@ function PaletteBody({ onOpenChange }: Pick<PaletteProps, "onOpenChange">) {
       const [, kind, ...key] = value.split(":");
       act({ kind: kind as StrategyActionKind, key: key.join(":") });
     } else {
-      const page = destinations.find((destination) => `page:${destination.id}` === value);
+      const page = destinations.find((destination) => `page:${destination.id}` === value) ?? intelPagesFor(me).find((entry) => `goto:${entry.id}` === value);
       if (page) void navigate({ to: page.to });
     }
   };

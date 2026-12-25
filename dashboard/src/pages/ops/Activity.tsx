@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
+import { useState } from "react";
 import { explainError } from "../../api/errors";
 import { opsActivityQuery } from "../../api/ops";
 import type { ActivityItem, ActivityKind } from "../../api/types";
@@ -7,7 +8,8 @@ import { formatRelative, formatStamp, humanize } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
 import { ACTIVITY_GROUPS } from "../../router";
 import { chainRefOf, useChainParam } from "../../shell/audit/chainRef";
-import { EmptyState, ErrorState, InjectionFlag, Panel, SelectField, SkeletonRows, Untrusted } from "../../ui";
+import { Button, Disclosure, EmptyState, ErrorState, InjectionFlag, Panel, SelectField, SkeletonRows, Untrusted } from "../../ui";
+import { capital } from "../portfolio/names";
 import { ReadAgain } from "./parts";
 
 const route = getRouteApi("/ops");
@@ -37,21 +39,25 @@ const OPTIONS = [{ value: "", label: "Everything" }, ...ACTIVITY_GROUPS.map((gro
  * repeats the kind's own word (approved, rejected), so it is not shown. */
 const OWN_STATUS: ReadonlySet<ActivityKind> = new Set<ActivityKind>(["run.finished", "run.failed", "prediction.scored"]);
 
+/** A detail past this many characters opens on a click. */
+const LONG = 160;
+/** Items drawn at first and added by each "Show more". */
+const PAGE = 50;
+
 function Entry({ item, now }: { item: ActivityItem; now: number }) {
   const chain = useChainParam();
   const target = chainRefOf(item.refs);
   const flagId = `ops-activity-flag-${item.id}`;
   return (
-    <li data-kind={item.kind} className="grid grid-cols-1 gap-x-3 gap-y-0.5 px-pad py-1.5 sm:grid-cols-[11rem_minmax(0,1fr)]">
-      <span className="flex flex-wrap gap-x-2 font-data text-data text-muted sm:flex-col">
-        <time dateTime={item.at}>{formatStamp(item.at)}</time>
-        <span>{formatRelative(item.at, now)}</span>
+    <li data-kind={item.kind} className="grid grid-cols-1 gap-x-6 gap-y-0.5 px-pad py-2.5 sm:grid-cols-[6.5rem_11rem_minmax(0,1fr)_auto]">
+      <time dateTime={item.at} title={`${formatStamp(item.at)} your time`} className="text-data text-muted">
+        {formatRelative(item.at, now)}
+      </time>
+      <span className="text-data text-muted">
+        {capital(humanize(item.kind))}
+        {item.status && OWN_STATUS.has(item.kind) ? `, ${item.status}` : ""}
       </span>
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-data text-data text-muted">
-          {humanize(item.kind)}
-          {item.status && OWN_STATUS.has(item.kind) ? `, ${item.status}` : ""}
-        </span>
         {/* A title or detail can quote a fetched headline: text only, and a flagged one says so. */}
         <span className="text-ui [overflow-wrap:anywhere]">
           <Untrusted>{item.title}</Untrusted>
@@ -62,19 +68,26 @@ function Entry({ item, now }: { item: ActivityItem; now: number }) {
             </>
           )}
         </span>
-        {item.detail && (
-          <span className="text-data text-muted [overflow-wrap:anywhere]">
-            <Untrusted>{item.detail}</Untrusted>
-          </span>
-        )}
-        {target && (
-          <span>
-            <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-describedby={item.needs_human_review ? flagId : undefined} className="inline-flex min-h-6 items-center text-data text-accent underline underline-offset-2">
-              Show the audit chain
-            </button>
-          </span>
-        )}
+        {item.detail &&
+          (item.detail.length > LONG ? (
+            <Disclosure summary="More">
+              <span className="text-data text-muted [overflow-wrap:anywhere]">
+                <Untrusted>{item.detail}</Untrusted>
+              </span>
+            </Disclosure>
+          ) : (
+            <span className="text-data text-muted [overflow-wrap:anywhere]">
+              <Untrusted>{item.detail}</Untrusted>
+            </span>
+          ))}
       </span>
+      {target && (
+        <span>
+          <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-describedby={item.needs_human_review ? flagId : undefined} className="inline-flex min-h-6 items-center text-data underline decoration-line underline-offset-4 hover:decoration-text">
+            Show the audit chain
+          </button>
+        </span>
+      )}
     </li>
   );
 }
@@ -90,9 +103,10 @@ export default function Activity() {
   const navigate = route.useNavigate();
   const feed = useQuery(opsActivityQuery(kinds ? GROUP_KINDS[kinds].join(",") : undefined));
   // The feed answers oldest first; a log is read newest first.
+  const [limit, setLimit] = useState(PAGE);
   const items = feed.data ? [...feed.data.items].reverse() : [];
   return (
-    <div className="flex flex-col gap-gap">
+    <div className="flex animate-rise-in flex-col gap-gap">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:gap-3">
         <div className="w-full sm:max-w-xs">
           <SelectField label="Show" value={kinds ?? ""} onChange={(value) => void navigate({ search: (previous) => ({ ...previous, kinds: (value || undefined) as Group | undefined }), replace: true })} options={OPTIONS} />
@@ -106,7 +120,7 @@ export default function Activity() {
       {feed.isPending && <SkeletonRows rows={8} label="Loading the activity" />}
       {feed.error && <ErrorState explanation={explainError(feed.error, "The activity")} onRetry={() => void feed.refetch()} />}
       {feed.data && (
-        <Panel title="Activity" meta={`${kinds ? GROUP_LABEL[kinds] : "everything"}; times are your time`} flush>
+        <Panel title="Activity" meta={kinds ? GROUP_LABEL[kinds] : "everything"} flush>
           {items.length === 0 ? (
             <div className="p-pad">
               <EmptyState compact title={kinds ? "Nothing of this kind in the last 24 hours" : "Nothing happened in the last 24 hours"}>
@@ -115,10 +129,16 @@ export default function Activity() {
             </div>
           ) : (
             <ol className="m-0 list-none divide-y divide-line p-0">
-              {items.map((item) => (
+              {items.slice(0, limit).map((item) => (
                 <Entry key={item.id} item={item} now={now} />
               ))}
             </ol>
+          )}
+          {items.length > limit && (
+            <div className="flex items-center gap-3 border-t border-line px-pad py-2 text-data text-muted">
+              <Button onClick={() => setLimit((current) => current + PAGE)}>Show more</Button>
+              {limit} of {items.length} shown
+            </div>
           )}
         </Panel>
       )}

@@ -1,4 +1,4 @@
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, vi } from "vitest";
 
@@ -47,6 +47,9 @@ vi.stubGlobal(
   },
 );
 
+// jsdom has no pointer capture or scrollIntoView; the select list uses both.
+Object.assign(Element.prototype, { hasPointerCapture: () => false, setPointerCapture: () => undefined, releasePointerCapture: () => undefined, scrollIntoView: () => undefined });
+
 // jsdom does not scroll; the router's scroll restoration calls this on every navigation.
 vi.stubGlobal("scrollTo", () => undefined);
 
@@ -57,3 +60,7 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
+
+// Dialogs, charts and the Markdown renderer load on demand; on a busy machine the first load of
+// a chunk takes longer than the default second.
+configure({ asyncUtilTimeout: 5000 });

@@ -1,5 +1,6 @@
 import Graph from "graphology";
 import type { GraphEdge, GraphNeighborhood, GraphNode, GraphNodeType } from "../../api/types";
+import { toRgb, tokenReader } from "../map/look";
 import type { LayoutInput } from "./layout";
 
 // The graph explorer's data side (M6): the API's ego network as a graphology graph, the
@@ -14,8 +15,16 @@ export const SHAPES: Record<GraphNodeType, "circle" | "square" | "diamond" | "tr
   prediction: "triangle",
 };
 
-export const TYPE_LABEL: Record<GraphNodeType, string> = { event: "Event", entity: "Entity", theme: "Theme", prediction: "Call" };
-export const TYPE_PLURAL: Record<GraphNodeType, string> = { event: "events", entity: "entities", theme: "themes", prediction: "calls" };
+/** In the order the legend and the start page list them. */
+export const NODE_TYPES = ["theme", "event", "entity", "prediction"] as const satisfies readonly GraphNodeType[];
+export const TYPE_LABEL: Record<GraphNodeType, string> = { event: "Story", entity: "Name", theme: "Theme", prediction: "Call" };
+export const TYPE_PLURAL: Record<GraphNodeType, string> = { event: "stories", entity: "names", theme: "themes", prediction: "calls" };
+export const TYPE_MEANS: Record<GraphNodeType, string> = {
+  theme: "Several stories about one development",
+  event: "One piece of news",
+  entity: "A company, country, commodity or person",
+  prediction: "A prediction the desk wrote down, to be scored later",
+};
 
 /** How many communities get a colour of their own; the rest share the muted ink. */
 export const COMMUNITY_COLOURS = 6;
@@ -53,7 +62,7 @@ export interface EdgeAttributes {
  * direction overrides and isolates, zero-width joiners, soft hyphens) and unpaired surrogates
  * are removed, control characters and line separators become a space, and the text is cut by
  * code point, never through a surrogate pair. A flagged headline is marked. */
-export const CANVAS_LABEL = 60;
+export const CANVAS_LABEL = 36;
 
 export function canvasLabel(node: GraphNode): string {
   const clean = node.label
@@ -197,7 +206,10 @@ export function communityToken(communities: Record<string, number> | null, slots
 export interface Ink {
   text: string;
   muted: string;
-  line: string;
+  /** Links at rest: seen, but behind the nodes. */
+  quiet: string;
+  /** What steps back while something else is looked at. */
+  faint: string;
   bg: string;
   surface: string;
   signal: string;
@@ -205,14 +217,16 @@ export interface Ink {
   font: string;
 }
 
-/** The canvas cannot read CSS variables, so their values are read once per theme. */
+/** WebGL cannot read CSS variables, so their values are read once per theme. */
 export function readInk(root: HTMLElement = document.documentElement): Ink {
   const style = getComputedStyle(root);
   const token = (name: string) => style.getPropertyValue(name).trim();
+  const colour = tokenReader();
   return {
     text: token("--sv-text"),
     muted: token("--sv-muted"),
-    line: token("--sv-line"),
+    quiet: toRgb(colour("color-mix(in oklab, var(--sv-muted) 50%, var(--sv-surface))")),
+    faint: toRgb(colour("color-mix(in oklab, var(--sv-muted) 22%, var(--sv-surface))")),
     bg: token("--sv-bg"),
     surface: token("--sv-surface"),
     signal: token("--sv-signal"),
@@ -229,13 +243,13 @@ export function paint(graph: Graph<NodeAttributes, EdgeAttributes>, communities:
     const slot = slots.get(community) ?? -1;
     graph.mergeNodeAttributes(key, { community, color: slot >= 0 ? ink.cats[slot] || ink.muted : ink.muted });
   });
-  // Links in the muted ink, so the nodes carry the colour; the dash pattern tells inferred
+  // Links in a quiet ink, so the nodes carry the colour; the dash pattern tells inferred
   // from computed, and hovering a node draws its own links in the text ink.
   graph.forEachEdge((key, attrs) => {
     graph.mergeEdgeAttributes(key, {
-      color: ink.muted,
+      color: ink.quiet,
       // A computed edge is one solid stroke; an inferred one is dashes over nothing.
-      solidColor: attrs.inferred ? TRANSPARENT : ink.muted,
+      solidColor: attrs.inferred ? TRANSPARENT : ink.quiet,
     });
   });
 }

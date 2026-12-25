@@ -11,8 +11,8 @@ describe("horizonText", () => {
   });
 
   it("says how long an open call has been past its horizon instead of counting below zero", () => {
-    expect(horizonText("2026-12-20T09:50:00Z", NOW)).toBe("2h 10m past its horizon");
-    expect(horizonText("2026-12-18T12:00:00Z", NOW)).toBe("2d 0h past its horizon");
-    expect(horizonText("2026-12-20T12:00:00Z", NOW)).toBe("at its horizon now");
+    expect(horizonText("2026-12-20T09:50:00Z", NOW)).toBe("was due 2h 10m ago");
+    expect(horizonText("2026-12-18T12:00:00Z", NOW)).toBe("was due 2d 0h ago");
+    expect(horizonText("2026-12-20T12:00:00Z", NOW)).toBe("due now");
   });
 });

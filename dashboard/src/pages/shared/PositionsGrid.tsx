@@ -2,7 +2,8 @@ import { Link } from "@tanstack/react-router";
 import type { Money, PositionGroup, PositionRow, PositionsOut } from "../../api/types";
 import { currencySymbol, formatExchangeTime, formatPrice, formatQuantity, formatShortStamp24 } from "../../lib/format";
 import { useChainParam } from "../../shell/audit/chainRef";
-import { EmptyState, GroupedTable, Icon, MoneyText, Pct, type Column } from "../../ui";
+import { EmptyState, Icon, MoneyText, Pct, Stat, type Column } from "../../ui";
+import { ExpandableGroups } from "./ExpandableGroups";
 
 /** A per-unit price in the instrument currency. Prices are market data: never hidden. */
 function Price({ value }: { value: Money }) {
@@ -46,45 +47,47 @@ function Instrument({ row }: { row: PositionRow }) {
   );
 }
 
-function Filled({ row }: { row: PositionRow }) {
-  if (!row.opened_at) return null;
+/** What the columns leave out: how much is held, what it cost, and how it was converted. */
+function Detail({ row, base }: { row: PositionRow; base: string }) {
   return (
-    <span className="flex flex-col whitespace-nowrap">
-      <time dateTime={row.opened_at}>{formatExchangeTime(row.opened_at, row.exchange_tz)}</time>
-      <span className="text-muted">{formatShortStamp24(row.opened_at)} your time</span>
-    </span>
+    <dl className="m-0 flex flex-wrap gap-x-10 gap-y-3">
+      <Stat label="Quantity">{row.quantity === null ? <MoneyText value={{ amount: null, currency: row.currency }} /> : formatQuantity(row.quantity)}</Stat>
+      {row.opened_at && (
+        <Stat label="First bought" sub={`${formatShortStamp24(row.opened_at)} your time`}>
+          <time dateTime={row.opened_at}>{formatExchangeTime(row.opened_at, row.exchange_tz)}</time>
+        </Stat>
+      )}
+      <Stat label="Fees">
+        <MoneyText value={row.fees} digits={2} />
+      </Stat>
+      {row.currency !== base && (
+        <Stat label="Exchange rate" sub={row.fx_note}>
+          {row.fx_rate === null || Number(row.fx_rate) === 0 ? "no rate" : `1 ${base} = ${(1 / Number(row.fx_rate)).toFixed(2)} ${row.currency}`}
+        </Stat>
+      )}
+    </dl>
   );
 }
 
-function Fx({ row, base }: { row: PositionRow; base: string }) {
-  if (row.currency === base) return null;
-  return (
-    <span className="flex flex-col">
-      <span className="whitespace-nowrap">{row.fx_rate === null || Number(row.fx_rate) === 0 ? "no rate" : `1 ${base} = ${(1 / Number(row.fx_rate)).toFixed(2)} ${row.currency}`}</span>
-      <span className="max-w-44 text-muted">{row.fx_note}</span>
-    </span>
-  );
-}
-
-function columns(base: string, withStrategy: boolean): Column<PositionRow>[] {
+function columns(base: string, withStrategy: boolean, nameOf: (key: string) => string): Column<PositionRow>[] {
   const out: Column<PositionRow>[] = [
-    { id: "instrument", header: "Instrument", primary: true, cell: (row) => <Instrument row={row} /> },
-    { id: "quantity", header: "Quantity", align: "right", cell: (row) => (row.quantity === null ? <MoneyText value={{ amount: null, currency: row.currency }} /> : formatQuantity(row.quantity)) },
-    { id: "cost", header: "Average cost", align: "right", cell: (row) => <Price value={row.avg_cost} /> },
+    { id: "instrument", header: "Position", primary: true, cell: (row) => <Instrument row={row} /> },
     {
       id: "last",
-      header: "Last",
+      header: "Price",
+      help: "The last stored price, with the average price paid under it, both in the currency it trades in.",
       align: "right",
       cell: (row) => (
-        <span className="flex flex-col items-end">
+        <span className="flex flex-col items-end whitespace-nowrap">
           <Price value={row.mark} />
-          {row.mark_source === "cost" && <span className="text-muted">no bar, at cost</span>}
+          <span className="text-muted">{row.mark_source === "cost" ? "no price yet, at cost" : <>paid <Price value={row.avg_cost} /></>}</span>
         </span>
       ),
     },
     {
       id: "return",
-      header: "Price return",
+      header: "Price change",
+      help: "How far the price has moved from the average price paid, in the currency it trades in.",
       primary: true,
       align: "right",
       cell: (row) => (
@@ -95,24 +98,18 @@ function columns(base: string, withStrategy: boolean): Column<PositionRow>[] {
       ),
     },
     { id: "value", header: "Value", primary: true, align: "right", cell: (row) => <Both native={row.value} base={row.value_base} /> },
-    { id: "weight", header: "Weight", align: "right", cell: (row) => <Pct value={row.weight_pct} digits={2} /> },
-    { id: "pnl", header: "Unrealised P&L", align: "right", cell: (row) => <Both native={row.unrealized} base={row.unrealized_base} signed /> },
-    { id: "fees", header: "Fees", align: "right", cell: (row) => <MoneyText value={row.fees} digits={2} /> },
-    // The two widest and least-read columns leave a narrow table (beside the docked chat at
-    // 1440 px) so Value and P&L stay in view; the rate is still in the notes under the table
-    // and in the row's audit chain, and a phone card keeps both behind "More".
-    { id: "fx", header: "FX rate", className: "hidden @min-[66rem]:table-cell", cell: (row) => <Fx row={row} base={base} /> },
-    { id: "filled", header: "First fill", className: "hidden @min-[66rem]:table-cell", cell: (row) => <Filled row={row} /> },
+    { id: "pnl", header: "Profit or loss", help: "Not yet realised: what closing the position at the last price would add or take away.", align: "right", cell: (row) => <Both native={row.unrealized} base={row.unrealized_base} signed /> },
+    { id: "weight", header: "Share of book", align: "right", cell: (row) => <Pct value={row.weight_pct} digits={2} /> },
   ];
-  if (withStrategy) out.splice(1, 0, { id: "strategy", header: "Strategy", cell: (row) => row.strategy ?? <span className="text-muted">manual</span> });
+  if (withStrategy) out.splice(1, 0, { id: "strategy", header: "Strategy", cell: (row) => (row.strategy ? <span title={row.strategy}>{nameOf(row.strategy)}</span> : <span className="text-muted">manual</span>) });
   return out;
 }
 
-function GroupHeader({ group, base }: { group: PositionGroup; base: string }) {
+function GroupHeader({ group, base, name }: { group: PositionGroup; base: string; name: string }) {
   const native = group.currency && group.currency !== base && group.value && group.unrealized;
   return (
     <span className="flex flex-wrap items-baseline gap-x-5 gap-y-0.5">
-      <span className="font-ui text-ui font-semibold">{group.label}</span>
+      <span className="font-ui text-ui font-semibold" title={group.key}>{name}</span>
       <span className="text-muted">{group.count === 1 ? "1 position" : `${group.count} positions`}</span>
       {native && (
         <span>
@@ -120,12 +117,12 @@ function GroupHeader({ group, base }: { group: PositionGroup; base: string }) {
         </span>
       )}
       <span>
-        {native && "≈ "}
+        {native && "\u2248 "}
         <MoneyText value={group.value_base} /> <MoneyText value={group.unrealized_base} signed />
       </span>
       {typeof group.weight_pct === "number" && (
         <span className="text-muted">
-          <Pct value={group.weight_pct} digits={2} /> of equity
+          <Pct value={group.weight_pct} digits={2} /> of the book
         </span>
       )}
     </span>
@@ -136,15 +133,20 @@ interface PositionsGridProps {
   data: PositionsOut;
   /** Show the strategy column (off when the rows are already grouped by, or belong to, one). */
   withStrategy: boolean;
+  /** A strategy's readable name for its key; the key itself by default. */
+  nameOf?: (key: string) => string;
 }
 
+const same = (key: string) => key;
+
 /**
- * Holdings, native side first (plan §7.3): quantity, average cost, last price and the price
- * return are in the instrument's currency; value and P&L show that currency and the base
- * currency beside it; the fill is stamped in exchange time with the viewer's time under it.
- * There is no FX-effect column: the ledger is constant-currency. A row opens its audit chain.
+ * Holdings, native side first (plan §7.3): the price, the price paid and the change are in the
+ * instrument's currency; value and profit show that currency with the base currency under it.
+ * The arrow opens quantity, first purchase (exchange time with the viewer's under it), fees
+ * and the exchange rate. There is no FX-effect figure: the ledger is constant-currency. A row
+ * opens its audit chain.
  */
-export function PositionsGrid({ data, withStrategy }: PositionsGridProps) {
+export function PositionsGrid({ data, withStrategy, nameOf = same }: PositionsGridProps) {
   const chain = useChainParam();
   const notes = data.notes ?? [];
   if (data.count === 0) {
@@ -158,10 +160,12 @@ export function PositionsGrid({ data, withStrategy }: PositionsGridProps) {
   }
   return (
     <>
-      <GroupedTable
+      <ExpandableGroups
         label="Positions"
-        columns={columns(data.base_currency, withStrategy)}
-        groups={data.groups.map((group) => ({ key: group.key, header: <GroupHeader group={group} base={data.base_currency} />, rows: group.rows }))}
+        columns={columns(data.base_currency, withStrategy, nameOf)}
+        groups={data.groups.map((group) => ({ key: group.key, header: <GroupHeader group={group} base={data.base_currency} name={data.group === "strategy" && group.label === group.key ? nameOf(group.key) : group.key === "all" ? "All positions" : group.label} />, rows: group.rows }))}
+        expand={(row) => <Detail row={row} base={data.base_currency} />}
+        expandLabel="quantity, fees and first purchase"
         rowKey={(row) => row.id}
         onRowClick={(row) => chain.open("position", row.id)}
         rowActionLabel="Show why we hold this"

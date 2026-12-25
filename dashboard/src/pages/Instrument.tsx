@@ -8,7 +8,8 @@ import type { BarInterval, BarsOut, InstrumentDetail } from "../api/types";
 import { exchangeDay, formatPrice, formatQuantity, formatStamp, humanize } from "../lib/format";
 import { useChainParam } from "../shell/audit/chainRef";
 import { useMe } from "../shell/MeContext";
-import { EmptyState, ErrorState, Icon, MoneyText, Panel, Segmented, Skeleton, SkeletonRows, Stat } from "../ui";
+import { Badge, Disclosure, EmptyState, ErrorState, Icon, MoneyText, PageHeader, Panel, Segmented, Skeleton, SkeletonRows, StatTile, TileRow } from "../ui";
+import { capital, useStrategyName } from "./portfolio/names";
 import { TimeChart, type ChartSeries } from "../ui/lazy";
 
 const route = getRouteApi("/instruments/$symbol");
@@ -42,19 +43,20 @@ function seriesOf(data: BarsOut): ChartSeries[] {
       kind: "candles",
       unit: "price",
       candles: data.bars.map((bar) => ({ t: at(bar.t), open: bar.open, high: bar.high, low: bar.low, close: bar.close })),
-      markers: data.markers.map((marker) => ({ t: at(marker.t), side: marker.side === "sell" ? "sell" : "buy", text: marker.side === "sell" ? "sold" : "bought" })),
+      markers: data.markers.map((marker) => ({ t: at(marker.t), side: marker.side === "sell" ? "sell" : "buy" })),
     },
   ];
 }
 
 function Price({ detail, interval, range, onInterval, onRange }: { detail: InstrumentDetail; interval: BarInterval; range: string; onInterval: (interval: BarInterval) => void; onRange: (range: string) => void }) {
   const chain = useChainParam();
+  const nameOf = useStrategyName();
   const { data, error, isPending, refetch } = useQuery(instrumentBarsQuery(detail.symbol, detail.exchange, interval, range));
   const series = useMemo(() => (data ? seriesOf(data) : []), [data]);
   const markers = data?.markers ?? [];
   return (
     <Panel
-      title="Price, with our fills"
+      title="Price and our trades"
       meta={`${detail.currency}${interval === "1d" ? ", exchange days" : ", your time"}`}
       actions={
         <>
@@ -66,7 +68,7 @@ function Price({ detail, interval, range, onInterval, onRange }: { detail: Instr
       {isPending && (
         <div role="status">
           <span className="sr-only">Loading prices</span>
-          <Skeleton className="h-80 w-full" />
+          <Skeleton className="h-[26rem] w-full" />
         </div>
       )}
       {error && <ErrorState compact explanation={explainError(error, "The price history")} onRetry={() => void refetch()} />}
@@ -77,7 +79,7 @@ function Price({ detail, interval, range, onInterval, onRange }: { detail: Instr
       )}
       {data && data.bars.length > 0 && (
         <>
-          <TimeChart label={`${detail.symbol} ${interval === "1d" ? "daily" : "5-minute"} price in ${detail.currency}, ${data.bars.length} bars, ${markers.length} of our fills marked`} series={series} intraday={interval === "5m"} height={360} />
+          <TimeChart label={`${detail.symbol} ${interval === "1d" ? "daily" : "5-minute"} price in ${detail.currency}, ${data.bars.length} bars, ${markers.length} of our fills marked`} series={series} intraday={interval === "5m"} height={416} />
           <p className="m-0 mt-1 text-data text-muted">An arrow under a bar is one of our buys; an arrow above a bar is one of our sells.</p>
         </>
       )}
@@ -88,31 +90,31 @@ function Price({ detail, interval, range, onInterval, onRange }: { detail: Instr
         </p>
       ))}
       {markers.length > 0 && (
-        <details className="mt-2 text-data">
-          <summary className="text-accent underline underline-offset-2">Our {markers.length} fills in this range</summary>
-          <ul className="m-0 mt-1 flex list-none flex-col p-0 font-data">
+        <Disclosure summary={markers.length === 1 ? "Our fill in this range" : `Our ${markers.length} fills in this range`} className="mt-3">
+          <ul className="m-0 flex list-none flex-col p-0 text-data">
             {markers.map((marker) => (
               <li key={marker.fill_id}>
-                <button type="button" onClick={() => chain.open("fill", marker.fill_id)} className="flex w-full flex-wrap gap-x-3 border-t border-line py-1 text-left hover:bg-raised">
-                  <span>{formatStamp(marker.t)}</span>
+                <button type="button" onClick={() => chain.open("fill", marker.fill_id)} title="Show what led to this fill" className="grid min-h-row w-full items-center gap-x-6 border-t border-line py-1.5 text-left hover:bg-raised sm:grid-cols-[12rem_14rem_minmax(0,1fr)]">
+                  <span className="text-muted">{formatStamp(marker.t)}</span>
                   <span>
-                    <span className="uppercase">{marker.side}</span> at {formatPrice(marker.price, detail.currency)}
+                    {marker.side === "sell" ? "Sold" : "Bought"}
+                    {marker.quantity !== null && ` ${formatQuantity(marker.quantity)}`} at {formatPrice(marker.price, detail.currency)}
                   </span>
-                  {marker.quantity !== null && <span>{formatQuantity(marker.quantity)} units</span>}
-                  <span className="text-muted">{marker.strategy ?? "manual"}</span>
+                  <span className="text-muted">{marker.strategy ? nameOf(marker.strategy) : "manual"}</span>
                 </button>
               </li>
             ))}
           </ul>
-        </details>
+        </Disclosure>
       )}
     </Panel>
   );
 }
 
 function Holdings({ detail }: { detail: InstrumentDetail }) {
+  const nameOf = useStrategyName();
   return (
-    <Panel title="Our holdings" meta={detail.holdings.length > 0 ? `${detail.holdings.length} ${detail.holdings.length === 1 ? "strategy" : "strategies"}` : undefined}>
+    <Panel title="Who holds it" meta={detail.holdings.length > 0 ? `${detail.holdings.length} ${detail.holdings.length === 1 ? "strategy" : "strategies"}` : undefined}>
       {detail.holdings.length === 0 ? (
         <EmptyState compact title="No strategy holds this now">
           Past fills, if any, are marked on the chart.
@@ -120,16 +122,19 @@ function Holdings({ detail }: { detail: InstrumentDetail }) {
       ) : (
         <ul className="m-0 list-none divide-y divide-line p-0">
           {detail.holdings.map((holding) => (
-            <li key={holding.strategy ?? "manual"} className="flex flex-wrap items-baseline justify-between gap-x-4 py-1.5 font-data text-data">
+            <li key={holding.strategy ?? "manual"} className="flex flex-col gap-1.5 py-3 text-data first:pt-0 last:pb-0">
               {holding.strategy ? (
-                <Link to="/strategies/$key" params={{ key: holding.strategy }} search={{ tab: "positions" }} className="font-ui text-ui text-accent underline underline-offset-2">
-                  {holding.strategy}
+                <Link to="/strategies/$key" params={{ key: holding.strategy }} search={{ tab: "positions" }} title={holding.strategy} className="text-ui font-semibold underline decoration-line underline-offset-4 hover:decoration-text">
+                  {nameOf(holding.strategy)}
                 </Link>
               ) : (
-                <span className="font-ui text-ui">Owner's manual bucket</span>
+                <span className="text-ui font-semibold">Owner's manual bucket</span>
               )}
-              <span>
-                {holding.quantity === null ? <MoneyText value={{ amount: null, currency: detail.currency }} /> : `${formatQuantity(holding.quantity)} units`}, <MoneyText value={holding.value_base} />, <MoneyText value={holding.unrealized_base} signed />
+              <span className="flex flex-wrap justify-between gap-x-4">
+                <span>
+                  <MoneyText value={holding.value_base} /> <span className="text-muted">in {holding.quantity === null ? <MoneyText value={{ amount: null, currency: detail.currency }} /> : formatQuantity(holding.quantity)} units</span>
+                </span>
+                <MoneyText value={holding.unrealized_base} signed />
               </span>
             </li>
           ))}
@@ -178,39 +183,46 @@ export default function Instrument() {
   const constraints = Object.entries(data.constraints);
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <header className="flex flex-col gap-gap rounded-panel border border-line bg-surface p-pad">
-        <div>
-          <h1 className="m-0 text-title font-semibold">
-            {data.symbol} <span className="text-ui font-normal text-muted">{data.name}</span>
-          </h1>
-          <p className="m-0 text-ui text-muted">
-            {data.exchange}, {data.market} market, {humanize(data.asset_class)}, priced in {data.currency}
-            {!data.is_active && ", no longer active"}
-          </p>
-        </div>
-        <dl className="m-0 flex flex-wrap gap-x-8 gap-y-2">
-          <Stat label="Last close" sub={data.last_bar_at ? `bar of ${exchangeDay(data.last_bar_at, data.exchange_tz)}` : undefined}>
-            {data.last_close?.amount ? formatPrice(Number(data.last_close.amount), data.last_close.currency) : <span className="text-muted">no bar stored</span>}
-          </Stat>
-          {data.open_calls !== null && <Stat label="Open calls">{data.open_calls}</Stat>}
-          {constraints.map(([name, value]) => (
-            <Stat key={name} label={humanize(name)}>
-              {typeof value === "object" ? JSON.stringify(value) : String(value)}
-            </Stat>
-          ))}
-        </dl>
-        {alternatives.length > 0 && (
-          <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-ui">
-            <span className="text-muted">This symbol is also listed as</span>
-            {alternatives.map((other) => (
-              <Link key={other.id} to="/instruments/$symbol" params={{ symbol: other.symbol }} search={{ exchange: other.exchange }} className="text-accent underline underline-offset-2">
-                {other.symbol} on {other.exchange}, {other.currency}
-              </Link>
-            ))}
-          </p>
+      <PageHeader
+        crumbs={[
+          { label: "Portfolio", to: "/portfolio" },
+          { label: "Positions", to: "/portfolio?tab=positions" },
+        ]}
+        title={data.symbol}
+        lead={data.name}
+        meta={
+          <>
+            <span>
+              {data.exchange}, {data.market} market
+            </span>
+            <span>{data.asset_class.length <= 3 ? data.asset_class.toUpperCase() : capital(humanize(data.asset_class))}</span>
+            <span>Priced in {data.currency}</span>
+            {!data.is_active && <Badge>no longer active</Badge>}
+          </>
+        }
+      />
+      <TileRow label="Key figures">
+        <StatTile label="Last close" sub={data.last_bar_at ? `on ${exchangeDay(data.last_bar_at, data.exchange_tz)}, exchange date` : undefined}>
+          {data.last_close?.amount ? formatPrice(Number(data.last_close.amount), data.last_close.currency) : <span className="text-ui font-normal text-muted">no price stored</span>}
+        </StatTile>
+        <StatTile label="Held by" sub={data.holdings.length === 0 ? "past trades are marked on the chart" : "listed under the chart"}>{data.holdings.length === 0 ? "nobody" : data.holdings.length === 1 ? "1 strategy" : `${data.holdings.length} strategies`}</StatTile>
+        {data.open_calls !== null && (
+          <StatTile label="Open calls" sub="predictions waiting for their date">
+            {data.open_calls}
+          </StatTile>
         )}
-      </header>
-      <div className="grid items-start gap-gap xl:grid-cols-[minmax(0,1fr)_24rem]">
+      </TileRow>
+      {alternatives.length > 0 && (
+        <p className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1 text-ui">
+          <span className="text-muted">Also listed as</span>
+          {alternatives.map((other) => (
+            <Link key={other.id} to="/instruments/$symbol" params={{ symbol: other.symbol }} search={{ exchange: other.exchange }} className="underline decoration-line underline-offset-4 hover:decoration-text">
+              {other.symbol} on {other.exchange}, {other.currency}
+            </Link>
+          ))}
+        </p>
+      )}
+      <div className="flex flex-col gap-gap">
         <Price
           detail={data}
           interval={interval}
@@ -218,7 +230,21 @@ export default function Instrument() {
           onInterval={(next) => void navigate({ search: (previous) => ({ ...previous, interval: next, range: undefined }), replace: true })}
           onRange={(next) => void navigate({ search: (previous) => ({ ...previous, range: next }), replace: true })}
         />
-        <Holdings detail={data} />
+        <div className={constraints.length > 0 ? "grid items-start gap-gap lg:grid-cols-2" : undefined}>
+          <Holdings detail={data} />
+          {constraints.length > 0 && (
+            <Panel title="Trading rules">
+              <dl className="m-0 flex flex-col gap-1.5 text-data">
+                {constraints.map(([name, value]) => (
+                  <div key={name} className="flex justify-between gap-4">
+                    <dt className="text-muted">{capital(humanize(name))}</dt>
+                    <dd className="m-0 min-w-0 text-right break-words">{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </Panel>
+          )}
+        </div>
       </div>
     </div>
   );

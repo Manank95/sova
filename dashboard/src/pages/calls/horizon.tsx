@@ -6,8 +6,8 @@ import { useNow } from "../../lib/useNow";
 export function horizonText(horizonEnd: string, now: number): string {
   const delta = new Date(horizonEnd).getTime() - now;
   if (delta >= 1000) return `in ${formatSpan(delta)}`;
-  if (delta > -1000) return "at its horizon now";
-  return `${formatSpan(-delta)} past its horizon`;
+  if (delta > -1000) return "due now";
+  return `was due ${formatSpan(-delta)} ago`;
 }
 
 /** An open call counts down live; any other shows when its horizon ended. */

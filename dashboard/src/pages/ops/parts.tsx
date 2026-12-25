@@ -34,20 +34,20 @@ export function RunStatus({ status }: { status: string }) {
   );
 }
 
-const CHECK: Record<string, { tone: Tone; shape: DotShape }> = {
-  OK: { tone: "gain", shape: "on" },
-  WARN: { tone: "signal", shape: "partial" },
-  FAIL: { tone: "fault", shape: "alert" },
-  SKIP: { tone: "neutral", shape: "idle" },
+const CHECK: Record<string, { word: string; tone: Tone; shape: DotShape }> = {
+  OK: { word: "Passed", tone: "gain", shape: "on" },
+  WARN: { word: "Warning", tone: "signal", shape: "partial" },
+  FAIL: { word: "Failed", tone: "fault", shape: "alert" },
+  SKIP: { word: "Not run", tone: "neutral", shape: "idle" },
 };
 
-/** A doctor check's status, as the CLI prints it: OK, WARN, FAIL or SKIP. */
+/** A system check's status in words; the CLI prints it as OK, WARN, FAIL or SKIP. */
 export function CheckStatus({ status }: { status: string }) {
   const known = CHECK[status] ?? CHECK.SKIP!;
   return (
-    <span data-status={status} className="inline-flex w-14 shrink-0 items-center gap-1.5 font-data text-data font-semibold">
-      <StatusDot tone={known.tone} shape={known.shape} label={status} />
-      <span aria-hidden="true">{status}</span>
+    <span data-status={status} className="inline-flex w-20 shrink-0 items-center gap-2 text-data">
+      <StatusDot tone={known.tone} shape={known.shape} label={known.word} />
+      <span aria-hidden="true">{known.word}</span>
     </span>
   );
 }

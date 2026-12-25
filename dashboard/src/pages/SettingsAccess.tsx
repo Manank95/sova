@@ -7,12 +7,12 @@ import { formatStamp, humanize } from "../lib/format";
 import { canControl } from "../shell/controls";
 import { useMe } from "../shell/MeContext";
 import { useViewAs } from "../shell/UserMenu";
-import { Badge, Button, DataTable, EmptyState, ErrorState, Icon, KeyValueTree, Panel, SkeletonRows, Untrusted, type Column } from "../ui";
+import { Button, DataTable, EmptyState, ErrorState, Icon, KeyValueTree, Panel, SkeletonRows, Untrusted, type Column } from "../ui";
 import { SettingsFrame } from "./settings/SettingsFrame";
 
 /** The commands that do today what this screen will do once logins exist (P6). */
 const COMMANDS = [
-  { command: "sova users list", does: "prints the people below and what each sees" },
+  { command: "sova users list", does: "prints everyone and what each sees" },
   { command: "sova users add --email E --name N --reason R", does: "adds a person on the family plan with no sections yet" },
   { command: "sova users access <email> --sections a,b --hide-amounts on --reason R", does: "sets what that person sees; every change is written to the audit log" },
 ];
@@ -127,9 +127,9 @@ function People() {
           {options.data && (
             <dl className="m-0 flex flex-col text-ui">
               {options.data.grantable.map((section) => (
-                <div key={section.key} className="flex flex-col border-b border-line py-1 last:border-b-0">
+                <div key={section.key} className="flex flex-col border-b border-line py-2 last:border-b-0">
                   <dt className="font-semibold">
-                    {section.label} <span className="font-data text-data font-normal text-muted">{section.key}</span>
+                    {section.label}
                   </dt>
                   <dd className="m-0 text-data text-muted">{section.contains}</dd>
                 </div>
@@ -146,7 +146,7 @@ function People() {
           {options.data && (
             <ul className="m-0 flex list-none flex-col p-0 text-ui">
               {options.data.admin_only.map((area) => (
-                <li key={area.key} className="flex items-start gap-1.5 border-b border-line py-1 text-muted last:border-b-0">
+                <li key={area.key} className="flex items-start gap-1.5 border-b border-line py-2 text-muted last:border-b-0">
                   <Icon name="lock" size={14} className="mt-0.5 shrink-0" />
                   <span className="min-w-0">
                     <span className="font-semibold">{area.label}</span>
@@ -172,25 +172,7 @@ export default function SettingsAccess() {
   const me = useMe();
   const owner = canControl(me);
   return (
-    <SettingsFrame page="access" lead="Who sees which sections, report kinds and amounts. Read-only here: changes are made in a terminal until logins arrive.">
-      <section aria-label="How access is changed" className="flex max-w-3xl flex-col gap-2 rounded-panel border border-line bg-surface p-pad">
-        <p className="m-0 flex items-center gap-2 text-ui font-semibold">
-          <Badge>P6</Badge> The Access screen is built together with logins
-        </p>
-        <p className="m-0 text-ui text-muted">
-          Nobody but the owner can sign in yet, so there is nothing to switch on from a screen. Until then the owner manages people in a terminal on the machine that runs Sova; each command asks for a reason and writes an audit row.
-        </p>
-        <dl className="m-0 flex flex-col gap-1.5">
-          {COMMANDS.map((entry) => (
-            <div key={entry.command} className="flex flex-col">
-              <dt className="[overflow-wrap:anywhere]">
-                <code>{entry.command}</code>
-              </dt>
-              <dd className="m-0 text-data text-muted">{entry.does}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
+    <SettingsFrame page="access" lead="Who sees which sections, report kinds and amounts. Read-only for now.">
       {owner ? (
         <People />
       ) : (
@@ -198,6 +180,21 @@ export default function SettingsAccess() {
           {me.viewing_as ? "Exit the preview to see who has an account and what each person sees. What the previewed person has is in the bar at the top." : "It names everyone with an account and what each may see, which no access grant includes."}
         </EmptyState>
       )}
+      <Panel title="The Access screen is built together with logins">
+        <p className="m-0 mb-4 max-w-[80ch] text-ui text-muted">
+          Only the owner can sign in today. Until logins arrive, people are managed in a terminal on the machine that runs Sova. Each command asks for a reason and is written to the audit log.
+        </p>
+        <dl className="m-0 grid gap-4 @4xl:grid-cols-3">
+          {COMMANDS.map((entry) => (
+            <div key={entry.command} className="flex flex-col gap-1">
+              <dt className="[overflow-wrap:anywhere]">
+                <code>{entry.command}</code>
+              </dt>
+              <dd className="m-0 text-data text-muted">{entry.does}</dd>
+            </div>
+          ))}
+        </dl>
+      </Panel>
     </SettingsFrame>
   );
 }

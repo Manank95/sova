@@ -41,7 +41,7 @@ describe("the colour classes", () => {
     expect(moveFill(null, 3)).toBe(NO_DATA);
     expect(moveFill(2.9, 3)).toBe(GAIN_STEPS[2]);
     expect(moveFill(-0.5, 3)).toBe(LOSS_STEPS[0]);
-    expect(touchFill(0, 5)).toBe(NEUTRAL);
+    expect(touchFill(0, 5)).toBe(NO_DATA);
     expect(touchFill(5, 5)).toBe(TOUCH_STEPS[2]);
   });
 
@@ -67,7 +67,7 @@ describe("the colour classes", () => {
       expect(legend[5]!.label.startsWith("\u25B2")).toBe(true);
       expect(moveBreaks(bound)[2]).toBe(bound);
     }
-    expect(moveLegend(2).map((item) => item.label)).toEqual(["\u25BC \u22121.33 to \u22122 %", "\u22120.67 to \u22121.33 %", "0 to \u22120.67 %", "0 to +0.67 %", "+0.67 to +1.33 %", "\u25B2 +1.33 to +2 %"]);
+    expect(moveLegend(2).map((item) => item.label)).toEqual(["\u25BC \u22121.33 to \u22122%", "\u22120.67 to \u22121.33%", "0 to \u22120.67%", "0 to +0.67%", "+0.67 to +1.33%", "\u25B2 +1.33 to +2%"]);
   });
 
   it("words the heat legend with enough decimals, and with nothing when no country has heat", () => {
@@ -88,9 +88,10 @@ describe("the colour classes", () => {
   });
 
   it("writes a sign and an arrow on every move, so colour is never the only cue", () => {
-    expect(signedPct(1.234)).toBe("\u25B2 +1.23 %");
-    expect(signedPct(-0.4)).toBe("\u25BC \u22120.40 %");
-    expect(signedPct(0)).toBe("0.00 %");
+    expect(signedPct(1.234)).toBe("\u25B2 +1.23%");
+    expect(signedPct(-0.4)).toBe("\u25BC \u22120.40%");
+    expect(signedPct(0)).toBe("0.00%");
+    expect(signedPct(-0.004)).toBe("0.00%"); // no fall that the figure does not show
     expect(signedPct(null)).toBe("no value");
   });
 });

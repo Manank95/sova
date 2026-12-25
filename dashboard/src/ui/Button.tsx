@@ -5,9 +5,9 @@ import { Icon, type IconName } from "./Icon";
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
 const VARIANTS: Record<Variant, string> = {
-  primary: "bg-accent text-accent-ink hover:opacity-90",
-  secondary: "border border-line bg-raised text-text hover:border-muted",
-  ghost: "text-text hover:bg-raised",
+  primary: "bg-text text-bg hover:opacity-85",
+  secondary: "border border-line bg-surface text-text hover:border-muted hover:bg-raised",
+  ghost: "text-muted hover:bg-raised hover:text-text active:not-disabled:scale-[0.96] aria-pressed:bg-raised aria-pressed:text-text",
   danger: "border border-fault bg-surface text-text hover:bg-raised",
 };
 
@@ -22,7 +22,7 @@ export function Button({ variant = "secondary", icon, className, children, type 
     <button
       type={type}
       className={cx(
-        "inline-flex h-control shrink-0 items-center justify-center gap-1.5 rounded-control px-3 text-ui font-semibold whitespace-nowrap",
+        "inline-flex h-control shrink-0 items-center justify-center gap-2 rounded-control px-control-x text-ui font-semibold whitespace-nowrap active:not-disabled:scale-[0.98]",
         "disabled:opacity-50",
         VARIANTS[variant],
         className,
@@ -48,12 +48,12 @@ export function IconButton({ icon, label, className, type = "button", ...rest }:
       aria-label={label}
       title={label}
       className={cx(
-        "inline-flex size-control shrink-0 items-center justify-center rounded-control text-muted hover:bg-raised hover:text-text",
+        "inline-flex size-control shrink-0 items-center justify-center rounded-control text-muted hover:bg-raised hover:text-text active:not-disabled:scale-[0.96] aria-pressed:bg-raised aria-pressed:text-text",
         className,
       )}
       {...rest}
     >
-      <Icon name={icon} />
+      <Icon name={icon} size={18} />
     </button>
   );
 }

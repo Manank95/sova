@@ -17,7 +17,7 @@ export function SpecTab({ strategy, available }: { strategy: string; available: 
   if (isPending) return <SkeletonRows rows={8} label="Loading the spec" />;
   if (error) return <ErrorState compact explanation={explainError(error, "The spec")} onRetry={() => void refetch()} />;
   return (
-    <article className="rounded-panel border border-line bg-surface px-pad py-6 sm:px-8">
+    <article className="rounded-panel border border-line bg-surface [overflow-wrap:anywhere] px-pad py-6 sm:px-8">
       <p className="m-0 mb-4 font-data text-data text-muted">{data.path}</p>
       <Markdown source={data.markdown} />
     </article>

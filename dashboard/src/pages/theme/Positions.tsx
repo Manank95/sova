@@ -1,6 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import type { ThemePosition } from "../../api/types";
+import { humanize } from "../../lib/format";
 import { MoneyText } from "../../ui";
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 const LINK_WORDS: Record<string, string> = {
   affected: "holds an affected instrument",
@@ -14,8 +17,8 @@ export function Positions({ positions }: { positions: readonly ThemePosition[] }
   return (
     <ul aria-label="Positions tied to this theme" className="m-0 flex list-none flex-col divide-y divide-line p-0">
       {positions.map((position) => (
-        <li key={`${position.symbol}:${position.strategy ?? ""}:${position.pending}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-1.5 first:pt-0 last:pb-0">
-          <Link to="/instruments/$symbol" params={{ symbol: position.symbol }} search={{}} className="text-ui font-semibold underline decoration-line underline-offset-2 hover:decoration-text">
+        <li key={`${position.symbol}:${position.strategy ?? ""}:${position.pending}`} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-2.5 first:pt-0 last:pb-0">
+          <Link to="/instruments/$symbol" params={{ symbol: position.symbol }} search={{}} className="text-ui font-semibold hover:underline hover:underline-offset-4">
             {position.symbol}
           </Link>
           <span className="font-data text-data">
@@ -24,11 +27,11 @@ export function Positions({ positions }: { positions: readonly ThemePosition[] }
           </span>
           <span className="basis-full font-data text-data text-muted">
             {position.strategy ? (
-              <Link to="/strategies/$key" params={{ key: position.strategy }} search={{}} className="underline underline-offset-2">
-                {position.strategy}
+              <Link to="/strategies/$key" params={{ key: position.strategy }} search={{}} className="hover:underline hover:underline-offset-4">
+                {capital(humanize(position.strategy))}
               </Link>
             ) : (
-              "owner's manual bucket"
+              "Bought by hand"
             )}
             , {LINK_WORDS[position.link] ?? position.link}
           </span>

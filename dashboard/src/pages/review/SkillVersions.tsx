@@ -4,8 +4,9 @@ import { explainError } from "../../api/errors";
 import { skillsQuery, skillVersionsQuery } from "../../api/review";
 import type { SkillRow, SkillStatus, SkillVersionRow } from "../../api/types";
 import { formatStamp } from "../../lib/format";
-import { Badge, DataTable, EmptyState, ErrorState, SkeletonRows, type Column, type Tone } from "../../ui";
-import { Note } from "./parts";
+import { Accuracy, Badge, DataTable, EmptyState, ErrorState, SkeletonRows, type Column, type Tone } from "../../ui";
+import { GLOSSARY } from "../../ui/glossary";
+import { Group } from "./Group";
 
 export const STATUS_TONE: Record<SkillStatus, Tone> = { staged: "signal", active: "gain", retired: "neutral", rejected: "neutral" };
 export const STATUS_WORD: Record<SkillStatus, string> = { staged: "Staged, waiting for you", active: "In force", retired: "Retired", rejected: "Rejected" };
@@ -61,7 +62,7 @@ function Versions({ skill }: { skill: SkillRow }) {
     { id: "status", header: "Status", cell: (row) => <Badge tone={STATUS_TONE[row.status]}>{STATUS_WORD[row.status]}</Badge> },
     { id: "origin", header: "Origin", cell: (row) => originWords(row.origin) },
     { id: "scored", header: "Scored calls", align: "right", cell: (row) => row.scored },
-    { id: "brier", header: "Brier", align: "right", cell: (row) => (typeof row.brier === "number" ? row.brier.toFixed(3) : <span className="text-muted">none</span>) },
+    { id: "brier", header: "Accuracy", help: GLOSSARY.accuracy.text, width: "w-48", cell: (row) => <Accuracy brier={row.brier} subject={`${skill.key} v${row.version}`} /> },
     { id: "when", header: "Made", cell: (row) => formatStamp(row.created_at) },
   ];
   return <DataTable label={`Versions of ${skill.key}`} columns={columns} rows={data.items} rowKey={(row) => row.id} />;
@@ -98,30 +99,28 @@ export default function SkillVersions() {
   ];
   return (
     <div className="flex flex-col gap-6">
-      <section aria-label="Staged skill versions" className="flex min-w-0 flex-col gap-2">
-        <div>
-          <h2 className="m-0 text-body font-semibold">Staged skill versions</h2>
-          <Note>Drafted by the weekly review for the role skills of agents whose scored calls record their version, and only inside each skill's marked reviewer region (short calibration notes in plain text; the rest of the skill is fixed). A staged version is never read by any agent until you activate it; activating starts a trial on the scoreboard (Calls, by skill version).</Note>
-        </div>
+      <Group
+        title="Staged skill versions"
+        note="New instructions the weekly review drafted for an agent. No agent reads one until you activate it."
+        help="Drafted only for agents whose scored calls record their version, and only inside the marked reviewer region of the skill: short calibration notes in plain text, the rest is fixed. Activating starts a trial on the scoreboard (Calls, by skill version)."
+      >
         {waiting.length === 0 ? (
           <EmptyState compact icon="check" title="No skill version is waiting">
             The weekly review stages a version only where a figure shows a problem; most weeks it stages none.
           </EmptyState>
         ) : (
-          <ul className="m-0 flex max-w-3xl list-none flex-col gap-gap p-0">
+          <ul className="m-0 grid list-none grid-cols-1 items-start gap-gap p-0 @min-[60rem]:grid-cols-2">
             {waiting.map((skill) => (
               <Staged key={skill.key} skill={skill} />
             ))}
           </ul>
         )}
-      </section>
-      <section aria-label="Every skill" className="flex min-w-0 flex-col gap-2">
-        <div>
-          <h2 className="m-0 text-body font-semibold">Every skill</h2>
-          <Note>Open a row for its versions. A retired version can be put back into force from its page: that is the rollback.</Note>
+      </Group>
+      <Group title="Every skill" note="A skill is the written instructions an agent works from. Open a row for its versions; a retired one can be put back into force from its page.">
+        <div className="rounded-panel border border-line bg-surface">
+          <DataTable label="Skills" columns={columns} rows={data.items} rowKey={(row) => row.key} expand={(row) => <Versions skill={row} />} expandLabel="versions" />
         </div>
-        <DataTable label="Skills" columns={columns} rows={data.items} rowKey={(row) => row.key} expand={(row) => <Versions skill={row} />} expandLabel="versions" />
-      </section>
+      </Group>
     </div>
   );
 }

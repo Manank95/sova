@@ -44,10 +44,10 @@ export function PredictionMore({ id }: { id: string }) {
   const outcome = outcomeLine(data.outcome ?? {});
   const evidence = data.evidence ?? [];
   return (
-    <div data-detail="prediction" className="mt-1 flex flex-col gap-2 border-t border-line pt-2">
+    <div data-detail="prediction" className="mt-2 flex flex-col gap-3 border-t border-line pt-3">
       {data.status === "open" && (
         <p className="m-0 font-data text-data">
-          Horizon ends <Countdown detail={data} />
+          Due <Countdown detail={data} />
         </p>
       )}
       {data.theme && (
@@ -69,7 +69,7 @@ export function PredictionMore({ id }: { id: string }) {
       )}
       {data.base_rate_note && (
         <div>
-          <p className={LABEL}>Base rate</p>
+          <p className={LABEL}>How often this happens anyway</p>
           <p className={TEXT}>{data.base_rate_note}</p>
         </div>
       )}
@@ -81,7 +81,7 @@ export function PredictionMore({ id }: { id: string }) {
       )}
       {evidence.length > 0 && (
         <div>
-          <p className={LABEL}>Evidence it cited</p>
+          <p className={LABEL}>News it relied on</p>
           <ul className="m-0 flex list-none flex-col gap-1 p-0">
             {evidence.map((event) => (
               <li key={event.id} className="flex flex-col items-start gap-0.5">

@@ -45,7 +45,7 @@ function Refused({ note }: { note: MemoryOut }) {
 
 function Provenance({ note, showChat }: { note: MemoryOut; showChat: boolean }) {
   return (
-    <p className="m-0 font-data text-data text-muted">
+    <p className="m-0 text-data text-muted">
       {origin(note)}
       {showChat && note.chat_session_id && (
         <>
@@ -85,7 +85,7 @@ export function ProposedNote({ note, onDecide, onOpenRef, readOnly = false, show
   const dialog = onDecide ? null : own.dialog;
   const open = note.status === "proposed";
   return (
-    <article data-memory={note.id} className="flex min-w-0 flex-col gap-2 rounded-panel border border-line bg-surface p-pad">
+    <article data-memory={note.id} className="flex min-w-0 flex-col gap-3 rounded-panel border border-line bg-surface p-pad">
       <header className="flex flex-wrap items-start gap-x-2 gap-y-1">
         <Icon name="review" className="mt-0.5 shrink-0 text-muted" />
         <h3 className="m-0 min-w-0 flex-1 basis-40 text-ui font-semibold">
@@ -93,8 +93,8 @@ export function ProposedNote({ note, onDecide, onOpenRef, readOnly = false, show
         </h3>
         {note.refused && open ? <Badge tone="signal">Refused now</Badge> : <Badge>{STATUS[note.status]}</Badge>}
       </header>
-      <div className="rounded-control border border-line bg-bg p-2">
-        <p className="m-0 text-data text-muted">{note.created_by_kind === "agent" ? "What would be remembered (model-written, shown as text)" : "What is remembered (written by you)"}</p>
+      <div className="rounded-control border border-line bg-bg px-3 py-2">
+        <p className="m-0 mb-0.5 text-data text-muted">{note.created_by_kind === "agent" ? "What would be remembered (model-written, shown as text)" : "What is remembered (written by you)"}</p>
         <p className="m-0 text-ui [overflow-wrap:anywhere]">
           <Untrusted>{note.text}</Untrusted>
         </p>
@@ -167,7 +167,7 @@ export function NoteRow({ note, onDecide: start, readOnly = false }: NoteRowProp
   const restore = () => void run(restoreMemory(note.id), "Note restored; agents see it again", "The note was not restored.");
   const remove = () => void run(deleteMemory(note.id), "Note deleted; no agent is shown it", "The note was not deleted.", restore);
   return (
-    <li data-memory={note.id} className="flex min-w-0 flex-col gap-1 border-b border-line py-2 last:border-b-0">
+    <li data-memory={note.id} className="flex min-w-0 flex-col gap-1.5 border-b border-line px-pad py-3 last:border-b-0">
       <p className="m-0 text-ui [overflow-wrap:anywhere]">
         <Untrusted>{note.text}</Untrusted>
       </p>

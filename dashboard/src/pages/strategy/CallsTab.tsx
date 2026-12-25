@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { explainError } from "../../api/errors";
-import { calibrationQuery } from "../../api/intel";
+import { calibrationQuery, callFacetsQuery } from "../../api/intel";
 import { strategyCallsQuery } from "../../api/queries";
 import { formatPct } from "../../lib/format";
 import { useChainParam } from "../../shell/audit/chainRef";
-import { DataTable, EmptyState, ErrorState, Panel, ReliabilityDiagram, SkeletonRows, Stat } from "../../ui";
+import { Accuracy, DataTable, EmptyState, ErrorState, Panel, ReliabilityDiagram, SkeletonRows, StatTile } from "../../ui";
 import { THEME_LEDGER_COLUMNS } from "../calls/ledgerColumns";
+import { nameOf } from "../calls/names";
 import { LoadMore } from "../shared/LoadMore";
 
 /** The operating agent's calls: how often they came true, how well stated probability matched
@@ -15,6 +16,7 @@ export function CallsTab({ strategy }: { strategy: string }) {
   const chain = useChainParam();
   // The reference a Brier is read against comes from the API, as on the scoreboard.
   const reference = useQuery(calibrationQuery({ by: "strategy" }, strategy)).data?.reference_brier;
+  const facets = useQuery(callFacetsQuery).data;
   const { data, error, isPending, refetch, hasNextPage, isFetchingNextPage, fetchNextPage } = useInfiniteQuery(strategyCallsQuery(strategy));
   if (isPending) return <SkeletonRows rows={6} label="Loading calls" />;
   if (error) return <ErrorState compact explanation={explainError(error, "Calls")} onRetry={() => void refetch()} />;
@@ -24,26 +26,33 @@ export function CallsTab({ strategy }: { strategy: string }) {
   const scored = first.calibration.some((bin) => bin.n > 0);
   return (
     <div className="flex flex-col gap-gap">
-      <Panel title="Calibration" meta={stats ? `agent ${stats.agent}` : undefined}>
-        <div className="flex flex-col gap-gap">
-          <dl className="m-0 flex flex-wrap gap-x-8 gap-y-2">
-            <Stat label="Scored calls">{stats ? stats.scored : 0}</Stat>
-            <Stat label="Came true">{stats && stats.hit_rate !== null ? formatPct(stats.hit_rate * 100, 0) : <span className="text-muted">none scored</span>}</Stat>
-            <Stat label="Brier score" sub={reference === undefined ? "0 is perfect; lower is better" : `0 is perfect, ${reference.toFixed(2)} is always saying 50%`}>
-              {stats && stats.brier !== null ? stats.brier.toFixed(3) : <span className="text-muted">none scored</span>}
-            </Stat>
-            <Stat label="Mean stated probability">{first.mean_confidence === null ? <span className="text-muted">no calls</span> : formatPct(first.mean_confidence * 100, 0)}</Stat>
+      <div className="grid gap-gap @min-[60rem]:grid-cols-12">
+        <section aria-label="Record of its calls" className="@min-[60rem]:col-span-4">
+          <dl className="m-0 grid h-full gap-gap sm:grid-cols-3 @min-[60rem]:grid-cols-1">
+            <StatTile label="Scored calls" sub={!stats && rows.length > 0 ? "No score is kept under this strategy's own name. The calls below are scored one by one." : undefined}>
+              {stats ? stats.scored : rows.length > 0 ? <span className="text-muted">not kept</span> : 0}
+            </StatTile>
+            <StatTile label="Came true" term="hitRate" sub={first.mean_confidence === null ? undefined : `it expected ${formatPct(first.mean_confidence * 100, 0)} on average`}>
+              {stats && stats.hit_rate !== null ? formatPct(stats.hit_rate * 100, 0) : <span className="text-muted">{stats || rows.length === 0 ? "none yet" : "not kept"}</span>}
+            </StatTile>
+            <StatTile label="Accuracy" term="accuracy">
+              <span className="block text-ui font-normal tracking-normal">
+                <Accuracy brier={stats?.brier} reference={reference} subject={nameOf(facets, "strategy", strategy)} />
+              </span>
+            </StatTile>
           </dl>
+        </section>
+        <Panel title="Expected against what happened" hint="A dot on the diagonal is a forecast that came true as often as it said it would." className="min-w-0 @min-[60rem]:col-span-8">
           {scored ? (
-            <ReliabilityDiagram bins={first.calibration} subject={stats?.agent ?? strategy} />
+            <ReliabilityDiagram bins={first.calibration} subject={nameOf(facets, "strategy", strategy)} />
           ) : (
-            <EmptyState compact title="No call has been scored yet">
-              The reliability diagram appears once a call reaches its horizon and is scored against what happened.
+            <EmptyState compact title={stats || rows.length === 0 ? "No call has been scored yet" : "No score is kept for this strategy as a whole"}>
+              The diagram appears once a call under its own name reaches its date and is checked against what happened.
             </EmptyState>
           )}
-        </div>
-      </Panel>
-      <Panel title="Ledger" flush>
+        </Panel>
+      </div>
+      <Panel title="Every call" flush>
         <DataTable
           label="Calls"
           columns={THEME_LEDGER_COLUMNS}

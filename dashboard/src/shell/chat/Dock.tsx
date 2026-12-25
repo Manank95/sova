@@ -11,11 +11,10 @@ const MAX_WIDTH = 560;
 /** The page beside a docked chat keeps at least this much room. */
 const PAGE_MIN = 900;
 /** The labelled rail beside the page from 1440 px (`--spacing-rail`, styles/theme.css). */
-const RAIL = 176;
+const RAIL = 232;
 
 /** The widest the docked chat may be at this window width: the rail and 900 px of page come
- * first. From 1440 px the narrowest dock always leaves that (1440 - 176 - 320 = 944), so the
- * dock is beside the page exactly where the layout puts it there; below 1440 it is an overlay. */
+ * first, and the dock never goes under its own least width. Below 1440 px it is an overlay. */
 const widest = () => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - RAIL - PAGE_MIN));
 const clamp = (width: number) => Math.round(Math.min(Math.max(width, MIN_WIDTH), widest()));
 

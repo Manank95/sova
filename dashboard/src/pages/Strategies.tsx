@@ -5,7 +5,7 @@ import { strategiesQuery } from "../api/queries";
 import type { StrategyRow } from "../api/types";
 import { humanize } from "../lib/format";
 import { useMe } from "../shell/MeContext";
-import { EmptyState, ErrorState, Panel, SelectField, SkeletonRows, TextField } from "../ui";
+import { EmptyState, ErrorState, PageHeader, Panel, SelectField, SkeletonRows, TextField } from "../ui";
 import { StrategyTable } from "./strategies/board";
 import { statusLook } from "./strategies/strategyStatus";
 
@@ -45,19 +45,19 @@ export default function Strategies() {
 
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <h1 className="m-0 text-title font-semibold">Strategies</h1>
-      <div className="flex flex-wrap items-end gap-gap">
-        <TextField label="Find by key or name" type="search" value={search.q ?? ""} onChange={(q) => set({ q: q || undefined })} className="w-full sm:w-64" />
-        <SelectField label="Status" value={search.status ?? ANY} onChange={(status) => set({ status: status || undefined })} options={options((data ?? []).map((row) => row.status), "Any status", (status) => statusLook(status).label)} />
-        <SelectField label="Market" value={search.market ?? ANY} onChange={(market) => set({ market: market || undefined })} options={options((data ?? []).flatMap((row) => row.markets), "Any market", (market) => market)} />
-        <SelectField label="Family" value={search.family ?? ANY} onChange={(family) => set({ family: family || undefined })} options={options((data ?? []).map((row) => row.family), "Any family")} />
+      <PageHeader title="Strategies" lead="Each strategy trades its own share of the paper book. A row opens its page; its arrow shows its limits and schedule." />
+      <div className="grid grid-cols-2 items-end gap-3 sm:flex sm:flex-wrap">
+        <TextField label="Find a strategy" type="search" value={search.q ?? ""} onChange={(q) => set({ q: q || undefined })} className="col-span-2 sm:w-64" />
+        <SelectField label="Status" value={search.status ?? ANY} onChange={(status) => set({ status: status || undefined })} className="sm:w-40" options={options((data ?? []).map((row) => row.status), "Any status", (status) => statusLook(status).label)} />
+        <SelectField label="Market" value={search.market ?? ANY} onChange={(market) => set({ market: market || undefined })} className="sm:w-40" options={options((data ?? []).flatMap((row) => row.markets), "Any market", (market) => market)} />
+        <SelectField label="Family" value={search.family ?? ANY} onChange={(family) => set({ family: family || undefined })} className="sm:w-40" options={options((data ?? []).map((row) => row.family), "Any family")} />
         {filtered && (
-          <button type="button" onClick={() => set({ q: undefined, status: undefined, market: undefined, family: undefined })} className="h-control text-ui text-accent underline underline-offset-2">
+          <button type="button" onClick={() => set({ q: undefined, status: undefined, market: undefined, family: undefined })} className="h-control text-ui text-accent hover:underline hover:underline-offset-4">
             Clear filters
           </button>
         )}
       </div>
-      <Panel title="Strategy board" meta={data ? (filtered ? `${rows.length} of ${data.length} strategies` : `${data.length} strategies`) : undefined} flush>
+      <Panel title={filtered ? "Matching strategies" : "All strategies"} meta={data ? (filtered ? `${rows.length} of ${data.length}` : String(data.length)) : undefined} flush>
         {isPending && (
           <div className="p-pad">
             <SkeletonRows rows={8} label="Loading strategies" />

@@ -126,6 +126,9 @@ function markersOf(spec: ChartSeries, intraday: boolean, theme: ReturnType<typeo
 function chartOptions(theme: ReturnType<typeof readTheme>, intraday: boolean) {
   return {
     autoSize: true,
+    // The wheel and an up-or-down swipe over a chart belong to the page; the chart still pans by dragging.
+    handleScroll: { mouseWheel: false, vertTouchDrag: false },
+    handleScale: { mouseWheel: false },
     // The locale the browser actually resolved: `navigator.language` can be a tag Intl rejects.
     localization: { locale: Intl.DateTimeFormat().resolvedOptions().locale },
     // The TradingView attribution mark stays on: the licence asks for it (plan §3).
@@ -185,6 +188,17 @@ export default function TimeChart({ label, series, intraday = false, height = 32
       lower.setStretchFactor(1);
     }
     chart.timeScale().fitContent();
+    // A new width (the chat dock, the rail, the window) shows the whole range again.
+    let width = element.clientWidth;
+    let frame = 0;
+    const refit = new ResizeObserver(() => {
+      if (element.clientWidth === width) return;
+      width = element.clientWidth;
+      cancelAnimationFrame(frame);
+      // After the chart's own observer has resized it.
+      frame = requestAnimationFrame(() => chart.timeScale().fitContent());
+    });
+    refit.observe(element);
 
     const retheme = new MutationObserver(() => {
       theme = readTheme();
@@ -197,6 +211,8 @@ export default function TimeChart({ label, series, intraday = false, height = 32
     retheme.observe(document.documentElement, { attributes: true });
     return () => {
       retheme.disconnect();
+      refit.disconnect();
+      cancelAnimationFrame(frame);
       chart.remove();
     };
   }, [series, intraday]);

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Performance } from "../../api/types";
 import type { TimeChartProps } from "../../ui/TimeChart";
@@ -51,10 +51,12 @@ describe("PerformanceView", () => {
 
     // The legend's figure is the last rebased point, which is the range's return.
     expect(screen.getByText(/^Equity, since /).parentElement!.textContent).toContain("▲ +0.80%");
+    fireEvent.click(screen.getByRole("button", { name: "Every point as a table" }));
     const table = screen.getByRole("table");
     const headers = within(table).getAllByRole("columnheader").map((cell) => cell.textContent);
     expect(headers).toEqual(["Date", "Equity", "Since the range started", "Since inception", "SPY", "Drawdown"]);
     expect(within(within(table).getAllByRole("row")[3]!).getByText("▼ \u22121.20%")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "How this is measured" }));
     expect(screen.getByText("Equity recorded in portfolio_snapshots.")).toBeTruthy();
     expect(screen.getByText("3 points over 30 days")).toBeTruthy();
   });

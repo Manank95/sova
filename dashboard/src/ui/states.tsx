@@ -29,7 +29,7 @@ export function EmptyState({ title, children, icon, action, compact = false }: E
   return (
     <div className={cx("flex flex-col items-start gap-1.5", compact ? "py-1" : "max-w-measure p-6")}>
       {icon && <Icon name={icon} size={20} className="text-muted" />}
-      <p className={cx("m-0 font-semibold", compact ? "text-ui" : "text-title")}>{title}</p>
+      <p className={cx("m-0 font-semibold", compact ? "text-ui" : "text-body")}>{title}</p>
       {children && <p className="m-0 text-ui text-muted">{children}</p>}
       {action && <div className="mt-2">{action}</div>}
     </div>
@@ -47,7 +47,7 @@ interface ErrorStateProps {
 export function ErrorState({ explanation, onRetry, compact = false, children }: ErrorStateProps) {
   return (
     <div role="alert" className={cx("flex flex-col items-start gap-1.5", compact ? "py-1" : "max-w-measure p-6")}>
-      <p className={cx("m-0 flex items-center gap-1.5 font-semibold", compact ? "text-ui" : "text-title")}>
+      <p className={cx("m-0 flex items-center gap-1.5 font-semibold", compact ? "text-ui" : "text-body")}>
         <Icon name="fault" className="shrink-0 text-fault" />
         {explanation.title}
       </p>
@@ -75,7 +75,7 @@ export function Skeleton({ className }: SkeletonProps) {
     <div
       aria-hidden="true"
       className={cx(
-        "animate-shimmer rounded-cell bg-[linear-gradient(90deg,var(--sv-raised)_25%,var(--sv-line)_50%,var(--sv-raised)_75%)] bg-[length:200%_100%]",
+        "animate-shimmer rounded-cell bg-[linear-gradient(90deg,var(--sv-raised)_30%,color-mix(in_oklab,var(--sv-raised)_60%,var(--sv-line))_50%,var(--sv-raised)_70%)] bg-[length:200%_100%]",
         className,
       )}
     />

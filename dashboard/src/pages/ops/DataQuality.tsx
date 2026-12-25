@@ -5,7 +5,7 @@ import { opsDataQualityQuery } from "../../api/ops";
 import type { BarGap, CallCoverageRow, SplitApplied } from "../../api/types";
 import { formatRelative, formatStamp } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
-import { DataTable, EmptyState, ErrorState, Panel, Pct, SkeletonRows, Untrusted, type Column } from "../../ui";
+import { DataTable, Disclosure, EmptyState, ErrorState, Panel, Pct, SkeletonRows, StatTile, TileRow, Untrusted, type Column } from "../../ui";
 import { CheckList } from "./Doctor";
 import { Notes, ReadAgain } from "./parts";
 
@@ -46,7 +46,7 @@ const SPLITS: Column<SplitApplied>[] = [
 // `symbol` is an instrument's symbol or the name of an entity a headline named, and `reason`
 // can quote either: both are shown as isolated text.
 const COVERAGE: Column<CallCoverageRow>[] = [
-  { id: "agent", header: "Agent", sortValue: (row) => row.agent, cell: (row) => row.agent },
+  { id: "agent", header: "Made by", sortValue: (row) => row.agent, cell: (row) => row.agent },
   {
     id: "subject",
     header: "Call about",
@@ -68,6 +68,10 @@ const COVERAGE: Column<CallCoverageRow>[] = [
   },
   { id: "reason", header: "Why", cell: (row) => <span className="block max-w-prose font-ui [overflow-wrap:anywhere]"><Untrusted>{row.reason}</Untrusted></span> },
 ];
+/** Rows with no instrument: "traded as" would say the same thing on every one. */
+const BLOCKED = COVERAGE.filter((column) => column.id !== "target");
+/** Blocked calls in the first view, the most frequent first. */
+const FIRST = 10;
 
 /**
  * Data quality: the reads the CLI already has, as the server ran them: stored daily bars
@@ -80,9 +84,10 @@ export default function DataQuality() {
   const now = useNow();
   const quality = useQuery(opsDataQualityQuery);
   const data = quality.data;
-  const unexpressed = data?.call_coverage.filter((row) => !row.target).length ?? 0;
+  const blocked = (data?.call_coverage ?? []).filter((row) => !row.target).sort((a, b) => b.n - a.n);
+  const traded = data?.call_coverage.filter((row) => row.target) ?? [];
   return (
-    <div className="flex flex-col gap-gap">
+    <div className="flex animate-rise-in flex-col gap-gap">
       {quality.isPending && <SkeletonRows rows={8} label="Reading the data-quality checks" />}
       {quality.error && <ErrorState explanation={explainError(quality.error, "The data-quality reads")} onRetry={() => void quality.refetch()} />}
       {data && (
@@ -90,8 +95,14 @@ export default function DataQuality() {
           <ReadAgain label="Read again" busy={quality.isFetching} onClick={() => void quality.refetch()}>
             Read <time dateTime={data.as_of}>{formatStamp(data.as_of)}</time> your time ({formatRelative(data.as_of, now)}). It does not refresh by itself.
           </ReadAgain>
+          <TileRow label="Data quality at a glance">
+            <StatTile label="Suspicious price jumps" sub={`in ${data.bars_days} days of daily prices`}>{data.bar_gaps.length}</StatTile>
+            <StatTile label="Splits not applied" sub={`of ${data.splits.length} on file`}>{data.splits.filter((row) => !row.applied_at).length}</StatTile>
+            <StatTile label="Calendars to check" sub={`of ${data.calendars.length} calendar ${data.calendars.length === 1 ? "check" : "checks"}`}>{data.calendars.filter((check) => check.status === "WARN" || check.status === "FAIL").length}</StatTile>
+            <StatTile label="Calls that cannot be traded" sub={`of ${data.call_coverage.length} subjects in ${data.call_coverage_days} days`}>{blocked.length}</StatTile>
+          </TileRow>
           <Notes notes={data.notes ?? []} />
-          <Panel title="Bars that jump like a split" meta={`close-to-close moves beyond ${data.bars_threshold_pct.toFixed(0)}% in ${data.bars_days} days of daily bars`} flush>
+          <Panel title="Suspicious price jumps" hint={`A move this large is often a split that was not adjusted: close-to-close moves beyond ${data.bars_threshold_pct.toFixed(0)}% in ${data.bars_days} days of daily bars.`} flush>
             <DataTable
               label="Bar gaps"
               columns={GAPS}
@@ -122,27 +133,41 @@ export default function DataQuality() {
                 }
               />
             </Panel>
-            <Panel title="Exchange calendars" meta="the doctor's coverage check" flush>
+            <Panel title="Exchange calendars" flush>
               <CheckList checks={data.calendars} label="Calendar checks" />
             </Panel>
           </div>
           <Panel
-            title="Calls the call follower can trade"
-            meta={`directional calls of the last ${data.call_coverage_days} days; ${unexpressed === 0 ? "every listed one has an instrument" : `${unexpressed} of ${data.call_coverage.length} listed have none`}`}
+            title="Calls that cannot be traded"
+            hint={`Calls of the last ${data.call_coverage_days} days that name something Sova has no instrument for. ${blocked.length} of ${data.call_coverage.length} listed have none.`}
             flush
           >
             <DataTable
-              label="Call coverage"
-              columns={COVERAGE}
-              rows={data.call_coverage}
+              label="Calls that cannot be traded"
+              columns={BLOCKED}
+              rows={blocked.slice(0, FIRST)}
               rowKey={(row) => `${row.agent}:${row.symbol}:${row.direction}`}
               empty={
                 <div className="p-pad">
-                  <EmptyState compact title="No directional call from a followed agent in this window" />
+                  <EmptyState compact icon="check" title={data.call_coverage.length === 0 ? "No directional call from a followed agent in this window" : "Every call can be traded"} />
                 </div>
               }
             />
           </Panel>
+          {blocked.length > FIRST && (
+            <Disclosure boxed summary={`${blocked.length - FIRST} more that cannot be traded`}>
+              <div className="-m-pad">
+                <DataTable label="More calls that cannot be traded" columns={BLOCKED} rows={blocked.slice(FIRST)} rowKey={(row) => `${row.agent}:${row.symbol}:${row.direction}`} />
+              </div>
+            </Disclosure>
+          )}
+          {traded.length > 0 && (
+            <Disclosure boxed summary={`${traded.length} that can be traded, and what they are traded as`}>
+              <div className="-m-pad">
+                <DataTable label="Calls that can be traded" columns={COVERAGE} rows={traded} rowKey={(row) => `${row.agent}:${row.symbol}:${row.direction}`} />
+              </div>
+            </Disclosure>
+          )}
         </>
       )}
     </div>

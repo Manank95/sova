@@ -4,7 +4,7 @@ import { explainError, isInvalidRequest } from "../../api/errors";
 import { eventsHeadQuery, eventsQuery, HEAD_SIZE, type EventFilters } from "../../api/intel";
 import type { EventPage } from "../../api/types";
 import { useChainParam } from "../../shell/audit/chainRef";
-import { Button, EmptyState, ErrorState, Icon, SkeletonRows } from "../../ui";
+import { Button, EmptyState, ErrorState, SkeletonRows } from "../../ui";
 import { DelayNote } from "../intel/IntelFrame";
 import { LoadMore } from "../shared/LoadMore";
 import { EventRowView } from "./EventRowView";
@@ -60,16 +60,15 @@ export function Stream({ filters, onClear }: { filters: EventFilters; onClear: (
       )}
       {fresh > 0 && (
         <div className="sticky top-0 z-10 flex justify-center border-b border-line bg-surface py-1.5">
-          <button type="button" onClick={showNew} disabled={isRefetching} className="inline-flex h-control items-center gap-1.5 rounded-full bg-signal px-3 text-ui font-semibold text-signal-ink">
-            <Icon name="sortUp" size={14} />
+          <Button variant="primary" icon="sortUp" onClick={showNew} disabled={isRefetching}>
             {fresh >= HEAD_SIZE ? `${HEAD_SIZE} or more new events` : `${fresh} new ${fresh === 1 ? "event" : "events"}`}
-          </button>
+          </Button>
         </div>
       )}
       {rows.length === 0 ? (
         <div className="p-pad">
-          <EmptyState compact title={filtered ? "No event matches these filters" : "No event has been triaged yet"}>
-            {filtered ? "Loosen or clear a filter. The stream shows triaged events unless Waiting for triage is chosen." : "Events appear here once the triage job has scored them; new ones are announced above the list."}
+          <EmptyState compact title={filtered ? "No news matches these filters" : "No news has been scored yet"}>
+            {filtered ? "Loosen or clear a filter. Only scored news is shown unless you choose Not scored yet under Filters." : "News appears here once it has been scored; new items are announced above the list."}
           </EmptyState>
         </div>
       ) : (

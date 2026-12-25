@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { setViewAs } from "../api/client";
 import { keys, usersQuery } from "../api/queries";
-import { Menu, MenuItem, MenuNote, MenuSeparator, MenuSub } from "../ui";
+import { Icon, Menu, MenuItem, MenuNote, MenuSeparator, MenuSub } from "../ui";
 import { useMe } from "./MeContext";
 
 function initials(name: string): string {
@@ -22,8 +22,16 @@ export function useViewAs(): (userId: string | null) => void {
   };
 }
 
+export function Avatar({ name }: { name: string }) {
+  return (
+    <span aria-hidden="true" className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-line bg-raised text-meta leading-none font-semibold text-text">
+      {initials(name)}
+    </span>
+  );
+}
+
 /** Who is signed in, display settings, and (for an admin) "View as". */
-export function UserMenu() {
+export function UserMenu({ trigger, side, align }: { trigger?: ReactElement; side?: "bottom" | "right" | "top"; align?: "start" | "end" }) {
   const me = useMe();
   const navigate = useNavigate();
   const viewAs = useViewAs();
@@ -36,14 +44,14 @@ export function UserMenu() {
   return (
     <Menu
       onOpenChange={(open) => open && setOpened(true)}
+      side={side}
+      align={align}
       trigger={
-        <button
-          type="button"
-          aria-label={`Account: ${shown.display_name}`}
-          className="inline-flex size-control shrink-0 items-center justify-center rounded-full border border-line bg-raised text-data font-semibold"
-        >
-          {initials(shown.display_name)}
-        </button>
+        trigger ?? (
+          <button type="button" aria-label={`Account: ${shown.display_name}`} className="inline-flex shrink-0 rounded-full">
+            <Avatar name={shown.display_name} />
+          </button>
+        )
       }
     >
       <MenuNote>
@@ -52,7 +60,10 @@ export function UserMenu() {
         <span className="block">Plan: {me.plan}</span>
       </MenuNote>
       <MenuSeparator />
-      <MenuItem onSelect={() => void navigate({ to: "/settings/display" })}>Display settings</MenuItem>
+      <MenuItem onSelect={() => void navigate({ to: "/settings/display" })}>
+        <Icon name="sliders" className="text-muted" />
+        Display settings
+      </MenuItem>
       {canPreview && (
         <MenuSub label="View as">
           {users.isPending && <MenuNote>Loading people</MenuNote>}

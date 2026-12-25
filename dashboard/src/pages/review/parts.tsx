@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { FactBlock, ReviewModelText } from "../../api/types";
-import { KeyValueTree, Untrusted } from "../../ui";
+import { Disclosure, KeyValueTree, Untrusted } from "../../ui";
 
 // Pieces the weekly review's screens share (M5). Everything the reviewer MODEL wrote is shown
 // as plain text, isolated, wrapped anywhere; the figures are Sova's own code's.
@@ -26,7 +26,7 @@ export function ReviewerWords({ model, rationale }: { model?: ReviewModelText; r
   const any = model.problem || model.change || model.expected_effect || model.rationale;
   if (!any) return null;
   return (
-    <section aria-label="The reviewer's words" className="flex flex-col gap-1.5 rounded-control border border-line p-2">
+    <section aria-label="The reviewer's words" className="flex flex-col gap-2 border-l-2 border-line pl-3">
       <p className="m-0 text-data text-muted">Written by the weekly reviewer model. Shown as plain text; the figures it rests on are below and are Sova's own.</p>
       <ModelText label="What it observed" text={model.problem} />
       <ModelText label="The change, in one sentence" text={model.change} />
@@ -37,15 +37,12 @@ export function ReviewerWords({ model, rationale }: { model?: ReviewModelText; r
 }
 
 /** The code-computed figures a draft cites, one block per fact. */
-export function Facts({ facts, open = false }: { facts: readonly FactBlock[] | undefined; open?: boolean }) {
+export function Facts({ facts }: { facts: readonly FactBlock[] | undefined }) {
   const list = facts ?? [];
   if (list.length === 0) return <p className="m-0 text-data text-muted">No figures were cited.</p>;
   return (
-    <details open={open} className="rounded-control border border-line">
-      <summary className="cursor-pointer px-2 py-1 text-ui">
-        The figures it rests on ({list.length}, computed by Sova&apos;s code)
-      </summary>
-      <ul className="m-0 flex list-none flex-col gap-2 p-2">
+    <Disclosure summary={`The figures it rests on (${list.length}, computed by Sova's code)`}>
+      <ul className="m-0 flex list-none flex-col gap-3 p-0">
         {list.map((fact) => (
           <li key={fact.key} className="flex min-w-0 flex-col gap-1">
             <p className={`m-0 text-ui ${WRAP}`}>
@@ -55,13 +52,13 @@ export function Facts({ facts, open = false }: { facts: readonly FactBlock[] | u
           </li>
         ))}
       </ul>
-    </details>
+    </Disclosure>
   );
 }
 
 /** A note in our words, with an icon-less frame. */
 export function Note({ children }: { children: ReactNode }) {
-  return <p className="m-0 max-w-measure text-data text-muted">{children}</p>;
+  return <p className="m-0 max-w-[80ch] text-data text-muted">{children}</p>;
 }
 
 export const signed = (value: number | null | undefined, digits = 2): string =>

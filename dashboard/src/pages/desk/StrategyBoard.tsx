@@ -5,15 +5,15 @@ import { strategiesQuery } from "../../api/queries";
 import { ErrorState, Panel, SkeletonRows } from "../../ui";
 import { StrategyTable } from "../strategies/board";
 
-/** The centrepiece of the Desk: one row per strategy, sortable, a row opens its page. */
+/** One row per strategy, sortable, a row opens its page. */
 export function StrategyBoard() {
   const { data, error, isPending, refetch } = useQuery(strategiesQuery);
   return (
     <Panel
-      title="Strategy board"
-      meta={data ? `${data.length} strategies` : undefined}
+      title="Strategies"
+      meta={data ? String(data.length) : undefined}
       actions={
-        <Link to="/strategies" className="text-data text-accent underline underline-offset-2">
+        <Link to="/strategies" className="text-data text-accent hover:underline hover:underline-offset-4">
           Filter and search
         </Link>
       }

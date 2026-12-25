@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { createMemoryHistory } from "@tanstack/react-router";
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen as page } from "@testing-library/react";
 import { vi } from "vitest";
 import { App } from "../App";
 import type { Me, Money } from "../api/types";
@@ -105,4 +105,12 @@ export function eventStream() {
     close: () => controller.close(),
     aborted: () => signal?.aborted ?? false,
   };
+}
+
+/** Chooses an option of a `SelectField` the way a person does: open the list, click the row. */
+export async function choose(label: string | RegExp, option: string | RegExp): Promise<void> {
+  const trigger = page.getByLabelText(label, { selector: "button" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+  fireEvent.click(await page.findByRole("option", { name: option }));
 }

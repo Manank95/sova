@@ -33,12 +33,12 @@ const COLUMNS: Column<DecisionRow>[] = [
     cell: (row) => (
       <span className="flex items-center gap-1.5 whitespace-nowrap">
         {row.status === "rejected" && <StatusDot tone="fault" shape="alert" label="rejected" />}
-        <span className="uppercase">{row.action}</span> <span className="font-ui font-semibold">{row.symbol}</span> {row.status}
+        <span className="inline-block first-letter:uppercase">{row.action}</span> <span className="font-ui font-semibold">{row.symbol}</span> {row.status}
       </span>
     ),
   },
   { id: "quantity", header: "Quantity", align: "right", cell: (row) => (row.quantity === null ? <MoneyText value={{ amount: null, currency: row.currency }} /> : formatQuantity(row.quantity)) },
-  { id: "notional", header: "Notional", align: "right", cell: (row) => <MoneyText value={row.notional} /> },
+  { id: "notional", header: "Value", align: "right", cell: (row) => <MoneyText value={row.notional} /> },
   {
     id: "checks",
     header: "Risk checks",
@@ -50,7 +50,6 @@ const COLUMNS: Column<DecisionRow>[] = [
     },
   },
   { id: "reason", header: "Reason", primary: true, cell: (row) => <span className="line-clamp-2 max-w-96 min-w-40 break-words">{row.reason}</span> },
-  { id: "by", header: "Decided by", cell: (row) => humanize(row.decided_by) },
 ];
 
 interface DecisionsTabProps {
@@ -86,7 +85,12 @@ export function DecisionsTab({ strategy, status, onStatus }: DecisionsTabProps) 
             rowKey={(row) => row.id}
             onRowClick={(row) => chain.open("decision", row.id)}
             rowActionLabel="Show the audit chain"
-            expand={(row) => <RiskChecks checks={row.risk_checks} />}
+            expand={(row) => (
+              <>
+                <p className="m-0 text-data">Decided by {humanize(row.decided_by)}</p>
+                <RiskChecks checks={row.risk_checks} />
+              </>
+            )}
             expandLabel="risk checks"
             empty={
               <div className="p-pad">

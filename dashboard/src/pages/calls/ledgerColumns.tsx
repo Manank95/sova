@@ -1,27 +1,28 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { callFacetsQuery } from "../../api/intel";
 import type { LedgerRow } from "../../api/types";
 import { formatPct, formatShortStamp, formatStamp } from "../../lib/format";
-import { Badge, Pct, type Column } from "../../ui";
-import { OpenInGraph } from "../shared/OpenInGraph";
+import { Badge, Pct, Untrusted, type Column } from "../../ui";
 import { Horizon } from "./horizon";
+import { nameOf } from "./names";
 
 const STATUS_WORDS: Record<string, string> = {
-  open: "open",
-  matured: "horizon passed, no bars to score with",
-  invalidated: "invalidated",
-  withdrawn: "withdrawn",
+  open: "Open",
+  matured: "Time is up, no prices to score it with",
+  invalidated: "Called off",
+  withdrawn: "Withdrawn",
 };
 
-/** What became of a call: scored ones say whether they came true and their Brier. */
+/** What became of a call: whether it came true and how far the price moved. */
 export function Outcome({ row }: { row: LedgerRow }) {
   if (row.hit === null || row.hit === undefined) return <span className="text-muted">{STATUS_WORDS[row.status] ?? row.status}</span>;
   return (
-    <span className="whitespace-nowrap">
-      {row.hit ? "came true" : "did not come true"}
-      {typeof row.brier === "number" && <span className="text-muted">, Brier {row.brier.toFixed(3)}</span>}
+    <span className="flex flex-col whitespace-nowrap" title={typeof row.brier === "number" ? `Brier score of this call: ${row.brier.toFixed(3)} (0 is perfect)` : undefined}>
+      <span>{row.hit ? "Came true" : "Did not come true"}</span>
       {typeof row.realized_move_pct === "number" && (
         <span className="text-muted">
-          , moved <Pct value={row.realized_move_pct} signed digits={1} />
+          moved <Pct value={row.realized_move_pct} signed digits={1} />
         </span>
       )}
     </span>
@@ -45,58 +46,82 @@ function steeredTitle(row: LedgerRow): string {
   return `Made with owner notes in the prompt${which}; open the row to see them in the audit chain`;
 }
 
-const registered: Column<LedgerRow> = {
-  id: "registered",
-  header: "Registered",
-  cell: (row) => <span className="whitespace-nowrap" title={formatStamp(row.registered_at)}>{formatShortStamp(row.registered_at)}</span>,
-  sortValue: (row) => row.registered_at,
-};
+function AgentName({ agent }: { agent: string | null | undefined }) {
+  const facets = useQuery(callFacetsQuery).data;
+  if (!agent) return <span className="text-muted">none</span>;
+  return (
+    <span title={agent} className="line-clamp-2 max-w-56 min-w-28">
+      {nameOf(facets, "agent", agent)}
+    </span>
+  );
+}
+
+const Made = ({ at }: { at: string }) => (
+  <time dateTime={at} title={formatStamp(at)} className="whitespace-nowrap">
+    {formatShortStamp(at)}
+  </time>
+);
+
 const call: Column<LedgerRow> = {
   id: "call",
   header: "Call",
   primary: true,
+  width: "w-2/5 min-w-48",
   cell: (row) => (
-    <span className="whitespace-nowrap">
-      <span className="font-ui font-semibold">{row.symbol ?? row.market ?? "market"}</span> {row.direction}
-      {band(row) && <span className="text-muted"> {band(row)}</span>}
-      {row.follower_position && (
-        <span className="ml-1.5">
-          <Badge tone="info" title="A lot opened for this call is still held in your book">held</Badge>
-        </span>
-      )}
-      {row.steered && (
-        <span className="ml-1.5" data-steered>
-          <Badge title={steeredTitle(row)}>with notes</Badge>
-        </span>
-      )}
+    <span className="flex min-w-0 flex-col">
+      <span className="flex flex-wrap items-center gap-x-1.5">
+        <span className="font-semibold">{row.symbol ?? row.market ?? "market"}</span> {row.direction}
+        {band(row) && <span className="text-muted">{band(row)}</span>}
+        {row.follower_position && (
+          <Badge tone="info" title="A position opened for this call is still held in your book">
+            held
+          </Badge>
+        )}
+        {row.steered && (
+          <span data-steered>
+            <Badge title={steeredTitle(row)}>with notes</Badge>
+          </span>
+        )}
+      </span>
+      {/* Model-written: text only. */}
+      <span title={row.claim} className="line-clamp-1 [overflow-wrap:anywhere] text-muted">
+        {row.claim}
+      </span>
     </span>
   ),
   sortValue: (row) => row.symbol ?? "",
 };
-const agent: Column<LedgerRow> = { id: "agent", header: "Agent", cell: (row) => row.agent ?? <span className="text-muted">none</span>, sortValue: (row) => row.agent ?? undefined };
-const stated: Column<LedgerRow> = { id: "confidence", header: "Stated", align: "right", primary: true, cell: (row) => formatPct(row.confidence * 100, 0), sortValue: (row) => row.confidence };
-const horizon: Column<LedgerRow> = { id: "horizon", header: "Horizon", primary: true, cell: (row) => <Horizon row={row} />, sortValue: (row) => row.horizon_end };
-const outcome: Column<LedgerRow> = { id: "outcome", header: "Outcome", primary: true, cell: (row) => <Outcome row={row} />, sortValue: (row) => row.status };
+const made: Column<LedgerRow> = { id: "registered", header: "Made", cell: (row) => <Made at={row.registered_at} />, sortValue: (row) => row.registered_at };
+const agent: Column<LedgerRow> = { id: "agent", header: "Made by", cell: (row) => <AgentName agent={row.agent} />, sortValue: (row) => row.agent ?? undefined };
+const stated: Column<LedgerRow> = {
+  id: "confidence",
+  header: "Chance given",
+  help: "How likely the forecaster said this was when it made the call.",
+  align: "right",
+  primary: true,
+  cell: (row) => formatPct(row.confidence * 100, 0),
+  sortValue: (row) => row.confidence,
+};
+const horizon: Column<LedgerRow> = { id: "horizon", header: "Due", help: "When the call's time is up and it is scored against what happened.", primary: true, cell: (row) => <Horizon row={row} />, sortValue: (row) => row.horizon_end };
+const outcome: Column<LedgerRow> = { id: "outcome", header: "Result", primary: true, cell: (row) => <Outcome row={row} />, sortValue: (row) => row.status };
 const theme: Column<LedgerRow> = {
   id: "theme",
   header: "Theme",
+  className: "hidden @min-[66rem]:table-cell",
   cell: (row) =>
     row.theme ? (
-      <Link to="/themes/$id" params={{ id: row.theme.id }} search={{}} onClick={(event) => event.stopPropagation()} title={row.theme.title} className="whitespace-nowrap text-accent underline underline-offset-2">
-        {row.theme.ref}
+      <Link to="/themes/$id" params={{ id: row.theme.id }} search={{}} onClick={(event) => event.stopPropagation()} title={row.theme.title} className="line-clamp-2 max-w-56 min-w-32 hover:underline hover:underline-offset-4">
+        <Untrusted>{row.theme.title}</Untrusted>
       </Link>
     ) : (
       <span className="text-muted">none</span>
     ),
 };
-// Model-written: text only.
-const claim: Column<LedgerRow> = { id: "claim", header: "Claim", cell: (row) => <span className="line-clamp-2 max-w-[28rem] min-w-48 [overflow-wrap:anywhere]">{row.claim}</span> };
 
-// The call's ego network (M6): its evidence, its theme, the entities it is about.
-const graph: Column<LedgerRow> = { id: "graph", header: "Graph", cell: (row) => <OpenInGraph type="prediction" id={row.id} compact /> };
+// The graph around a call opens from its audit drawer, with its rationale and evidence.
 
 /** The full ledger. */
-export const LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, agent, stated, horizon, outcome, theme, claim, graph];
+export const LEDGER_COLUMNS: Column<LedgerRow>[] = [call, made, agent, stated, horizon, outcome, theme];
 /** A ledger that already belongs to one agent or one theme: no need to repeat it per row. */
-export const AGENT_LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, stated, horizon, outcome, claim, graph];
-export const THEME_LEDGER_COLUMNS: Column<LedgerRow>[] = [registered, call, agent, stated, horizon, outcome, claim, graph];
+export const AGENT_LEDGER_COLUMNS: Column<LedgerRow>[] = [call, made, stated, horizon, outcome];
+export const THEME_LEDGER_COLUMNS: Column<LedgerRow>[] = [call, made, agent, stated, horizon, outcome];

@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from "react";
 
 /** One provider at the root gives every tooltip the same delay. */
 export function TooltipProvider({ children }: { children: ReactNode }) {
-  return <RadixTooltip.Provider delayDuration={300}>{children}</RadixTooltip.Provider>;
+  return <RadixTooltip.Provider delayDuration={350} skipDelayDuration={400}>{children}</RadixTooltip.Provider>;
 }
 
 interface TooltipProps {
@@ -21,7 +21,7 @@ export function Tooltip({ content, children }: TooltipProps) {
         <RadixTooltip.Content
           sideOffset={6}
           collisionPadding={8}
-          className="z-50 max-w-72 rounded-control border border-line bg-raised px-2 py-1 text-data text-text shadow-overlay"
+          className="z-50 max-w-80 origin-(--radix-tooltip-content-transform-origin) rounded-control border border-line bg-surface px-control-x py-1.5 text-data text-text shadow-overlay data-[state=delayed-open]:animate-pop-in"
         >
           {content}
         </RadixTooltip.Content>

@@ -57,10 +57,12 @@ class Capability(BaseModel):
 # The Display sets the dashboard ships (dashboard/src/theme/sets.ts). A value outside them
 # is a 422 on write and reads back as "nothing saved".
 DisplayMode = Literal["night", "day"]
-DisplayPalette = Literal["sova", "geist", "once"]
+DisplayPalette = Literal["sova", "geist", "once", "carbon", "stone"]
 DisplayFont = Literal["plex", "geist", "system"]
 DisplayRadius = Literal["sharp", "soft", "round"]
-DisplayDensity = Literal["compact", "comfortable"]
+DisplayDensity = Literal["comfortable", "compact"]
+# The ticker is gone from the dashboard, which always sends "off"; "on" stays valid for rows
+# saved before that.
 DisplayTicker = Literal["on", "off"]
 
 

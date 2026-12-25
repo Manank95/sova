@@ -4,6 +4,7 @@ import type { AuditChain, ChainSignal, DecisionRow, FillRow, LotRow, OrderRow, P
 import { formatPct, formatPrice, formatQuantity, formatStamp, humanize } from "../../lib/format";
 import { Icon, MoneyText, StatusDot, Untrusted } from "../../ui";
 import { InjectionFlag } from "../../pages/news/marks";
+import { outOf100 } from "../../pages/news/words";
 import { RiskChecks } from "../../pages/shared/RiskChecks";
 
 type Hop = "documents" | "claims" | "events" | "themes" | "predictions" | "signals" | "decisions" | "orders" | "fills" | "lots" | "positions";
@@ -73,7 +74,7 @@ function Prediction({ row, chain }: { row: PredictionRow; chain: AuditChain }) {
       <Facts>
         {row.status}
         {row.hit !== null && row.hit !== undefined && (row.hit ? ", came true" : ", did not come true")}
-        {typeof row.brier === "number" && `, Brier ${row.brier.toFixed(3)}`}, registered {formatStamp(row.registered_at)}, horizon ends {formatStamp(row.horizon_end)}
+        {typeof row.brier === "number" && `, error score ${row.brier.toFixed(3)} (Brier, lower is better)`}. Made {formatStamp(row.registered_at)}, due {formatStamp(row.horizon_end)}
       </Facts>
       <Skill chain={chain} id={row.skill_version_id} />
     </>
@@ -88,7 +89,7 @@ function Signal({ row, chain }: { row: ChainSignal; chain: AuditChain }) {
       </p>
       {row.rationale && <p className="m-0 text-ui break-words text-muted">{row.rationale}</p>}
       <Facts>
-        {typeof row.strength === "number" && `strength ${row.strength.toFixed(2)}, `}
+        {typeof row.strength === "number" && `strength ${outOf100(row.strength)} out of 100, `}
         {row.horizon && `horizon ${row.horizon}, `}
         {formatStamp(row.created_at)}
       </Facts>
@@ -199,7 +200,7 @@ function blocks(chain: AuditChain, hop: Hop): { id: string; body: ReactNode }[] 
               {row.source ?? "unknown source"}
               {row.published_at && `, published ${formatStamp(row.published_at)}`}
             </Facts>
-            {row.url && <p className="m-0 font-data text-data break-all text-muted">{row.url}</p>}
+            {row.url && <p className="m-0 font-data [overflow-wrap:anywhere] text-data text-muted">{row.url}</p>}
           </>
         ),
       }));
@@ -210,7 +211,7 @@ function blocks(chain: AuditChain, hop: Hop): { id: string; body: ReactNode }[] 
           <>
             <p className="m-0 text-ui break-words">{row.text}</p>
             {flagged.claims.has(row.id) && <Flag />}
-            {typeof row.confidence === "number" && <Facts>confidence {row.confidence.toFixed(2)}</Facts>}
+            {typeof row.confidence === "number" && <Facts>{formatPct(row.confidence * 100, 0)} sure of it</Facts>}
           </>
         ),
       }));
@@ -224,7 +225,7 @@ function blocks(chain: AuditChain, hop: Hop): { id: string; body: ReactNode }[] 
             <Facts>
               {humanize(row.event_type)}
               {row.occurred_at && `, ${formatStamp(row.occurred_at)}`}
-              {typeof row.importance === "number" && `, importance ${row.importance.toFixed(2)}`}
+              {typeof row.importance === "number" && `, importance ${outOf100(row.importance)} out of 100`}
             </Facts>
           </>
         ),
@@ -292,11 +293,11 @@ function Rows({ rows, startId, many, detail }: { rows: StepRow[]; startId: strin
   const start = rows.find((row) => row.id === startId);
   const shown = all ? rows : start && !first.includes(start) ? [...first.slice(0, PER_HOP - 1), start] : first;
   return (
-    <div className="mt-1 flex flex-col gap-2">
+    <div className="mt-1.5 flex flex-col gap-3">
       {shown.map((row) => {
         const isStart = row.id === startId;
         return (
-          <div key={row.id} className={`flex flex-col gap-0.5 rounded-control border px-2 py-1.5 ${isStart ? "border-muted bg-raised" : "border-line"}`}>
+          <div key={row.id} className={`flex min-w-0 flex-col gap-1 ${isStart ? "rounded-panel border border-line bg-raised p-3" : ""}`}>
             {isStart && <span className="text-data text-muted">Opened from this row</span>}
             {row.body}
             {isStart && detail}
@@ -331,7 +332,7 @@ export function ChainSteps({ chain, detail }: { chain: AuditChain; detail?: Reac
   return (
     <ol className="m-0 list-none p-0">
       {steps.map((step, index) => (
-        <li key={step.hop} data-hop={step.hop} className="relative pb-4 pl-6 last:pb-0">
+        <li key={step.hop} data-hop={step.hop} className="relative pb-6 pl-6 last:pb-0">
           {index < steps.length - 1 && <span aria-hidden="true" className="absolute top-3 bottom-0 left-[5px] w-px bg-line" />}
           <span aria-hidden="true" className={`absolute top-1 left-0 size-[11px] rounded-full border-2 bg-surface ${step.hidden ? "border-line" : "border-muted"}`} />
           <h3 className="m-0 text-ui font-semibold">{step.rows.length > 1 ? `${step.many}, ${step.rows.length}` : step.rows.length === 1 ? step.one : step.many}</h3>

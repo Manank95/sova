@@ -3,21 +3,22 @@ import { getRouteApi } from "@tanstack/react-router";
 import { ApiError } from "../../api/client";
 import { explainError } from "../../api/errors";
 import { opsJobRunsQuery, opsJobsQuery } from "../../api/ops";
-import type { OpsJob, OpsJobRun } from "../../api/types";
-import { formatRelative, formatSpan, formatStamp } from "../../lib/format";
+import type { OpsJob, OpsJobRun, OpsJobsOut } from "../../api/types";
+import { formatClock, formatRelative, formatSpan, formatStamp } from "../../lib/format";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import { useNow } from "../../lib/useNow";
-import { Button, DataTable, Drawer, EmptyState, ErrorState, isolate, Panel, SkeletonRows, StatusDot, Untrusted, type Column } from "../../ui";
+import { Button, DataTable, Drawer, EmptyState, ErrorState, isolate, Panel, SkeletonRows, Stat, StatTile, StatusDot, TileRow, Untrusted, type Column } from "../../ui";
+import { jobName } from "./names";
 import { Notes, RunStatus, seconds, usd } from "./parts";
 
 const route = getRouteApi("/ops");
 const NARROW = "(max-width: 1023px)";
 
-/** A run's error or skip reason. It can quote a fetched headline or a model's words: text
- * only, isolated, and broken anywhere so one long token cannot widen the page. */
 /** The run has an error, a skip reason or a count of skipped items to show. */
 const said = (run: OpsJobRun | null | undefined): boolean => Boolean(run && (run.error || run.skipped || (run.skipped_count ?? 0) > 0));
 
+/** A run's error or skip reason. It can quote a fetched headline or a model's words: text
+ * only, isolated, and broken anywhere so one long token cannot widen the page. */
 function RunText({ run }: { run: OpsJobRun }) {
   if (!said(run)) return null;
   return (
@@ -49,47 +50,49 @@ function When({ at, now }: { at: string; now: number }) {
   );
 }
 
+/** A moment as the time from now; the full stamp is its title and in the opened row. */
+function Soon({ at, now }: { at: string; now: number }) {
+  return (
+    <time dateTime={at} title={`${formatStamp(at)} your time`} className="whitespace-nowrap">
+      {formatRelative(at, now)}
+    </time>
+  );
+}
+
 function jobColumns(now: number): Column<OpsJob>[] {
   return [
     {
       id: "job",
       header: "Job",
       primary: true,
-      width: "min-w-44",
-      sortValue: (row) => row.key,
+      width: "min-w-56",
+      sortValue: (row) => jobName(row.key),
       cell: (row) => (
         <span className="flex min-w-0 flex-col">
-          <span className="font-ui text-ui font-semibold [overflow-wrap:anywhere]">{row.key}</span>
-          {(row.agents.length !== 1 || row.agents[0] !== row.key) && <span className="text-muted [overflow-wrap:anywhere]">runs {row.agents.join(", ") || "no agent"}</span>}
-          {(row.shared_with ?? []).length > 0 && <span data-shared className="text-muted [overflow-wrap:anywhere]">shared with {(row.shared_with ?? []).join(", ")}: they record runs under the same agent</span>}
-          {!row.registered && <span data-unregistered>not in the running worker</span>}
+          <span className="font-ui text-ui font-semibold [overflow-wrap:anywhere]">{jobName(row.key)}</span>
+          <span className="text-muted [overflow-wrap:anywhere]">{row.key}</span>
         </span>
       ),
     },
-    { id: "schedule", header: "Schedule (cron, UTC)", cell: (row) => <span className="whitespace-nowrap">{row.schedule}</span> },
     {
       id: "status",
-      header: "Last scheduled runs",
+      header: "Last run",
       primary: true,
       sortValue: (row) => row.last_run?.status,
-      cell: (row) =>
-        row.last_run ? (
-          <span className="flex flex-col">
-            <RunStatus status={row.last_run.status} />
-            {/* Several agents: the status is the worst of their newest runs; the arrow lists each. */}
-            {(row.last_runs ?? []).length > 1 && <span className="whitespace-nowrap text-muted">worst of {(row.last_runs ?? []).length} agents</span>}
-          </span>
-        ) : (
-          <span className="text-muted">never ran</span>
-        ),
+      cell: (row) => (
+        <span className="flex flex-col">
+          {row.last_run ? <RunStatus status={row.last_run.status} /> : <span className="text-muted">never ran</span>}
+          {!row.registered && <span data-unregistered className="text-muted">not in the running worker</span>}
+        </span>
+      ),
     },
     {
       id: "started",
-      header: "Started, your time",
+      header: "Started",
       // The pass: the earliest start among the agents' newest runs, and their time added up.
       // The worst run's own start and duration are in the row's expanded list.
       sortValue: (row) => row.pass_started_at ?? undefined,
-      cell: (row) => (row.pass_started_at ? <When at={row.pass_started_at} now={now} /> : null),
+      cell: (row) => (row.pass_started_at ? <Soon at={row.pass_started_at} now={now} /> : null),
     },
     {
       id: "duration",
@@ -100,13 +103,12 @@ function jobColumns(now: number): Column<OpsJob>[] {
     },
     {
       id: "next",
-      header: "Next fire, your time",
+      header: "Next run",
       primary: true,
+      align: "right",
       sortValue: (row) => row.next_fire ?? undefined,
-      cell: (row) => (row.next_fire ? <When at={row.next_fire} now={now} /> : <span className="text-muted">not known</span>),
+      cell: (row) => (row.next_fire ? <Soon at={row.next_fire} now={now} /> : <span className="text-muted">not known</span>),
     },
-    // Only a failure or a skip has something to say; it is the row's last line.
-    { id: "said", header: "Error or skip reason", primary: true, blank: (row) => !said(row.last_run), cell: (row) => (row.last_run ? <RunText run={row.last_run} /> : null) },
   ];
 }
 
@@ -114,30 +116,43 @@ function runColumns(now: number, several: boolean): Column<OpsJobRun>[] {
   const columns: Column<OpsJobRun>[] = [
     { id: "started", header: "Started, your time", primary: true, cell: (row) => <When at={row.started_at} now={now} /> },
     { id: "status", header: "Status", primary: true, cell: (row) => <RunStatus status={row.status} /> },
-    { id: "trigger", header: "Trigger", cell: (row) => row.trigger },
+    { id: "trigger", header: "Started by", cell: (row) => row.trigger },
     { id: "duration", header: "Took", align: "right", primary: true, cell: (row) => (row.status === "running" ? "still running" : seconds(row.seconds)) },
     { id: "cost", header: "Model cost", align: "right", cell: (row) => (typeof row.cost_usd === "number" ? usd(row.cost_usd) : <span className="text-muted">none</span>) },
-    { id: "said", header: "Error or skip reason", primary: true, blank: (row) => !said(row), cell: (row) => <RunText run={row} /> },
+    { id: "said", header: "What it said", primary: true, blank: (row) => !said(row), cell: (row) => <RunText run={row} /> },
   ];
   if (several) columns.splice(1, 0, { id: "agent", header: "Agent", cell: (row) => row.agent });
   return columns;
 }
 
-/** One job's recorded runs, newest first, every trigger, a page at a time. */
 /** The runs of the job's latest scheduled pass, one per agent step, in the order they ran. */
 function Steps({ job, now }: { job: OpsJob; now: number }) {
   const steps = job.last_runs ?? [];
-  if (steps.length === 0) return <p className="m-0 text-ui text-muted">No scheduled run of this job is recorded.</p>;
+  const shared = job.shared_with ?? [];
   return (
-    <div className="flex flex-col gap-1">
-      <p className="m-0 text-data text-muted">
-        {steps.length === 1 ? "The newest scheduled run of this job's one agent." : `The newest scheduled run of each of this job's ${steps.length} agents, in the job's order. The row's status is the worst of them.`}
-      </p>
-      <DataTable label={`Newest scheduled runs of ${job.key}`} columns={runColumns(now, true)} rows={steps} rowKey={(row) => row.run_id} />
+    <div className="flex flex-col gap-4">
+      <dl className="m-0 flex flex-wrap gap-x-10 gap-y-3">
+        <Stat label="Schedule (cron, UTC)">{job.schedule}</Stat>
+        {job.pass_started_at && <Stat label="Last started, your time">{formatStamp(job.pass_started_at)}</Stat>}
+        {job.next_fire && <Stat label="Next run, your time">{formatStamp(job.next_fire)}</Stat>}
+        <Stat label={job.agents.length === 1 ? "Runs the agent" : "Runs the agents"}>
+          <span className="[overflow-wrap:anywhere]">{job.agents.join(", ") || "none"}</span>
+        </Stat>
+      </dl>
+      {shared.length > 0 && <Notes notes={[`Shared with ${shared.join(", ")}: they record runs under the same agent.`]} />}
+      {steps.length === 0 ? (
+        <p className="m-0 text-ui text-muted">No scheduled run of this job is recorded.</p>
+      ) : (
+        <div className="flex flex-col gap-1">
+          {steps.length > 1 && <p className="m-0 text-data text-muted">The newest scheduled run of each of this job's {steps.length} agents, in the job's order. The row's status is the worst of them.</p>}
+          <DataTable label={`Newest scheduled runs of ${job.key}`} columns={runColumns(now, true)} rows={steps} rowKey={(row) => row.run_id} />
+        </div>
+      )}
     </div>
   );
 }
 
+/** One job's recorded runs, newest first, every trigger, a page at a time. */
 function RunHistory({ jobKey, shared, onClose }: { jobKey: string; shared: readonly string[]; onClose: () => void }) {
   const now = useNow();
   const runs = useInfiniteQuery(opsJobRunsQuery(jobKey));
@@ -189,12 +204,86 @@ function RunHistory({ jobKey, shared, onClose }: { jobKey: string; shared: reado
   );
 }
 
+/** What is wrong, in one place; or that nothing is. */
+function Health({ data, now, onOpen }: { data: OpsJobsOut; now: number; onOpen: (job: string) => void }) {
+  const failed = data.jobs.filter((job) => job.last_run?.status === "failed");
+  const problems = data.worker.problems ?? [];
+  // Without a healthy worker nothing is registered; that is one problem, not one per job.
+  const missing = data.worker.healthy ? data.jobs.filter((job) => !job.registered) : [];
+  const wrong = failed.length + (data.worker.healthy ? 0 : 1) + (missing.length > 0 ? 1 : 0);
+  const ran = data.jobs.filter((job) => job.last_run).length;
+  const fine = data.jobs.filter((job) => job.last_run?.status === "succeeded" && !job.last_run.skipped).length;
+  const other = ran - fine - failed.length;
+  const next = data.jobs.filter((job) => job.next_fire && job.key !== "heartbeat").sort((a, b) => a.next_fire!.localeCompare(b.next_fire!))[0];
+  const age = data.worker.age_seconds;
+  const beat = age === null || age === undefined ? "no heartbeat yet" : `last heartbeat ${formatSpan(age * 1000)} ago`;
+  return (
+    <>
+      <Panel
+        title={
+          <span className="inline-flex items-center gap-2.5">
+            <StatusDot tone={wrong === 0 ? "gain" : "fault"} shape={wrong === 0 ? "on" : "alert"} label={wrong === 0 ? "All well" : "Needs attention"} />
+            {wrong === 0 ? "Everything is running" : wrong === 1 ? "1 thing needs attention" : `${wrong} things need attention`}
+          </span>
+        }
+        meta={`read ${formatRelative(data.as_of, now)}`}
+        flush={wrong > 0}
+      >
+        {wrong > 0 ? (
+          <ul aria-label="What needs attention" className="m-0 list-none divide-y divide-line p-0">
+            {!data.worker.healthy && (
+              <li className="flex flex-col gap-1 px-pad py-3">
+                <span className="text-ui font-semibold">The worker is not healthy, {beat}</span>
+                {problems.map((problem) => (
+                  <span key={problem} className="text-data text-muted [overflow-wrap:anywhere]">{problem}</span>
+                ))}
+                {problems.length === 0 && <span className="text-data text-muted">Nothing runs on schedule until it is back.</span>}
+              </li>
+            )}
+            {missing.length > 0 && (
+              <li className="flex flex-col gap-1 px-pad py-3">
+                <span className="text-ui font-semibold">{missing.length === 1 ? "1 job is" : `${missing.length} jobs are`} not in the running worker</span>
+                <span className="text-data text-muted">{missing.map((job) => jobName(job.key)).join(", ")}. The worker may be older than this code; restart it to pick them up.</span>
+              </li>
+            )}
+            {failed.map((job) => (
+              <li key={job.key} data-failed-job={job.key} className="flex flex-wrap items-start gap-x-6 gap-y-2 px-pad py-3">
+                <span className="flex min-w-0 flex-1 basis-64 flex-col gap-1">
+                  <span className="text-ui font-semibold">{jobName(job.key)} failed{job.pass_started_at && ` ${formatRelative(job.pass_started_at, now)}`}</span>
+                  <RunText run={job.last_run!} />
+                </span>
+                <Button onClick={() => onOpen(job.key)}>Show its runs</Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="m-0 text-ui text-muted">The worker is healthy and no job failed the last time it ran.</p>
+        )}
+      </Panel>
+      <TileRow label="Health">
+        <StatTile label="Worker" sub={beat}>
+          {data.worker.healthy ? "Healthy" : "Not healthy"}
+        </StatTile>
+        <StatTile label="Last runs" sub={`${failed.length === 0 ? "none" : failed.length} failed${other > 0 ? `, ${other} skipped or still running` : ""}`}>
+          {fine} of {ran} fine
+        </StatTile>
+        <StatTile label="Next job" sub={next ? `${jobName(next.key)}, at ${formatClock(next.next_fire!)}` : "the worker has not said"}>
+          {next ? formatRelative(next.next_fire!, now) : "Not known"}
+        </StatTile>
+        <StatTile label="Jobs" sub="on the schedule">
+          {data.jobs.length}
+        </StatTile>
+      </TileRow>
+    </>
+  );
+}
+
 /**
- * Jobs: every job this code registers, its cron schedule, the newest scheduled run and when
- * the running worker fires it next (from the worker's heartbeat). A job can run several
- * agents: the row's status is the worst of each agent's newest scheduled run (`last_run`)
- * and the arrow lists them (`last_runs`). The table follows the activity feed; a row opens the job's
- * run history, whose address is `?job=<key>`.
+ * Health and jobs: what is wrong first, then every job this code registers with its newest
+ * scheduled run and when the running worker fires it next (from the worker's heartbeat). A
+ * job can run several agents: the row's status is the worst of each agent's newest scheduled
+ * run (`last_run`) and the arrow lists them (`last_runs`) with the schedule. The table follows
+ * the activity feed; a row opens the job's run history, whose address is `?job=<key>`.
  */
 export default function Jobs() {
   const now = useNow();
@@ -203,30 +292,17 @@ export default function Jobs() {
   const jobs = useQuery(opsJobsQuery);
   const open = (job: string | undefined) => void navigate({ search: (previous) => ({ ...previous, job }), replace: job === undefined });
   const data = jobs.data;
-  // Below 1024 px seven columns leave the name and the error a few characters each: every
-  // job is a card there, with the error on its own full-width line.
   const narrow = useMediaQuery(NARROW);
-  const failed = data?.jobs.filter((job) => job.last_run?.status === "failed").length ?? 0;
-  const age = data?.worker.age_seconds;
+  const notes = [...(data?.notes ?? []), ...((data?.unknown ?? []).length > 0 ? [`The running worker also has jobs this code does not register: ${(data?.unknown ?? []).join(", ")}.`] : [])];
   return (
-    <div className="flex flex-col gap-gap">
+    <div className="flex animate-rise-in flex-col gap-gap">
       {jobs.isPending && <SkeletonRows rows={8} label="Loading the jobs" />}
       {jobs.error && <ErrorState explanation={explainError(jobs.error, "The jobs")} onRetry={() => void jobs.refetch()} />}
       {data && (
         <>
-          <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-ui">
-            {data.worker.healthy ? <StatusDot tone="gain" shape="on" label="Worker healthy" /> : <StatusDot tone="fault" shape="alert" label="Worker not healthy" />}
-            <span>
-              Worker {data.worker.healthy ? "healthy" : "not healthy"}, {age === null || age === undefined ? "no heartbeat yet" : `last heartbeat ${formatSpan(age * 1000)} ago`}.
-            </span>
-            <span className="text-muted">
-              {data.jobs.length} jobs, {failed === 0 ? "none" : failed} with a failed last run. Read {formatRelative(data.as_of, now)}.
-            </span>
-          </p>
-          {(data.worker.problems ?? []).length > 0 && <Notes notes={data.worker.problems ?? []} />}
-          <Notes notes={data.notes ?? []} />
-          {(data.unknown ?? []).length > 0 && <Notes notes={[`The running worker also has jobs this code does not register: ${(data.unknown ?? []).join(", ")}.`]} />}
-          <Panel title="Jobs" meta="a row opens its run history" flush>
+          <Health data={data} now={now} onOpen={open} />
+          <Notes notes={notes} />
+          <Panel title="Jobs" hint="Select a row for its past runs; the arrow shows its schedule and what it runs." flush>
             <DataTable
               label="Jobs"
               columns={jobColumns(now)}
@@ -236,7 +312,7 @@ export default function Jobs() {
               rowActionLabel="Show the run history"
               cards={narrow}
               expand={(row) => <Steps job={row} now={now} />}
-              expandLabel="each agent's newest scheduled run"
+              expandLabel="the schedule and the newest runs"
             />
           </Panel>
         </>

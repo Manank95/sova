@@ -34,7 +34,7 @@ export function Ledger({ filters, columns = LEDGER_COLUMNS, pageSize, label = "C
   if (error) {
     return (
       <div className="p-pad">
-        <ErrorState compact explanation={explainError(error, "The ledger")} onRetry={isInvalidRequest(error) ? undefined : () => void refetch()}>
+        <ErrorState compact explanation={explainError(error, "The calls")} onRetry={isInvalidRequest(error) ? undefined : () => void refetch()}>
           {isInvalidRequest(error) && onClear && <Button onClick={onClear}>Clear filters</Button>}
         </ErrorState>
       </div>
@@ -59,8 +59,8 @@ export function Ledger({ filters, columns = LEDGER_COLUMNS, pageSize, label = "C
         empty={
           <div className="p-pad">
             {empty ?? (
-              <EmptyState compact title={filtered ? "No call matches these filters" : "No call has been registered yet"}>
-                {filtered ? "Loosen or clear a filter to see more of the ledger." : "Calls appear here when an agent registers a prediction."}
+              <EmptyState compact title={filtered ? "No call matches these filters" : "No call has been made yet"}>
+                {filtered ? "Loosen or clear a filter to see more calls." : "Calls appear here when an agent makes a prediction."}
               </EmptyState>
             )}
           </div>

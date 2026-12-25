@@ -25,7 +25,7 @@ export function ReportsTab({ strategy }: { strategy: string }) {
           const items = data.items.filter((item) => item.kind === kind.kind);
           return (
             <Panel key={kind.kind} title={kindLabel(kind.kind)} meta={`${items.length} reports`} flush>
-              <div className="max-h-[32rem] overflow-auto">
+              <div className="sv-scroll relative max-h-[32rem] overflow-auto">
                 <ReportList items={items} label={`${kindLabel(kind.kind)} reports`} />
               </div>
             </Panel>

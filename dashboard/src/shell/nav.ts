@@ -45,6 +45,14 @@ export const DESTINATIONS: readonly Destination[] = [
   { id: "settings", label: "Settings", to: "/settings/display", icon: "settings", owns: under("/settings"), allowed: () => true },
 ];
 
+/** How the rail groups its destinations; a group's name is shown when the rail is open.
+ * Settings and the account are at the foot of the rail, outside the groups. */
+export const RAIL_GROUPS: readonly { label: string | null; ids: readonly string[] }[] = [
+  { label: null, ids: ["desk", "strategies", "portfolio"] },
+  { label: "Intelligence", ids: ["intelligence"] },
+  { label: "Records", ids: ["reports", "review", "operations"] },
+];
+
 export function destinationsFor(me: Me): Destination[] {
   return DESTINATIONS.filter((destination) => destination.allowed(me));
 }
@@ -64,7 +72,7 @@ export function hasIntelligence(me: Me): boolean {
  * `me` with the sections the plan actually lets the viewer use. With intelligence switched
  * off the API refuses calls, themes and news whatever the grants say, so the shell drops
  * them once here and every screen that asks `me.sections` follows: the Intelligence
- * destination, the Desk panels, the ticker, the palette.
+ * destination, the Desk panels, the palette.
  */
 export function withPlan(me: Me): Me {
   if (hasIntelligence(me)) return me;

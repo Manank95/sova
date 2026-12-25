@@ -5,9 +5,10 @@ import { explainError } from "../api/errors";
 import { strategyDetailQuery, strategyPerformanceQuery, strategyPositionsQuery } from "../api/queries";
 import type { StrategyTab } from "../router";
 import { useMe } from "../shell/MeContext";
-import { EmptyState, ErrorState, Panel, SkeletonRows, TabPanel, Tabs } from "../ui";
+import { EmptyState, ErrorState, Panel, Skeleton, SkeletonRows, TabPanel, Tabs } from "../ui";
 import { PerformanceView } from "./shared/PerformanceView";
 import { PositionsGrid } from "./shared/PositionsGrid";
+import { strategyTitle } from "./strategies/strategyName";
 import { BacktestsTab } from "./strategy/BacktestsTab";
 import { CallsTab } from "./strategy/CallsTab";
 import { ConfigTab } from "./strategy/ConfigTab";
@@ -23,20 +24,20 @@ const TABS: readonly { value: StrategyTab; label: string; section?: string }[] =
   { value: "positions", label: "Positions", section: "positions" },
   { value: "decisions", label: "Decisions", section: "positions" },
   { value: "calls", label: "Calls", section: "calls" },
-  { value: "config", label: "Config" },
+  { value: "config", label: "Settings" },
   { value: "backtests", label: "Backtests" },
-  { value: "spec", label: "Spec" },
+  { value: "spec", label: "How it works" },
   { value: "reports", label: "Reports", section: "reports" },
 ];
 
-function Performance({ strategy }: { strategy: string }) {
+function Performance({ strategy, name }: { strategy: string; name: string }) {
   const search = route.useSearch();
   const navigate = route.useNavigate();
   const range = search.range ?? "3m";
   const result = useQuery(strategyPerformanceQuery(strategy, range));
   return (
     <Panel title="Performance">
-      <PerformanceView result={result} name={strategy} range={range} onRange={(next) => void navigate({ search: (previous) => ({ ...previous, range: next }), replace: true })} />
+      <PerformanceView result={result} name={name} range={range} onRange={(next) => void navigate({ search: (previous) => ({ ...previous, range: next }), replace: true })} />
     </Panel>
   );
 }
@@ -73,8 +74,15 @@ export default function Strategy() {
 
   if (isPending) {
     return (
-      <div className="p-pad">
-        <SkeletonRows rows={8} label={`Loading ${key}`} />
+      <div role="status" className="flex flex-col gap-gap p-pad">
+        <span className="sr-only">Loading {key}</span>
+        <Skeleton className="h-20 w-full max-w-lg" />
+        <div className="grid grid-cols-2 gap-gap @min-[60rem]:grid-cols-4">
+          {[0, 1, 2, 3].map((tile) => (
+            <Skeleton key={tile} className="h-32 w-full" />
+          ))}
+        </div>
+        <Skeleton className="h-96 w-full" />
       </div>
     );
   }
@@ -89,15 +97,10 @@ export default function Strategy() {
 
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <nav aria-label="Breadcrumb" className="text-data text-muted">
-        <Link to="/strategies" className="underline underline-offset-2 hover:text-text">
-          Strategies
-        </Link>
-      </nav>
       <Header detail={data} />
       <Tabs label={`${key} sections`} value={tab} onValueChange={(value) => void navigate({ search: (previous) => ({ ...previous, tab: value as StrategyTab }) })} tabs={tabs}>
         <TabPanel value="performance">
-          <Performance strategy={key} />
+          <Performance strategy={key} name={strategyTitle(data.name, data.key)} />
         </TabPanel>
         <TabPanel value="positions">
           <Positions strategy={key} />

@@ -5,13 +5,13 @@ import { explainError } from "../api/errors";
 import { reportsQuery } from "../api/intel";
 import type { ReportEntry, ReportKind } from "../api/types";
 import { useMe } from "../shell/MeContext";
-import { EmptyState, ErrorState, Panel, Segmented, SkeletonRows } from "../ui";
+import { Button, cx, EmptyState, ErrorState, PageHeader, Panel, Segmented, SkeletonRows } from "../ui";
 import { ReportList } from "./reports/ReportList";
 import { kindLabel, reportDay } from "./reports/reportRef";
 
 const route = getRouteApi("/reports");
 /** Reports shown per kind before "Show all": the newest are the ones that get read. */
-const PER_KIND = 8;
+const PER_KIND = 6;
 
 function KindPanel({ kind, items, expanded }: { kind: ReportKind; items: ReportEntry[]; expanded: boolean }) {
   const [all, setAll] = useState(expanded);
@@ -19,7 +19,7 @@ function KindPanel({ kind, items, expanded }: { kind: ReportKind; items: ReportE
   return (
     <Panel
       title={kindLabel(kind.kind)}
-      meta={`${kind.count} reports, latest ${reportDay(kind.latest_date)}`}
+      meta={`${items.length} ${items.length === 1 ? "report" : "reports"}, latest ${reportDay(kind.latest_date)}`}
       actions={
         kind.strategy && (
           <Link to="/strategies/$key" params={{ key: kind.strategy }} search={{ tab: "reports" }} className="text-data text-accent underline underline-offset-2">
@@ -32,9 +32,9 @@ function KindPanel({ kind, items, expanded }: { kind: ReportKind; items: ReportE
       <ReportList items={shown} label={`${kindLabel(kind.kind)} reports`} />
       {items.length > PER_KIND && (
         <div className="border-t border-line px-pad py-1.5">
-          <button type="button" aria-expanded={all} onClick={() => setAll((open) => !open)} className="text-data text-accent underline underline-offset-2">
+          <Button variant="ghost" aria-expanded={all} onClick={() => setAll((open) => !open)} className="-ml-2">
             {all ? `Show the newest ${PER_KIND}` : `Show all ${items.length}`}
-          </button>
+          </Button>
         </div>
       )}
     </Panel>
@@ -58,10 +58,7 @@ export default function Reports() {
   }
   return (
     <div className="flex flex-col gap-gap p-pad">
-      <header className="flex flex-col gap-1">
-        <h1 className="m-0 text-title font-semibold">Reports</h1>
-        <p className="m-0 max-w-measure text-ui text-muted">What the strategies write up at the end of a run, kept as written. Pick one to read it.</p>
-      </header>
+      <PageHeader title="Reports" lead="What the strategies write up at the end of a run, kept as written. Pick one to read it." />
       {isPending && <SkeletonRows rows={8} label="Loading reports" />}
       {error && <ErrorState compact explanation={explainError(error, "Reports")} onRetry={() => void refetch()} />}
       {data && kinds.length === 0 && (
@@ -74,10 +71,15 @@ export default function Reports() {
           <Segmented label="Kind" value={kind} onChange={(next) => void navigate({ search: { kind: next === "all" ? undefined : next }, replace: true })} options={[{ value: "all", label: "All kinds" }, ...kinds.map((entry) => ({ value: entry.kind, label: kindLabel(entry.kind) }))]} />
         </div>
       )}
-      {data &&
-        kinds
-          .filter((entry) => kind === "all" || entry.kind === kind)
-          .map((entry) => <KindPanel key={`${entry.kind}:${kind}`} kind={entry} items={data.items.filter((item) => item.kind === entry.kind)} expanded={kind !== "all"} />)}
+      {data && kinds.length > 0 && (
+        <div className={cx("grid items-start gap-gap", kind === "all" && kinds.length > 1 && "@min-[60rem]:grid-cols-2")}>
+          {kinds
+            .filter((entry) => kind === "all" || entry.kind === kind)
+            .map((entry) => (
+              <KindPanel key={`${entry.kind}:${kind}`} kind={entry} items={data.items.filter((item) => item.kind === entry.kind)} expanded={kind !== "all"} />
+            ))}
+        </div>
+      )}
     </div>
   );
 }

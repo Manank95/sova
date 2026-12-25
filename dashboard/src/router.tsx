@@ -1,4 +1,5 @@
 import { createRootRoute, createRoute, createRouter, lazyRouteComponent, redirect, type RouterHistory } from "@tanstack/react-router";
+import { NotFound } from "./shell/NotFound";
 import { Shell } from "./shell/Shell";
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
@@ -36,7 +37,7 @@ const within = (value: unknown, lo: number, hi: number): number | undefined => {
 const SCORE_BY = ["agent", "strategy", "skill_version"] as const;
 export const SINCE = ["30d", "90d", "1y"] as const;
 const THEME_STATUS = ["active", "dormant", "all"] as const;
-const THEME_TABS = ["overview", "events"] as const;
+const THEME_TABS = ["watch", "calls", "events", "coverage", "history"] as const;
 const NEWS_TABS = ["stream", "sources"] as const;
 const NEWS_TRIAGE = ["waiting", "all"] as const;
 export const NEWS_RANGES = ["24h", "3d", "7d", "30d"] as const;
@@ -78,6 +79,7 @@ export interface NewsSearch {
 // pasted (plan §6.6).
 const root = createRootRoute({
   component: Shell,
+  notFoundComponent: NotFound,
   validateSearch: (search: Record<string, unknown>): { chain?: string } => ({ chain: text(search.chain) }),
 });
 

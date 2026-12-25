@@ -1,27 +1,32 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import type { ScoreboardFilters } from "../../api/intel";
-import type { ScoreboardOut, ScoreboardRow } from "../../api/types";
+import type { BaselineStat, ScoreboardOut, ScoreboardRow } from "../../api/types";
 import { formatPct } from "../../lib/format";
 import { PHONE, useMediaQuery } from "../../lib/useMediaQuery";
 import { useMe } from "../../shell/MeContext";
-import { Badge, cx, Icon, MoneyText } from "../../ui";
-import { BrierStrip } from "./BrierStrip";
+import { Accuracy, Badge, cx, GLOSSARY, Help, Icon, MoneyText, Tooltip } from "../../ui";
+import { ruleName, useRowNames } from "./names";
 import { RowDetail } from "./RowDetail";
-import { followedWithheld, notFollowedText, pairedText } from "./scoreWords";
+import { againstText, followedWithheld, notFollowedText, pairedText } from "./scoreWords";
+
+/** Beside the docked chat the simple rule and then the paper result leave the row; the bar's
+ * tick and the opened row still have them. */
+const RULE_ONLY = "hidden @min-[72rem]:table-cell";
+const PAPER_ONLY = "hidden @min-[56rem]:table-cell";
 
 const none = <span className="text-muted">none</span>;
 
 const VERSION_WORD = { staged: "staged", active: "in force", retired: "retired", rejected: "rejected" } as const;
 
-function Name({ row }: { row: ScoreboardRow }) {
+function Name({ row, name }: { row: ScoreboardRow; name: string }) {
   const version = row.skill_version;
   return (
     <span className="flex min-w-0 flex-col">
-      <span className="font-ui font-semibold break-all">{row.key}</span>
-      {row.is_baseline && <span className="text-muted">baseline{row.baseline_of ? ` of ${row.baseline_of}` : ""}</span>}
+      <span className="font-semibold [overflow-wrap:anywhere]">{name}</span>
+      {!version && name !== row.key && <span className="text-meta break-all text-muted">{row.key}</span>}
       {version && (
-        <span className="flex flex-wrap items-center gap-1 text-muted">
-          <Badge tone={version.status === "active" ? "gain" : "neutral"}>{VERSION_WORD[version.status]}</Badge>
+        <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-muted">
+          <Badge tone={version.status === "active" ? "info" : "neutral"}>{VERSION_WORD[version.status]}</Badge>
           {row.agent ? `calls of ${row.agent}` : "no scored agent"}
         </span>
       )}
@@ -29,26 +34,27 @@ function Name({ row }: { row: ScoreboardRow }) {
   );
 }
 
-function Brier({ row, reference }: { row: ScoreboardRow; reference: number }) {
-  return (
-    <span className="flex items-center gap-2">
-      <span className="w-11 shrink-0 text-right">{row.brier === null ? none : row.brier.toFixed(3)}</span>
-      <BrierStrip brier={row.brier} reference={reference} baselines={row.baselines ?? []} subject={row.key} />
-    </span>
-  );
+function Skill({ row, name, reference }: { row: ScoreboardRow; name: string; reference: number }) {
+  const rules = (row.baselines ?? []).filter((rule): rule is typeof rule & { brier: number } => typeof rule.brier === "number");
+  return <Accuracy brier={row.brier} reference={reference} baselines={rules.map((rule) => ({ label: ruleName(rule.label), brier: rule.brier }))} subject={name} />;
 }
 
-function Against({ row }: { row: ScoreboardRow }) {
-  const baselines = row.baselines ?? [];
-  if (baselines.length === 0) return <span className="text-muted">no baseline</span>;
+/** The rule it does worst against; the others are in the row's detail. */
+function Against({ row, reference }: { row: ScoreboardRow; reference: number }) {
+  const rules = row.baselines ?? [];
+  if (rules.length === 0) return <span className="text-muted">{row.is_baseline ? "it is one" : "no rule set"}</span>;
+  const gap = (rule: BaselineStat) => (rule.comparison === "paired" ? (rule.paired?.mean_diff ?? -Infinity) : -Infinity);
+  const hardest = rules.reduce((worst, rule) => (gap(rule) > gap(worst) ? rule : worst));
   return (
-    <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-      {baselines.map((baseline) => (
-        <li key={baseline.key}>
-          <span className="text-muted">{baseline.label}{typeof baseline.brier === "number" ? `, ${baseline.brier.toFixed(3)}` : ""}:</span> {pairedText(baseline)}
-        </li>
-      ))}
-    </ul>
+    <Tooltip content={rules.map((rule) => <span key={rule.key} className="block">{`${ruleName(rule.label)}: ${pairedText(rule)}`}</span>)}>
+      <span tabIndex={0} className="block max-w-72 min-w-44">
+        <span className="block">{againstText(hardest, reference)}</span>
+        <span className="block truncate text-muted">
+          {rules.length > 1 && `1 of ${rules.length}: `}
+          {ruleName(hardest.label)}
+        </span>
+      </span>
+    </Tooltip>
   );
 }
 
@@ -57,13 +63,50 @@ function Followed({ row, by, delayed }: { row: ScoreboardRow; by: ScoreboardFilt
   const followed = row.followed;
   if (!followed) return <span className="text-muted">{notFollowedText(me, by, row, delayed)}</span>;
   return (
-    <span className="flex flex-col">
+    <span className="flex flex-col sm:whitespace-nowrap">
       <MoneyText value={followed.net} signed digits={2} />
       <span className="text-muted">
-        {followed.followed} of {followed.calls} followed, {followed.wins} of {followed.closed} closed won
+        {followed.followed} of {followed.calls} followed, {followed.wins} of {followed.closed} won
       </span>
     </span>
   );
+}
+
+/** How many calls were scored and are waiting, and how many of the scored ones were made with
+ * owner notes in the prompt (M4): a score that rests on notes is not the agent's own record. */
+function Scored({ row }: { row: ScoreboardRow }) {
+  const steered = row.steered_n ?? 0;
+  return (
+    <span className="flex flex-col whitespace-nowrap">
+      <span>{row.scored}</span>
+      {row.open > 0 && <span className="text-muted">{row.open} open</span>}
+      {steered > 0 && (
+        <span className="text-muted" title={`${steered} of the scored calls of ${row.key} were made with owner notes in the prompt`}>
+          ({steered} with notes)
+        </span>
+      )}
+    </span>
+  );
+}
+
+interface Section {
+  id: "scored" | "waiting" | "rules";
+  /** The line that opens it; the first section has none and is always open. */
+  title?: string;
+  rows: ScoreboardRow[];
+}
+
+function sectionsOf(rows: ScoreboardRow[]): Section[] {
+  const forecasters = rows.filter((row) => !row.is_baseline);
+  const sections: Section[] = [
+    { id: "scored", rows: forecasters.filter((row) => row.scored > 0) },
+    { id: "waiting", title: "Waiting for a first score", rows: forecasters.filter((row) => row.scored === 0) },
+    { id: "rules", title: "The simple rules themselves", rows: rows.filter((row) => row.is_baseline) },
+  ];
+  const filled = sections.filter((section) => section.rows.length > 0);
+  // A selection with no scored forecaster still opens on something.
+  if (filled[0]?.title) filled[0] = { ...filled[0], title: undefined };
+  return filled;
 }
 
 interface ScoreboardProps {
@@ -74,119 +117,184 @@ interface ScoreboardProps {
   onOpen: (key: string | undefined) => void;
 }
 
-/** How many calls were scored, and how many of them were made with owner notes in the
- * prompt (M4): a score that rests on notes is not the agent's own record. */
-function Scored({ row }: { row: ScoreboardRow }) {
-  const steered = row.steered_n ?? 0;
-  if (steered === 0) return <>{row.scored}</>;
-  return (
-    <span title={`${steered} of the scored calls of ${row.key} were made with owner notes in the prompt`}>
-      {row.scored}
-      <span className="text-muted"> ({steered} with notes)</span>
-    </span>
-  );
-}
-
 /**
- * One row per agent (or strategy), in the server's order: best Brier first, rows with nothing
- * scored last. Opening a row shows its reliability diagram and its calls. Cards on a phone.
- * By skill version (the owner's, M5): one row per version, grouped by skill.
+ * One row per agent (or strategy), in the server's order: most accurate first. The rows with
+ * nothing scored and the simple rules sit under their own line, closed until asked for. Opening
+ * a row shows how it did in detail and its calls. Cards on a phone. By skill version (the
+ * owner's, M5): one row per version, grouped by skill.
  */
 export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
   const phone = useMediaQuery(PHONE);
-  const toggle = (row: ScoreboardRow) => onOpen(open === row.key ? undefined : row.key);
+  const nameOf = useRowNames(filters.by, data.rows);
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   // A skill version's row has no calibration of its own to open (M5): its calls are its agent's.
-  const opens = filters.by !== "skill_version";
-  const opener = (row: ScoreboardRow, children?: ReactNode) => !opens ? null : (
+  const versions = filters.by === "skill_version";
+  const opens = !versions;
+  const toggle = (row: ScoreboardRow) => onOpen(open === row.key ? undefined : row.key);
+  const opener = (row: ScoreboardRow, children?: ReactNode) =>
+    !opens ? null : (
+      <button
+        type="button"
+        aria-expanded={open === row.key}
+        aria-label={`${open === row.key ? "Hide" : "Show"} the details and calls of ${nameOf(row)}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          toggle(row);
+        }}
+        className="inline-flex min-h-8 min-w-6 items-center justify-center gap-1 rounded-cell text-left text-muted hover:text-text"
+      >
+        <Icon name="chevronRight" size={14} className={cx("transition-transform duration-150 ease-out", open === row.key && "rotate-90")} />
+        {children}
+      </button>
+    );
+  const hit = (row: ScoreboardRow) => (row.hit_rate === null ? none : formatPct(row.hit_rate * 100, 0));
+  const withheld = followedWithheld(data.notes);
+  const detail = (row: ScoreboardRow) => <RowDetail filters={filters} row={row} name={nameOf(row)} />;
+  // The versions of one skill sit together, newest first, so a version on trial is read beside
+  // the one it replaced; rules and followed results are per agent and are left out.
+  const sections: Section[] = versions
+    ? [{ id: "scored", rows: [...data.rows].sort((a, b) => (a.skill_version?.skill ?? a.key).localeCompare(b.skill_version?.skill ?? b.key) || (b.skill_version?.version ?? 0) - (a.skill_version?.version ?? 0)) }]
+    : sectionsOf(data.rows);
+  const isOpen = (section: Section) => !section.title || unfolded.has(section.id) || section.rows.some((row) => row.key === open);
+  const fold = (section: Section) => (
     <button
       type="button"
-      aria-expanded={open === row.key}
-      aria-label={`${open === row.key ? "Hide" : "Show"} the calibration and calls of ${row.key}`}
-      onClick={() => toggle(row)}
-      className="inline-flex min-h-6 items-center gap-1 rounded-cell text-left text-muted hover:text-text"
+      aria-expanded={isOpen(section)}
+      onClick={() =>
+        setUnfolded((current) => {
+          const next = new Set(current);
+          if (!next.delete(section.id)) next.add(section.id);
+          return next;
+        })
+      }
+      className="inline-flex h-row w-full items-center gap-2 px-pad text-left text-muted hover:text-text"
     >
-      <Icon name={open === row.key ? "chevronDown" : "chevronRight"} size={14} className="shrink-0" />
-      {children}
+      <Icon name="chevronRight" size={14} className={cx("transition-transform duration-150 ease-out", isOpen(section) && "rotate-90")} />
+      {section.title} ({section.rows.length})
     </button>
   );
-  const hit = (row: ScoreboardRow) => (row.hit_rate === null ? none : formatPct(row.hit_rate * 100, 0));
-  // By skill version (M5) the versions of one skill sit together, newest first, so a version on
-  // trial is read beside the one it replaced; baselines, followed P&L and the ledger's
-  // evidence thresholds are per agent and are left out.
-  const versions = filters.by === "skill_version";
-  const rows = versions
-    ? [...data.rows].sort((a, b) => (a.skill_version?.skill ?? a.key).localeCompare(b.skill_version?.skill ?? b.key) || (b.skill_version?.version ?? 0) - (a.skill_version?.version ?? 0))
-    : data.rows;
 
   if (phone) {
+    const field = (label: string, value: ReactNode) => (
+      <div className="flex items-baseline justify-between gap-3">
+        <dt className="shrink-0 text-muted">{label}</dt>
+        <dd className="m-0 min-w-0">{value}</dd>
+      </div>
+    );
     return (
-      <ul aria-label="Scoreboard" className="m-0 flex list-none flex-col p-0 font-data text-data">
-        {rows.map((row) => (
-          <li key={row.key} className={cx("flex flex-col gap-1.5 border-b border-line p-pad last:border-b-0", row.is_baseline && "bg-bg")}>
-            <Name row={row} />
-            <dl className="m-0 flex flex-col gap-1">
-              <div className="flex items-baseline justify-between gap-3"><dt className="text-muted">Scored</dt><dd className="m-0"><Scored row={row} /></dd></div>
-              <div className="flex items-baseline justify-between gap-3"><dt className="text-muted">Came true</dt><dd className="m-0">{hit(row)}</dd></div>
-              <div className="flex items-center justify-between gap-3"><dt className="text-muted">Brier, lower is better</dt><dd className="m-0"><Brier row={row} reference={data.reference_brier} /></dd></div>
-              {!versions && <div className="flex items-baseline justify-between gap-3"><dt className="shrink-0 text-muted">Against baseline</dt><dd className="m-0 min-w-0 text-right"><Against row={row} /></dd></div>}
-              {!versions && <div className="flex items-baseline justify-between gap-3"><dt className="shrink-0 text-muted">Followed calls, paper P&L</dt><dd className="m-0 text-right"><Followed row={row} by={filters.by} delayed={followedWithheld(data.notes)} /></dd></div>}
-            </dl>
-            <p className="m-0 text-muted">{row.open} open, {row.unscorable} unscorable.{versions ? "" : ` ${row.evidence.text}`}</p>
-            {opener(row, <span className="text-accent underline underline-offset-2">Calibration and calls</span>)}
-            {opens && open === row.key && <div className="font-ui"><RowDetail filters={filters} rowKey={row.key} /></div>}
-          </li>
+      <div className="font-data text-data">
+        {sections.map((section) => (
+          <Fragment key={section.id}>
+            {section.title && <div className="border-b border-line">{fold(section)}</div>}
+            {isOpen(section) && (
+              <ul aria-label={section.title ?? "Scoreboard"} className="m-0 flex list-none flex-col p-0">
+                {section.rows.map((row) => (
+                  <li key={row.key} className="flex flex-col gap-2 border-b border-line p-pad last:border-b-0">
+                    <Name row={row} name={nameOf(row)} />
+                    <Skill row={row} name={nameOf(row)} reference={data.reference_brier} />
+                    <dl className="m-0 flex flex-col gap-1">
+                      {!versions && row.baselines && row.baselines.length > 0 && field("Simple rule to beat", <Against row={row} reference={data.reference_brier} />)}
+                      {field("Came true", hit(row))}
+                      {field("Scored calls", <Scored row={row} />)}
+                      {!versions && field("Paper result", <Followed row={row} by={filters.by} delayed={withheld} />)}
+                    </dl>
+                    {opener(row, <span className="text-accent underline underline-offset-2">Details and calls</span>)}
+                    {opens && open === row.key && <div className="font-ui">{detail(row)}</div>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Fragment>
         ))}
-      </ul>
+      </div>
     );
   }
 
-  // Beside the docked chat the table is narrow: Unscorable and Evidence leave it so that
-  // "Followed calls, paper P&L" stays in view. A row's own detail still has its calls.
-  const NARROW = "hidden @min-[68rem]:table-cell";
-  const th = "h-row border-b border-line px-2 text-data font-normal whitespace-nowrap text-muted";
+  const th = "h-row border-b border-line px-3 text-data font-normal whitespace-nowrap text-muted last:pr-pad";
+  const td = "px-3 py-2.5 align-top last:pr-pad";
+  const columns = versions ? 5 : 7;
   return (
     <div className="sv-scroll @container relative overflow-x-auto">
-      <table aria-label="Scoreboard" className="w-full border-collapse font-data text-data">
+      <table aria-label="Scoreboard" className="w-full border-collapse font-data text-data [&>tbody:last-child>tr:last-child]:border-b-0">
         <thead>
           <tr>
-            <th scope="col" className={cx(th, "w-7")}><span className="sr-only">Show calibration and calls</span></th>
-            <th scope="col" className={cx(th, "text-left")}>{filters.by === "agent" ? "Agent" : filters.by === "strategy" ? "Strategy" : "Skill version"}</th>
-            <th scope="col" className={cx(th, "text-right")}>Scored</th>
-            <th scope="col" className={cx(th, "text-right")}>Came true</th>
-            <th scope="col" className={cx(th, "text-left")}>Brier, lower is better</th>
-            {!versions && <th scope="col" className={cx(th, "text-left")}>Against its baseline, paired</th>}
-            <th scope="col" className={cx(th, "text-right")}>Open</th>
-            <th scope="col" className={cx(th, NARROW, "text-right")}>Unscorable</th>
-            {!versions && <th scope="col" className={cx(th, "text-left whitespace-normal")}>Followed calls, paper P&L</th>}
-            {!versions && <th scope="col" className={cx(th, NARROW, "text-left")}>Evidence</th>}
+            <th scope="col" className="h-row w-9 border-b border-line pl-2">
+              <span className="sr-only">Show details and calls</span>
+            </th>
+            <th scope="col" className={cx(th, "pl-1 text-left")}>
+              {filters.by === "agent" ? "Forecaster" : filters.by === "strategy" ? "Strategy" : "Skill version"}
+            </th>
+            <th scope="col" className={cx(th, "w-56 text-left")}>
+              Accuracy
+              <Help about="Accuracy">{GLOSSARY.accuracy.text} The middle line of the bar is the coin flip; a white mark is a simple rule on the same calls.</Help>
+            </th>
+            {!versions && (
+              <th scope="col" className={cx(th, RULE_ONLY, "text-left")}>
+                Simple rule to beat
+                <Help about="Simple rule to beat">{GLOSSARY.baseline.text} Points are points of accuracy. A range means the calls so far fit anything inside it.</Help>
+              </th>
+            )}
+            <th scope="col" className={cx(th, "text-right")}>
+              Came true
+              <Help about="Came true">{GLOSSARY.hitRate.text}</Help>
+            </th>
+            <th scope="col" className={cx(th, "text-right")}>
+              Scored calls
+            </th>
+            {!versions && (
+              <th scope="col" className={cx(th, PAPER_ONLY, "text-left")}>
+                Paper result
+                <Help about="Paper result">Some calls are followed with a small paper position. This is what the closed ones made or lost, after fees.</Help>
+              </th>
+            )}
           </tr>
         </thead>
-        <tbody>
-          {rows.map((row) => (
-            <Fragment key={row.key}>
-              <tr data-row={row.key} className={cx("border-b border-line", row.is_baseline && "bg-bg")}>
-                <td className="w-7 px-1 py-1 align-top">{opener(row)}</td>
-                <th scope="row" className="min-w-48 px-2 py-1 text-left align-top font-normal"><Name row={row} /></th>
-                <td className="px-2 py-1 text-right align-top whitespace-nowrap"><Scored row={row} /></td>
-                <td className="px-2 py-1 text-right align-top">{hit(row)}</td>
-                <td className="px-2 py-1 align-top"><Brier row={row} reference={data.reference_brier} /></td>
-                {!versions && <td className="max-w-80 min-w-52 px-2 py-1 align-top"><Against row={row} /></td>}
-                <td className="px-2 py-1 text-right align-top">{row.open}</td>
-                <td className={cx(NARROW, "px-2 py-1 text-right align-top")}>{row.unscorable}</td>
-                {!versions && <td className="max-w-56 min-w-36 px-2 py-1 align-top"><Followed row={row} by={filters.by} delayed={followedWithheld(data.notes)} /></td>}
-                {!versions && <td className={cx(NARROW, "max-w-72 min-w-40 px-2 py-1 align-top text-muted")}>{row.evidence.text}</td>}
+        {sections.map((section) => (
+          <tbody key={section.id}>
+            {section.title && (
+              <tr className="border-b border-line">
+                <td colSpan={columns} className="p-0">
+                  {fold(section)}
+                </td>
               </tr>
-              {opens && open === row.key && (
-                <tr className="border-b border-line bg-bg">
-                  <td />
-                  <td colSpan={9} className="px-2 py-3 font-ui">
-                    <RowDetail filters={filters} rowKey={row.key} />
-                  </td>
-                </tr>
-              )}
-            </Fragment>
-          ))}
-        </tbody>
+            )}
+            {isOpen(section) &&
+              section.rows.map((row) => (
+                <Fragment key={row.key}>
+                  <tr data-row={row.key} onClick={opens ? () => toggle(row) : undefined} className={cx("border-b border-line", opens && "cursor-pointer hover:bg-raised", opens && open === row.key && "bg-raised")}>
+                    <td className="w-9 py-1 pl-2 align-top">{opener(row)}</td>
+                    <th scope="row" className={cx(td, "min-w-44 pl-1 text-left font-normal")}>
+                      <Name row={row} name={nameOf(row)} />
+                    </th>
+                    <td className={td}>
+                      <Skill row={row} name={nameOf(row)} reference={data.reference_brier} />
+                    </td>
+                    {!versions && (
+                      <td className={cx(td, RULE_ONLY)}>
+                        <Against row={row} reference={data.reference_brier} />
+                      </td>
+                    )}
+                    <td className={cx(td, "text-right")}>{hit(row)}</td>
+                    <td className={cx(td, "text-right")}>
+                      <Scored row={row} />
+                    </td>
+                    {!versions && (
+                      <td className={cx(td, PAPER_ONLY)}>
+                        <Followed row={row} by={filters.by} delayed={withheld} />
+                      </td>
+                    )}
+                  </tr>
+                  {opens && open === row.key && (
+                    <tr className="border-b border-line bg-bg">
+                      <td colSpan={columns} className="p-pad font-ui">
+                        {detail(row)}
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              ))}
+          </tbody>
+        ))}
       </table>
     </div>
   );

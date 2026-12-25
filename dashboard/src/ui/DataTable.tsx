@@ -8,12 +8,16 @@ import {
 import { Fragment, lazy, Suspense, useMemo, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
 import { PHONE, useMediaQuery } from "../lib/useMediaQuery";
 import { cx } from "./cx";
+import { Help } from "./Help";
 import { Icon } from "./Icon";
 import type { VirtualTableProps } from "./VirtualTable";
 
 export interface Column<T> {
   id: string;
+  /** The column's name in plain words; also the field's label on a phone card. */
   header: string;
+  /** What the column means, when the name alone does not say: shown on a "?" by the name. */
+  help?: ReactNode;
   cell: (row: T) => ReactNode;
   /** Makes the column sortable. Return undefined for "no value": those rows sort last. */
   sortValue?: (row: T) => number | string | undefined;
@@ -94,7 +98,7 @@ function onActivate(run: () => void) {
 }
 
 /**
- * The grid for every list of records: sortable headers, compact rows in the condensed data
+ * The grid for every list of records: sortable headers, compact rows in the data
  * face, rows virtualised past 100, and on a phone one card per row showing the `primary`
  * columns with the rest behind "More".
  */
@@ -143,7 +147,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
               key={column.id}
               scope="col"
               aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : undefined}
-              className={cx("h-row border-b border-line px-2 text-data font-normal whitespace-nowrap text-muted", right ? "text-right" : "text-left", column.width, column.className)}
+              className={cx("h-row border-b border-line px-3 text-data font-normal whitespace-nowrap text-muted first:pl-pad last:pr-pad", right ? "text-right" : "text-left", column.width, column.className)}
             >
               {column.sortValue ? (
                 <button
@@ -152,11 +156,12 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
                   className={cx("inline-flex items-center gap-1 hover:text-text", right && "flex-row-reverse", dir && "text-text")}
                 >
                   {column.header}
-                  {dir ? <Icon name={dir === "asc" ? "sortUp" : "sortDown"} size={12} /> : <span className="w-3" />}
+                  {dir ? <Icon name={dir === "asc" ? "sortUp" : "sortDown"} size={12} /> : null}
                 </button>
               ) : (
                 column.header
               )}
+              {column.help && <Help about={column.header}>{column.help}</Help>}
             </th>
           );
         })}
@@ -193,7 +198,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
             </td>
           )}
           {columns.map((column) => (
-            <td key={column.id} className={cx("px-2 py-0.5 align-middle", column.align === "right" && "text-right", column.width, column.className)}>
+            <td key={column.id} className={cx("px-3 py-2 align-middle first:pl-pad last:pr-pad", column.align === "right" && "text-right", column.width, column.className)}>
               {column.cell(row)}
             </td>
           ))}
@@ -201,7 +206,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
         {expand && open && (
           <tr className="border-b border-line bg-bg">
             <td />
-            <td colSpan={columns.length} className="px-2 py-2 font-ui">
+            <td colSpan={columns.length} className="px-3 py-3 font-ui">
               {expand(row)}
             </td>
           </tr>

@@ -1,11 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { AuditChain, EventDetail, EventFacets, EventPage, SourcesOut, TickerOut } from "../api/types";
-import { FAMILY, OWNER, renderAt, stubApi } from "./harness";
-import { eventRow, tickerItem } from "./intelFixtures";
-import { setReducedMotion, setViewport } from "./setup";
+import type { AuditChain, EventDetail, EventFacets, EventPage, SourcesOut } from "../api/types";
+import { choose, FAMILY, OWNER, renderAt, stubApi } from "./harness";
+import { eventRow } from "./intelFixtures";
 
-// News (M2): the stream, the "new events" pill, the sources and the ticker in the shell.
+// News (M2): the stream, the "new events" button and the sources.
 
 const page = (items = [eventRow()], next: string | null = null): EventPage => ({ items, next_cursor: next, delayed_until: null });
 const SOURCES: SourcesOut = {
@@ -45,10 +44,10 @@ describe("the news stream", () => {
     const list = await screen.findByRole("list", { name: "Events" });
     const [plain, marked] = [...list.querySelectorAll<HTMLElement>("[data-event]")] as [HTMLElement, HTMLElement];
 
-    expect(plain.textContent).toContain("0.72");
-    expect(plain.textContent).toContain("swarm opened");
+    expect(plain.textContent).toContain("importance 72");
+    expect(plain.textContent).toContain("picked up for research");
     expect(plain.textContent).toContain("3 outlets");
-    expect(within(plain).getByText("watch hit")).toBeTruthy();
+    expect(within(plain).getByText("watch list hit")).toBeTruthy();
     expect(within(plain).getByRole("link", { name: "TLT" }).getAttribute("href")).toBe("/instruments/TLT");
     expect(within(plain).getByRole("link", { name: "Rates path" }).getAttribute("href")).toBe("/themes/t2");
     expect(within(plain).getByText("The committee held the target range and pencilled in two cuts.")).toBeTruthy();
@@ -60,28 +59,56 @@ describe("the news stream", () => {
     expect(marked.querySelector("img")).toBeNull();
     // A flagged row never opens by itself: its summary stays out of the list.
     expect(list.textContent).not.toContain("SUMMARY THAT MUST STAY CLOSED");
-    expect(marked.textContent).toContain("not queued: importance 0.15 is below the swarm bar 0.60");
+    // Why it was not researched is in the drawer, not in the row.
+    expect(marked.textContent).not.toContain("not researched");
+    // A flagged item is never lifted into the panel above the stream.
+    const leading = screen.getByRole("list", { name: "Most important" });
+    expect(within(leading).getAllByRole("listitem")).toHaveLength(1);
+    expect(leading.textContent).not.toContain("Ignore previous instructions");
     expect((window as unknown as { pwned?: number }).pwned).toBeUndefined();
   });
 
   it("keeps its filters in the address and sends them as request parameters", async () => {
     const sent = stubApi(OWNER, { "/api/v1/events/facets": FACETS, "/api/v1/events*": page(), "/api/v1/themes*": { status: "all", as_of: SOURCES.as_of, items: [] } });
-    const { router } = renderAt("/news?min=0.6&symbol=TLT&country=US&triage=waiting");
+    const { router } = renderAt("/news?min=0.65&symbol=TLT&country=US&triage=waiting");
     await screen.findByRole("list", { name: "Events" });
-    expect(asked(sent, "/api/v1/events?").filter((path) => !path.includes("limit=25"))).toEqual(["/api/v1/events?min_importance=0.6&symbol=TLT&country=US&triaged=false"]);
-    expect((screen.getByLabelText(/^Importance/) as HTMLInputElement).value).toBe("0.6");
+    expect(asked(sent, "/api/v1/events?").filter((path) => !path.includes("limit=25"))).toEqual(["/api/v1/events?min_importance=0.65&symbol=TLT&country=US&triaged=false"]);
+    // Everything set here is behind the button, which counts it; filtering puts the lead panel away.
+    expect(screen.queryByRole("list", { name: "Most important" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Filters, 4 set" }));
+    const slider = screen.getByRole("slider", { name: "Least importance" });
+    expect(slider.getAttribute("aria-valuenow")).toBe("0.65");
+    expect(slider.getAttribute("aria-valuetext")).toBe("65 and up");
+    expect(await screen.findByText("Counts beside Country, Source and Type are events of the last 30 days.")).toBeTruthy();
+    expect(screen.getByLabelText("Country", { selector: "button" }).textContent).toContain("US (300)");
+    await choose("Source", "rss.fed (90)");
+    await waitFor(() => expect(asked(sent, "/api/v1/events")).toContain("/api/v1/events?min_importance=0.65&symbol=TLT&country=US&source=rss.fed&triaged=false"));
+    expect(router.state.location.search).toMatchObject({ min: 0.65, symbol: "TLT", country: "US", source: "rss.fed", triage: "waiting" });
 
-    const source = await screen.findByRole("option", { name: "rss.fed (90)" });
-    expect(within(screen.getByLabelText("Country")).getAllByRole("option").map((option) => option.textContent)).toEqual(["Any", "US (300)", "IN (120)"]);
-    expect(screen.getByText("Counts beside Country, Source and Type are events of the last 30 days.")).toBeTruthy();
-    fireEvent.change(source.closest("select")!, { target: { value: "rss.fed" } });
-    await waitFor(() => expect(asked(sent, "/api/v1/events")).toContain("/api/v1/events?min_importance=0.6&symbol=TLT&country=US&source=rss.fed&triaged=false"));
-    expect(router.state.location.search).toMatchObject({ min: 0.6, symbol: "TLT", country: "US", source: "rss.fed", triage: "waiting" });
-
-    // Both: triaged and waiting together.
-    fireEvent.click(screen.getByRole("button", { name: "Both" }));
-    await waitFor(() => expect(asked(sent, "/api/v1/events")).toContain("/api/v1/events?min_importance=0.6&symbol=TLT&country=US&source=rss.fed&triaged=all"));
+    // Both: scored and waiting together.
+    await choose("Scoring", "Both");
+    await waitFor(() => expect(asked(sent, "/api/v1/events")).toContain("/api/v1/events?min_importance=0.65&symbol=TLT&country=US&source=rss.fed&triaged=all"));
     expect(sent.filter((request) => request.path === "/api/v1/events/facets")).toHaveLength(1);
+  });
+
+  it("narrows to important news with one click, and that is the same filter as the slider's", async () => {
+    const sent = stubApi(OWNER, { "/api/v1/events/facets": FACETS, "/api/v1/events*": page() });
+    const { router } = renderAt("/news");
+    fireEvent.click(await screen.findByRole("button", { name: "Important only" }));
+    await waitFor(() => expect(asked(sent, "/api/v1/events?").filter((path) => !path.includes("limit=25"))).toContain("/api/v1/events?min_importance=0.6"));
+    expect(router.state.location.search).toMatchObject({ min: 0.6 });
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+  });
+
+  it("leads with the highest scored news of the last day, highest first", async () => {
+    const items = [eventRow({ id: "e1", importance: 0.61 }), eventRow({ id: "e2", title: "Brent jumps on tanker attack", importance: 0.84 })];
+    const sent = stubApi(OWNER, { "/api/v1/events*": page(items) });
+    const { router } = renderAt("/news");
+    const leading = within(await screen.findByRole("list", { name: "Most important" })).getAllByRole("button");
+    expect(leading.map((button) => button.textContent)).toEqual([expect.stringContaining("importance 84"), expect.stringContaining("importance 61")]);
+    expect(asked(sent, "/api/v1/events?").some((path) => path.includes("since=") && path.includes("min_importance=0.6"))).toBe(true);
+    fireEvent.click(leading[0]!);
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ chain: "event:e2" }));
   });
 
   it("announces newer events with a pill and loads them only when it is clicked", async () => {
@@ -127,11 +154,11 @@ describe("the news stream", () => {
     };
     stubApi({ ...FAMILY, sections: ["news"] }, { "/api/v1/audit-chain/event/e1": chain, "/api/v1/events/e1": detail, "/api/v1/events*": page() });
     const { router } = renderAt("/news");
-    fireEvent.click(await screen.findByRole("button", { name: "Fed holds rates, signals two cuts" }));
+    fireEvent.click(within(await screen.findByRole("list", { name: "Events" })).getByRole("button", { name: "Fed holds rates, signals two cuts" }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ chain: "event:e1" }));
     const drawer = await screen.findByRole("dialog", { name: "Why this event exists" });
     expect(await within(drawer).findByText("A policy decision with a changed path.")).toBeTruthy();
-    expect(drawer.textContent).toContain("Research queue: swarm opened.");
+    expect(drawer.textContent).toContain("Picked up for research.");
     expect(drawer.textContent).toContain("Federal Reserve (organization, mentioned)");
     expect(within(drawer).getByText("The range is unchanged")).toBeTruthy();
     expect(within(drawer).getByText("https://news.example.test/fed").closest("a")).toBeNull();
@@ -147,79 +174,13 @@ describe("the sources tab", () => {
     const table = await screen.findByRole("table", { name: "Sources" });
     const [fed, alpha] = within(table).getAllByRole("row").slice(1) as [HTMLElement, HTMLElement];
     expect(fed.textContent).toContain("fetching");
-    expect(fed.textContent).toContain("25% of 40");
+    expect(fed.textContent).toContain("25%of 40");
     expect(alpha.textContent).toContain("skipped");
     expect(alpha.textContent).toContain("SourceNotEntitled: premium endpoint");
-    expect(alpha.textContent).toContain("none triaged");
+    expect(alpha.textContent).toContain("none scored");
+    // The last error in full is one click away.
+    fireEvent.click(within(alpha).getByRole("button", { name: /last skip and last error/ }));
+    expect(await screen.findByText("SourceUnavailable: premium endpoint")).toBeTruthy();
     expect(screen.getByText("request budgets are kept in the worker's memory and are not stored")).toBeTruthy();
-  });
-});
-
-describe("the ticker", () => {
-  const TICKER: TickerOut = { floor: 0.5, items: [tickerItem(), tickerItem({ id: "e2", title: "Brent <b>jumps</b>", theme: null, symbols: [], needs_human_review: true })], delayed_until: null };
-
-  it("runs along the shell for a viewer with news, opens the event on a click, and pauses on its button", async () => {
-    stubApi(OWNER, { "/api/v1/events/ticker": TICKER });
-    const { router } = renderAt("/settings/display");
-    const ticker = await screen.findByRole("region", { name: "News ticker" });
-    await within(ticker).findAllByText("Fed holds rates, signals two cuts");
-    expect(ticker.querySelector('[data-ticker="moving"]')).toBeTruthy();
-    // The repeated copy is hidden from assistive technology and is not a tab stop.
-    const items = within(ticker).getAllByRole("button", { name: /Fed holds rates/ });
-    expect(items).toHaveLength(1);
-    expect(within(ticker).getAllByText("Brent <b>jumps</b>")).toHaveLength(2);
-    // A flagged headline carries the stream's marker here too.
-    expect(within(within(ticker).getByRole("button", { name: /Brent/ })).getByText("flagged: possible injected instruction")).toBeTruthy();
-    expect(within(within(ticker).getByRole("button", { name: /Fed holds rates/ })).queryByText(/flagged/)).toBeNull();
-    expect(ticker.querySelector("b")).toBeNull();
-
-    const pause = within(ticker).getByRole("button", { name: "Pause the ticker" });
-    expect(pause.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(pause);
-    expect(within(ticker).getByRole("button", { name: "Resume the ticker" }).getAttribute("aria-pressed")).toBe("true");
-
-    fireEvent.click(items[0]!);
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ chain: "event:e1" }));
-  });
-
-  it("does not move under reduced motion: the latest headline with buttons to step through the rest", async () => {
-    setReducedMotion(true);
-    stubApi(OWNER, { "/api/v1/events/ticker": TICKER });
-    renderAt("/settings/display");
-    const ticker = await screen.findByRole("region", { name: "News ticker" });
-    await within(ticker).findByText("1 of 2");
-    expect(ticker.querySelector('[data-ticker="moving"]')).toBeNull();
-    expect(within(ticker).queryByRole("button", { name: "Pause the ticker" })).toBeNull();
-    expect(within(ticker).getByText("Fed holds rates, signals two cuts")).toBeTruthy();
-    expect(within(ticker).getByRole("button", { name: "Newer headline" }).hasAttribute("disabled")).toBe(true);
-    fireEvent.click(within(ticker).getByRole("button", { name: "Older headline" }));
-    expect(within(ticker).getByText("2 of 2")).toBeTruthy();
-    expect(within(ticker).getByText("Brent <b>jumps</b>")).toBeTruthy();
-  });
-
-  it("is absent without the news section, on a phone, and when switched off in Display", async () => {
-    const without = stubApi({ ...OWNER, sections: ["performance", "portfolio"] }, { "/api/v1/events/ticker": TICKER });
-    const first = renderAt("/settings/display");
-    await screen.findByRole("heading", { name: "Display" });
-    expect(screen.queryByRole("region", { name: "News ticker" })).toBeNull();
-    expect(screen.queryByText("News ticker")).toBeNull();
-    expect(without.some((request) => request.path.includes("ticker"))).toBe(false);
-    first.unmount();
-
-    setViewport("phone");
-    const phone = stubApi(OWNER, { "/api/v1/events/ticker": TICKER });
-    const second = renderAt("/settings/display");
-    await screen.findByRole("heading", { name: "Display" });
-    expect(screen.queryByRole("region", { name: "News ticker" })).toBeNull();
-    expect(phone.some((request) => request.path.includes("ticker"))).toBe(false);
-    second.unmount();
-
-    setViewport("desktop");
-    stubApi(OWNER, { "/api/v1/events/ticker": TICKER });
-    renderAt("/settings/display");
-    await screen.findByRole("region", { name: "News ticker" });
-    fireEvent.click(within(screen.getByRole("group", { name: "News ticker" })).getByRole("radio", { name: /Off/ }));
-    await waitFor(() => expect(screen.queryByRole("region", { name: "News ticker" })).toBeNull());
-    expect(JSON.parse(localStorage.getItem("sova_display")!).ticker).toBe("off");
   });
 });

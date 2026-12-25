@@ -27,13 +27,13 @@ describe("attentionWords", () => {
     ]);
     expect(new Set(words).size).toBe(4);
     for (const text of words) expect(text).not.toMatch(/no data/i);
-    expect((["none", "empty", "throttled", "error"] as const).map((status) => attentionLabel(reading({ status })))).toEqual(["never read", "no coverage matched", "throttled", "reading failed"]);
+    expect((["none", "empty", "throttled", "error"] as const).map((status) => attentionLabel(reading({ status })))).toEqual(["not read yet", "none found", "reading refused", "reading failed"]);
   });
 
   it("gives a real reading as the server worded it, and says when it is old", () => {
     expect(attentionWords(reading({ text: "coverage 2.1x its 7-day average" }))).toBe("coverage 2.1x its 7-day average");
     expect(attentionWords(reading({ text: "coverage 2.1x its 7-day average", fresh: false }))).toBe("coverage 2.1x its 7-day average (read more than 36 hours ago)");
-    expect(attentionLabel(reading({ coverage_ratio: 2.06 }))).toBe("2.1x usual coverage");
+    expect(attentionLabel(reading({ coverage_ratio: 2.06 }))).toBe("2.1x usual");
     expect(attentionWords(reading({ status: "queued" }))).toBe("reading status: queued");
   });
 });

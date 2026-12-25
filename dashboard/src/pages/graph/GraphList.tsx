@@ -36,10 +36,10 @@ export function GraphList({ data, communities, layoutFailed = false, onSelect }:
   const cluster = (node: GraphNode) => {
     const id = communities?.[node.key];
     const named = id === undefined ? undefined : names?.get(id);
-    if (!named) return <span className="text-muted">{layoutFailed ? "not found: the layout failed" : "being laid out"}</span>;
+    if (!named) return <span className="text-muted">{layoutFailed ? "Not found: the layout failed" : "Being worked out"}</span>;
     return (
       <span className="flex min-w-0 items-start gap-1.5">
-        <span className="mt-1 inline-block size-2.5 shrink-0 rounded-full" style={{ background: communityToken(communities, slots, node.key) }} />
+        <span className="mt-1 inline-block size-2.5 shrink-0" style={{ background: communityToken(communities, slots, node.key) }} />
         <span className="flex min-w-0 flex-col items-start gap-0.5">
           <Untrusted className="line-clamp-1 [overflow-wrap:anywhere]">{named.label}</Untrusted>
           {/* The cluster is named by a headline: where that headline is flagged, so is the name. */}
@@ -51,7 +51,7 @@ export function GraphList({ data, communities, layoutFailed = false, onSelect }:
   const nodeColumns: Column<GraphNode>[] = [
     {
       id: "label",
-      header: "Node",
+      header: "Name",
       primary: true,
       cell: (node) => (
         <span className="flex min-w-0 items-start gap-1.5">
@@ -63,10 +63,10 @@ export function GraphList({ data, communities, layoutFailed = false, onSelect }:
       width: "min-w-64",
     },
     { id: "type", header: "Kind", cell: (node) => TYPE_LABEL[node.type], sortValue: (node) => node.type, primary: true },
-    { id: "cluster", header: "Cluster", cell: cluster, sortValue: (node) => communities?.[node.key], width: "min-w-40 max-w-56" },
-    { id: "hop", header: "Hops, shortest", cell: (node) => node.hop, sortValue: (node) => node.hop, align: "right" },
+    { id: "cluster", header: "Group", cell: cluster, sortValue: (node) => communities?.[node.key], width: "min-w-32 max-w-48" },
+    { id: "hop", header: "Steps away", help: "The fewest links between it and the start.", cell: (node) => node.hop, sortValue: (node) => node.hop, align: "right" },
     { id: "degree", header: "Links", cell: (node) => node.degree, sortValue: (node) => node.degree, align: "right", primary: true },
-    { id: "importance", header: "Importance", cell: (node) => (node.importance === null || node.importance === undefined ? "" : node.importance.toFixed(2)), sortValue: (node) => node.importance ?? undefined, align: "right" },
+    { id: "importance", header: "Importance", cell: (node) => (node.importance === null || node.importance === undefined ? "" : Math.round(node.importance * 100)), sortValue: (node) => node.importance ?? undefined, align: "right" },
     { id: "time", header: "Date", cell: (node) => <span className="whitespace-nowrap">{node.time ? formatDate(node.time) : ""}</span>, sortValue: (node) => node.time ?? undefined },
   ];
   const name = (key: string) => {
@@ -75,19 +75,19 @@ export function GraphList({ data, communities, layoutFailed = false, onSelect }:
   };
   const edgeColumns: Column<GraphEdge>[] = [
     { id: "source", header: "From", cell: (edge) => name(edge.source), primary: true, width: "min-w-48" },
-    { id: "relation", header: "Relation", cell: (edge) => relationLabel(data, edge.relation), sortValue: (edge) => edge.relation, primary: true },
+    { id: "relation", header: "How", cell: (edge) => relationLabel(data, edge.relation), sortValue: (edge) => edge.relation, primary: true },
     { id: "target", header: "To", cell: (edge) => name(edge.target), primary: true, width: "min-w-48" },
-    { id: "made", header: "Made by", cell: (edge) => (edge.inferred ? "inferred by a model" : "computed by code"), sortValue: (edge) => (edge.inferred ? 1 : 0) },
-    { id: "weight", header: "Weight", cell: (edge) => (edge.weight === null || edge.weight === undefined ? "" : edge.weight.toFixed(2)), sortValue: (edge) => edge.weight ?? undefined, align: "right" },
-    { id: "rationale", header: "Rationale", cell: (edge) => <Rationale text={edge.rationale} flagged={edge.flagged} />, width: "min-w-64" },
+    { id: "made", header: "Made by", cell: (edge) => (edge.inferred ? "Inferred by a model" : "Found by code"), sortValue: (edge) => (edge.inferred ? 1 : 0) },
+    { id: "weight", header: "Strength", help: "How strong the link is held to be, from 0 to 1.", cell: (edge) => (edge.weight === null || edge.weight === undefined ? "" : edge.weight.toFixed(2)), sortValue: (edge) => edge.weight ?? undefined, align: "right" },
+    { id: "rationale", header: "Why", cell: (edge) => <Rationale text={edge.rationale} flagged={edge.flagged} />, width: "min-w-64" },
   ];
   return (
     <div className="flex min-w-0 flex-col gap-gap">
-      <Panel title="Nodes" meta={String(data.nodes.length)} flush>
+      <Panel title="Things" meta={String(data.nodes.length)} flush>
         <DataTable label="Nodes of the graph" columns={nodeColumns} rows={data.nodes} rowKey={(node) => node.key} onRowClick={(node) => onSelect(node.key)} rowActionLabel="Show in the panel" />
       </Panel>
       <Panel title="Links" meta={String(data.edges.length)} flush>
-        <DataTable label="Links of the graph" columns={edgeColumns} rows={data.edges} rowKey={(edge) => edge.id} onRowClick={(edge) => onSelect(edge.source)} rowActionLabel="Show its first node in the panel" />
+        <DataTable label="Links of the graph" columns={edgeColumns} rows={data.edges} rowKey={(edge) => edge.id} onRowClick={(edge) => onSelect(edge.source)} rowActionLabel="Show where it starts in the panel" />
       </Panel>
     </div>
   );

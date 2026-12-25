@@ -3,23 +3,26 @@ import type { ReactElement, ReactNode } from "react";
 import { Icon } from "./Icon";
 
 const CONTENT =
-  "z-50 min-w-48 rounded-control border border-line bg-raised p-1 text-ui shadow-overlay data-[state=open]:animate-fade-in";
+  "z-50 min-w-52 origin-(--radix-dropdown-menu-content-transform-origin) rounded-control border border-line bg-surface p-1 text-ui shadow-overlay data-[state=open]:animate-pop-in";
 const ITEM =
-  "flex min-h-row cursor-pointer items-center gap-2 rounded-cell px-2 outline-none select-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-surface";
+  "flex min-h-row cursor-pointer items-center gap-2.5 rounded-cell px-control-x outline-none select-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-raised data-[state=open]:bg-raised";
 
 interface MenuProps {
   /** The button that opens the menu. */
   trigger: ReactElement;
   onOpenChange?: (open: boolean) => void;
+  /** Where the menu opens; a trigger at the foot of the rail opens to its right. */
+  side?: "bottom" | "top" | "right";
+  align?: "start" | "end";
   children: ReactNode;
 }
 
-export function Menu({ trigger, onOpenChange, children }: MenuProps) {
+export function Menu({ trigger, onOpenChange, side = "bottom", align = "end", children }: MenuProps) {
   return (
     <RadixMenu.Root onOpenChange={onOpenChange}>
       <RadixMenu.Trigger asChild>{trigger}</RadixMenu.Trigger>
       <RadixMenu.Portal>
-        <RadixMenu.Content align="end" sideOffset={6} collisionPadding={8} className={CONTENT}>
+        <RadixMenu.Content side={side} align={align} sideOffset={6} collisionPadding={8} className={CONTENT}>
           {children}
         </RadixMenu.Content>
       </RadixMenu.Portal>
@@ -60,7 +63,7 @@ export function MenuSub({ label, children }: { label: string; children: ReactNod
 
 /** Non-interactive text inside a menu: who is signed in, why a list is empty. */
 export function MenuNote({ children }: { children: ReactNode }) {
-  return <RadixMenu.Label className="px-2 py-1 text-data text-muted">{children}</RadixMenu.Label>;
+  return <RadixMenu.Label className="px-control-x py-1.5 text-data text-muted">{children}</RadixMenu.Label>;
 }
 
 export function MenuSeparator() {

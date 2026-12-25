@@ -28,7 +28,7 @@ interface ComposerProps {
 }
 
 /**
- * The message field. Enter sends, Shift+Enter starts a new line. The chip above it shows
+ * The message field. Enter sends, Shift+Enter starts a new line. The line under it shows
  * exactly what travels with the message as page context, and the switch stops it travelling.
  */
 export function Composer({ busy, stopping, starting = false, empty, context, focusKey, onSend, onStop }: ComposerProps) {
@@ -69,7 +69,7 @@ export function Composer({ busy, stopping, starting = false, empty, context, foc
 
   return (
     <form
-      className="flex flex-col gap-1.5 border-t border-line p-pad"
+      className="mx-auto flex w-full max-w-[60rem] flex-col gap-2 px-pad pt-2 pb-3"
       onSubmit={(event) => {
         event.preventDefault();
         void send();
@@ -85,38 +85,59 @@ export function Composer({ busy, stopping, starting = false, empty, context, foc
                 setText(prompt);
                 field.current?.focus();
               }}
-              className="rounded-control border border-line px-2 py-1 text-left text-data text-muted hover:border-muted hover:text-text"
+              className="min-h-8 rounded-control border border-line px-3 py-1.5 text-left text-data text-muted hover:border-muted hover:text-text"
             >
               {prompt}
             </button>
           ))}
         </div>
       )}
-      {context && (
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <Switch label="Send page context" checked={withContext} onCheckedChange={setWithContext} />
-          <p data-context className="m-0 truncate text-data text-muted" title={withContext ? words : undefined}>
-            {withContext ? `With the message: ${words}` : "Not sent: the assistant will not know what is on screen."}
-          </p>
-        </div>
-      )}
       <label htmlFor={id} className="sr-only">
         Message
       </label>
-      <textarea
-        id={id}
-        ref={field}
-        rows={3}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={onKeyDown}
-        placeholder="Ask about the book, a strategy, a call or a report"
-        aria-describedby={`${id}-help`}
-        aria-invalid={over}
-        className="max-h-48 min-h-16 resize-y rounded-control border border-line bg-bg p-2 text-ui text-text"
-      />
-      <div className="flex items-center gap-2">
-        <p id={`${id}-help`} className="m-0 min-w-0 flex-1 text-data text-muted">
+      {/* One field with its controls inside; the ring goes round the whole of it. */}
+      <div className="flex flex-col rounded-control border border-line bg-bg focus-within:border-accent">
+        <textarea
+          id={id}
+          ref={field}
+          rows={2}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder="Ask about the book, a strategy, a call or a report"
+          aria-describedby={`${id}-help`}
+          aria-invalid={over}
+          className="field-sizing-content max-h-48 min-h-14 resize-none border-0 bg-transparent px-3 pt-2.5 pb-1 text-ui text-text outline-none placeholder:text-muted"
+        />
+        <div className="flex items-center gap-2 p-1.5 pl-3">
+          <div className="min-w-0 flex-1">{context && <Switch label="Send page context" checked={withContext} onCheckedChange={setWithContext} />}</div>
+          {busy ? (
+            // aria-disabled, not disabled: the button keeps focus while the stop is confirmed,
+            // and focus goes back to the field so typing can go on.
+            <Button
+              icon="pause"
+              aria-disabled={stopping || starting}
+              onClick={() => {
+                if (!stopping && !starting) onStop();
+                field.current?.focus();
+              }}
+            >
+              {starting ? "Starting" : stopping ? "Stopping" : "Stop"}
+            </Button>
+          ) : (
+            <Button type="submit" variant="primary" icon="send" disabled={!sendable}>
+              Send
+            </Button>
+          )}
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-wrap gap-x-4 text-meta text-muted">
+        {context && (
+          <p data-context className="m-0 min-w-0 flex-1 basis-48 truncate" title={withContext ? words : undefined}>
+            {withContext ? `With the message: ${words}` : "Not sent: the assistant will not know what is on screen."}
+          </p>
+        )}
+        <p id={`${id}-help`} className="m-0">
           {over
             ? `Too long by ${text.length - MAX_MESSAGE_CHARS} characters; the limit is ${MAX_MESSAGE_CHARS}.`
             : text.length >= COUNT_FROM
@@ -125,23 +146,6 @@ export function Composer({ busy, stopping, starting = false, empty, context, foc
                 ? "A reply is being written. You can type; sending waits for it."
                 : "Enter sends, Shift+Enter starts a new line."}
         </p>
-        {busy ? (
-          // aria-disabled, not disabled: the button keeps focus while the stop is confirmed,
-          // and focus goes back to the field so typing can go on.
-          <Button
-            aria-disabled={stopping || starting}
-            onClick={() => {
-              if (!stopping && !starting) onStop();
-              field.current?.focus();
-            }}
-          >
-            {starting ? "Starting" : stopping ? "Stopping" : "Stop"}
-          </Button>
-        ) : (
-          <Button type="submit" variant="primary" disabled={!sendable}>
-            Send
-          </Button>
-        )}
       </div>
     </form>
   );

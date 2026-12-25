@@ -20,7 +20,6 @@ import type {
   ThemesOut,
   ThemeStatus,
   ThemeWatchOut,
-  TickerOut,
 } from "./types";
 
 // Reads of the intelligence views and the reports (plan §6.4, §6.5). Every key starts with
@@ -163,12 +162,6 @@ export const eventFacetsQuery = queryOptions({
   queryKey: ["facets", "events"],
   queryFn: ({ signal }) => getJson<EventFacets>(v1("/events/facets"), signal),
   staleTime: FACETS_STALE,
-});
-
-export const tickerQuery = queryOptions({
-  queryKey: [...keys.news, "ticker"],
-  queryFn: ({ signal }) => getJson<TickerOut>(v1("/events/ticker"), signal),
-  refetchInterval: 5 * MINUTE,
 });
 
 export const sourcesQuery = queryOptions({

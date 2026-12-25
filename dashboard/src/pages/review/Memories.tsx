@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState } from "react";
 import { createMemory, mutate } from "../../api/mutate";
 import { memoryScopesQuery } from "../../api/queries";
 import type { MemoriesOut, MemoryKind, MemoryOut } from "../../api/types";
@@ -8,21 +8,10 @@ import { useMe } from "../../shell/MeContext";
 import { NoteRow, ProposedNote, useMemoryDialog, type StartDecision } from "../../shell/memory/MemoryItem";
 import { chatEnabled } from "../../shell/nav";
 import { allowedScope, countAnnouncement, KINDS, MAX_TEXT, MIN_TEXT, reach, scopeOptions } from "../../shell/memory/words";
-import { Button, EmptyState, Icon, Segmented, SelectField, useToast } from "../../ui";
+import { Button, cx, EmptyState, Icon, Segmented, SelectField, Untrusted, useToast } from "../../ui";
+import { Group, OneAtATime } from "./Group";
 
-const FIELD = "rounded-control border border-line bg-bg p-2 text-ui text-text";
-
-function Section({ title, note, children }: { title: string; note: ReactNode; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="flex min-w-0 flex-col gap-2">
-      <div>
-        <h2 className="m-0 text-body font-semibold">{title}</h2>
-        <p className="m-0 text-data text-muted">{note}</p>
-      </div>
-      {children}
-    </section>
-  );
-}
+const FIELD = "rounded-control border border-line bg-bg px-3 py-2 text-ui text-text placeholder:text-muted";
 
 /** The dialogs of a list, each checked against the list as it is now. */
 function useListDialog(data: MemoriesOut) {
@@ -40,22 +29,18 @@ export function ProposedNotes({ data, readOnly }: { data: MemoriesOut; readOnly:
   const { start, dialog } = useListDialog(data);
   const waiting = data.items.filter((note) => note.status === "proposed");
   return (
-    <Section title="Proposed notes" note="Notes the assistant proposed for Sova's agents. Nothing reads a note until it is accepted; a note can never change limits, allocations, trading or access.">
+    <Group title="Proposed notes" note="Notes the assistant proposed for Sova's agents. Nothing reads a note until you accept it." help="A note tells agents how you want things done. It can never change limits, allocations, trading or access.">
       {waiting.length === 0 ? (
         <EmptyState compact icon="check" title="No note is waiting">
           {canAsk ? "Ask the assistant in chat to remember something and it proposes a note here. You can also write one yourself under Owner notes." : readOnly ? "Nothing waits for a decision here." : "Write a note yourself under Owner notes."}
         </EmptyState>
       ) : (
-        <ul className="m-0 flex max-w-3xl list-none flex-col gap-gap p-0">
-          {waiting.map((note) => (
-            <li key={note.id}>
-              <ProposedNote note={note} onDecide={start} onOpenRef={openRef} readOnly={readOnly} />
-            </li>
-          ))}
-        </ul>
+        <OneAtATime items={waiting} idOf={(note) => note.id} summary={(note) => <Untrusted>{note.text}</Untrusted>}>
+          {(note) => <ProposedNote note={note} onDecide={start} onOpenRef={openRef} readOnly={readOnly} />}
+        </OneAtATime>
       )}
       {dialog}
-    </Section>
+    </Group>
   );
 }
 
@@ -64,21 +49,17 @@ export function DecidedNotes({ data }: { data: MemoriesOut }) {
   const openRef = useOpenRef();
   const decided = data.items.filter((note) => note.created_by_kind === "agent" && note.status !== "proposed");
   return (
-    <Section title="Note proposals" note="Proposed notes you accepted, edited or rejected, newest first. An accepted note is in force under Owner notes.">
+    <Group title="Note proposals" note="Proposed notes you accepted, edited or rejected, newest first. An accepted note is in force under Owner notes.">
       {decided.length === 0 ? (
         <EmptyState compact title="No note proposal has been decided yet">
           Accepted and rejected proposals are listed here with your reason.
         </EmptyState>
       ) : (
-        <ul className="m-0 flex max-w-3xl list-none flex-col gap-gap p-0">
-          {decided.map((note) => (
-            <li key={note.id}>
-              <ProposedNote note={note} onOpenRef={openRef} readOnly />
-            </li>
-          ))}
-        </ul>
+        <OneAtATime items={decided} idOf={(note) => note.id} summary={(note) => <Untrusted>{note.text}</Untrusted>}>
+          {(note) => <ProposedNote note={note} onOpenRef={openRef} readOnly />}
+        </OneAtATime>
       )}
-    </Section>
+    </Group>
   );
 }
 
@@ -142,13 +123,13 @@ function NewNote({ onAccept, liveOf, waiting }: { onAccept: StartDecision; liveO
   return (
     <form
       aria-label="Add a note"
-      className="flex max-w-3xl flex-col gap-gap rounded-panel border border-line bg-surface p-pad"
+      className="flex flex-col gap-3 rounded-panel border border-line bg-surface p-pad"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
       }}
     >
-      <div className="grid grid-cols-1 gap-gap sm:grid-cols-2">
+      <div className="flex flex-col gap-3">
         <SelectField label="Kind" value={kind} onChange={(value) => edit(() => setKind(value as MemoryKind))} options={kinds} />
         <SelectField label="For" value={scope} onChange={(value) => edit(() => setScope(value))} options={scopeOptions(scopes, scope)} />
       </div>
@@ -197,48 +178,53 @@ export function OwnerNotes({ data, readOnly }: { data: MemoriesOut; readOnly: bo
   const groups = KINDS.map((kind) => ({ ...kind, notes: active.filter((note) => note.kind === kind.value) })).filter((group) => group.notes.length > 0);
   const row = (note: MemoryOut) => <NoteRow key={note.id} note={note} onDecide={start} readOnly={readOnly} />;
   return (
-    <Section
+    <Group
       title="Owner notes"
-      note={`The agents a note is for read it with every call, newest first, up to ${data.block_max_chars.toLocaleString()} characters of notes at a time. Notes describe how you want things done; they never change limits, allocations, trading or access.`}
+      note="What you want Sova's agents to keep in mind. The agents a note is for read it with every call."
+      help={`Newest first, up to ${data.block_max_chars.toLocaleString()} characters of notes at a time. Notes describe how you want things done; they never change limits, allocations, trading or access.`}
     >
-      {!readOnly && <NewNote onAccept={start} liveOf={liveOf} waiting={data.items.filter((note) => note.status === "proposed")} />}
-      <div>
-        <Segmented<View>
-          label="Which notes"
-          value={view}
-          onChange={setView}
-          options={[
-            { value: "active", label: `In force (${active.length})` },
-            { value: "deleted", label: `Deleted (${deleted.length})` },
-          ]}
-        />
+      <div className={cx("grid items-start gap-6", !readOnly && "@min-[60rem]:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]")}>
+        {!readOnly && <NewNote onAccept={start} liveOf={liveOf} waiting={data.items.filter((note) => note.status === "proposed")} />}
+        <div className="flex min-w-0 flex-col gap-4">
+          <div>
+            <Segmented<View>
+              label="Which notes"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: "active", label: `In force (${active.length})` },
+                { value: "deleted", label: `Deleted (${deleted.length})` },
+              ]}
+            />
+          </div>
+          {view === "active" &&
+            (groups.length === 0 ? (
+              <EmptyState compact title="No note is in force">
+                {readOnly ? "This person has no note in force." : "Write one here, or accept one an agent proposed."}
+              </EmptyState>
+            ) : (
+              groups.map((group) => (
+                <section key={group.value} aria-label={group.plural}>
+                  <h3 className="m-0 text-ui font-semibold">
+                    {group.plural} <span className="font-normal text-muted">({group.notes.length})</span>
+                  </h3>
+                  <ul className="m-0 mt-2 list-none rounded-panel border border-line bg-surface p-0">{group.notes.map(row)}</ul>
+                </section>
+              ))
+            ))}
+          {view === "deleted" &&
+            (deleted.length === 0 ? (
+              <EmptyState compact title="No deleted note">
+                A deleted note is kept here and can be restored; no agent is shown it meanwhile.
+              </EmptyState>
+            ) : (
+              <ul aria-label="Deleted notes" className="m-0 list-none rounded-panel border border-line bg-surface p-0">
+                {deleted.map(row)}
+              </ul>
+            ))}
+        </div>
       </div>
-      {view === "active" &&
-        (groups.length === 0 ? (
-          <EmptyState compact title="No note is in force">
-            {readOnly ? "This person has no note in force." : "Add one above, or accept one an agent proposed."}
-          </EmptyState>
-        ) : (
-          groups.map((group) => (
-            <section key={group.value} aria-label={group.plural} className="max-w-3xl">
-              <h3 className="m-0 text-ui font-semibold">
-                {group.plural} <span className="font-normal text-muted">({group.notes.length})</span>
-              </h3>
-              <ul className="m-0 list-none p-0">{group.notes.map(row)}</ul>
-            </section>
-          ))
-        ))}
-      {view === "deleted" &&
-        (deleted.length === 0 ? (
-          <EmptyState compact title="No deleted note">
-            A deleted note is kept here and can be restored; no agent is shown it meanwhile.
-          </EmptyState>
-        ) : (
-          <ul aria-label="Deleted notes" className="m-0 max-w-3xl list-none p-0">
-            {deleted.map(row)}
-          </ul>
-        ))}
       {dialog}
-    </Section>
+    </Group>
   );
 }

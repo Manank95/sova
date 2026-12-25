@@ -1,0 +1,64 @@
+/* Palette "stone": warm greys, ink on paper by day, with a soft blue for data. State and category
+   colours are Geist's. */
+:root {
+  --stone-950: #100f0d;
+  --stone-900: #191815;
+  --stone-850: #24221e;
+  --stone-800: #36332d;
+  --stone-400: #aaa498;
+  --stone-0: #f0ece4;
+  --stone-50: #fffdf9;
+  --stone-100: #f8f5ee;
+  --stone-200: #f2eee5;
+  --stone-300: #ddd6c8;
+  --stone-600: #665f53;
+  --stone-ink: #1f1c17;
+  --stone-blue-400: #8ab8ec;
+  --stone-blue-700: #22609f;
+}
+
+[data-palette="stone"][data-mode="night"] {
+  --sv-bg: var(--stone-950);
+  --sv-surface: var(--stone-900);
+  --sv-raised: var(--stone-850);
+  --sv-line: var(--stone-800);
+  --sv-text: var(--stone-0);
+  --sv-muted: var(--stone-400);
+  --sv-signal: var(--geist-amber-400);
+  --sv-signal-ink: var(--stone-950);
+  --sv-gain: var(--geist-green-400);
+  --sv-loss: var(--geist-red-400);
+  --sv-info: var(--geist-blue-400);
+  --sv-fault: var(--geist-fault-400);
+  --sv-accent: var(--stone-blue-400);
+  --sv-accent-ink: var(--stone-950);
+  --sv-cat-1: var(--geist-cat-blue-night);
+  --sv-cat-2: var(--geist-cat-orange-night);
+  --sv-cat-3: var(--geist-cat-aqua-night);
+  --sv-cat-4: var(--geist-cat-violet-night);
+  --sv-cat-5: var(--geist-cat-magenta-night);
+  --sv-cat-6: var(--geist-cat-green-night);
+}
+
+[data-palette="stone"][data-mode="day"] {
+  --sv-bg: var(--stone-100);
+  --sv-surface: var(--stone-50);
+  --sv-raised: var(--stone-200);
+  --sv-line: var(--stone-300);
+  --sv-text: var(--stone-ink);
+  --sv-muted: var(--stone-600);
+  --sv-signal: var(--geist-amber-800);
+  --sv-signal-ink: var(--stone-50);
+  --sv-gain: var(--geist-green-800);
+  --sv-loss: var(--geist-red-700);
+  --sv-info: var(--geist-blue-700);
+  --sv-fault: var(--geist-fault-800);
+  --sv-accent: var(--stone-blue-700);
+  --sv-accent-ink: var(--stone-50);
+  --sv-cat-1: var(--geist-cat-blue-day);
+  --sv-cat-2: var(--geist-cat-orange-day);
+  --sv-cat-3: var(--geist-cat-aqua-day);
+  --sv-cat-4: var(--geist-cat-violet-day);
+  --sv-cat-5: var(--geist-cat-magenta-day);
+  --sv-cat-6: var(--geist-cat-green-day);
+}

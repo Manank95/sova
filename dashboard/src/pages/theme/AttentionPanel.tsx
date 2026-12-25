@@ -30,7 +30,7 @@ function Chart({ series }: { series: readonly Read[] }) {
   const summary = [...counts].map(([status, n]) => `${n} ${STATE_WORD[status] ?? status}`).join(", ");
   return (
     <figure className="m-0 flex flex-col gap-1">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`GDELT coverage against its own average, ${formatDate(series[0]!.fetched_at)} to ${formatDate(series[series.length - 1]!.fetched_at)}: ${series.length} readings, ${summary}`} className="w-full max-w-md font-data text-data">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`GDELT coverage against its own average, ${formatDate(series[0]!.fetched_at)} to ${formatDate(series[series.length - 1]!.fetched_at)}: ${series.length} readings, ${summary}`} className="w-full max-w-xl font-data text-data">
         <line x1={PAD.left} x2={W - PAD.right} y1={y(0)} y2={y(0)} className="stroke-line" />
         <line x1={PAD.left} x2={W - PAD.right} y1={y(1)} y2={y(1)} strokeDasharray="3 3" className="stroke-muted" />
         {/* Axis labels: 0 always; the top of the scale; "1x" only where it has room between. */}
@@ -64,7 +64,8 @@ export function AttentionPanel({ attention, series }: { attention: AttentionOut;
   const words = attentionWords(attention);
   const read = series.filter((reading): reading is Read => typeof reading.fetched_at === "string");
   return (
-    <div className="flex flex-col gap-2">
+    <div className="grid gap-x-10 gap-y-4 @min-[56rem]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <div className="flex flex-col gap-2">
       <p className="m-0 text-ui break-words">
         {words.charAt(0).toUpperCase() + words.slice(1)}
         {attention.fetched_at && <span className="text-muted">, read {formatShortStamp(attention.fetched_at)}</span>}
@@ -74,6 +75,8 @@ export function AttentionPanel({ attention, series }: { attention: AttentionOut;
           Asked with our keywords: {attention.query}
         </p>
       )}
+      <p className="m-0 max-w-measure text-data text-muted">GDELT is a public index of the world's news. Coverage is measured against the theme's own weekly average, so 2x means twice as much is being written as usual.</p>
+      </div>
       {read.length > 0 && <Chart series={read} />}
     </div>
   );

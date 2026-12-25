@@ -2,7 +2,7 @@ import { useState } from "react";
 import { mergeThemes } from "../../api/mutate";
 import type { DuplicateSide, MergeCheck, ThemeDuplicate } from "../../api/types";
 import { useControl } from "../../shell/controls";
-import { ConfirmDialog, Untrusted } from "../../ui";
+import { ConfirmDialog, OptionCards, Untrusted } from "../../ui";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const facts = (side: DuplicateSide) => `${plural(side.events, "event", "events")}, ${plural(side.open_calls, "open call", "open calls")}`;
@@ -75,29 +75,28 @@ export function MergeDialog({ pair, live, onClose }: MergeDialogProps) {
       stale={changed(pair, live)}
       onConfirm={(reason, attemptKey) => control(mergeThemes({ keep: kept!.theme.id, drop: dropped!.theme.id, reason }), attemptKey, "Themes merged")}
     >
-      <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
-        <legend className="mb-1 p-0 text-ui font-semibold">Which theme stays</legend>
-        {SIDES.map((side) => {
+      <OptionCards<Side>
+        legend="Which theme stays"
+        name="keep"
+        value={keep}
+        onChange={setKeep}
+        layout="grid-cols-1"
+        options={SIDES.map((side) => {
           const verdict = checkOf(pair, side);
-          return (
-            <label key={side} className={`flex items-start gap-2 rounded-control border border-line px-2.5 py-1.5 has-checked:border-text has-checked:bg-raised ${verdict.allowed ? "cursor-pointer" : "cursor-not-allowed"}`}>
-              <input type="radio" name="keep" value={side} checked={keep === side} disabled={!verdict.allowed} onChange={() => setKeep(side)} className="mt-1 accent-(--sv-accent)" />
-              <span className="flex min-w-0 flex-col">
-                {/* Model-written title: text only. */}
-                <Untrusted className="text-ui font-semibold [overflow-wrap:anywhere]">{pair[side].theme.title}</Untrusted>
-                <span className="font-data text-data text-muted">
-                  {pair[side].theme.ref}, {facts(pair[side])}
-                </span>
-                {!verdict.allowed && (
-                  <span className="text-data">
-                    Cannot be the one that stays: {refusal(verdict)}.
-                  </span>
-                )}
-              </span>
-            </label>
-          );
+          return {
+            value: side,
+            disabled: !verdict.allowed,
+            // Model-written title: text only.
+            label: <Untrusted className="[overflow-wrap:anywhere]">{pair[side].theme.title}</Untrusted>,
+            note: (
+              <>
+                {pair[side].theme.ref}, {facts(pair[side])}
+                {!verdict.allowed && <span className="block text-text">Cannot be the one that stays: {refusal(verdict)}.</span>}
+              </>
+            ),
+          };
         })}
-      </fieldset>
+      />
       {kept && dropped && (
         <p className="m-0 text-ui">
           Keeps {kept.theme.ref} and retires {dropped.theme.ref} into it.

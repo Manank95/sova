@@ -9,7 +9,7 @@ const COLUMNS: Column<BacktestRow>[] = [
   { id: "started", header: "Run", primary: true, cell: (row) => <span className="whitespace-nowrap">{formatStamp(row.started_at)}</span>, sortValue: (row) => row.started_at },
   { id: "period", header: "Period tested", primary: true, cell: (row) => <span className="whitespace-nowrap">{formatDate(row.period_start)} to {formatDate(row.period_end)}</span>, sortValue: (row) => row.period_start },
   { id: "status", header: "Status", primary: true, cell: (row) => row.status, sortValue: (row) => row.status },
-  { id: "metrics", header: "Metrics", align: "right", cell: (row) => Object.keys(row.metrics).length, sortValue: (row) => Object.keys(row.metrics).length },
+  { id: "metrics", header: "Figures stored", align: "right", cell: (row) => Object.keys(row.metrics).length, sortValue: (row) => Object.keys(row.metrics).length },
 ];
 
 /** Stored backtest runs. The arrow on a row shows its metrics and the parameters it ran with. */

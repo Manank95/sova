@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Weight budget of the first load of the Desk (docs/design/p5-dashboard-plan.md §3):
-//   JavaScript <= 180 KB gzip, fonts <= 66 KB (raised once from 60 on 2026-12-20: the three
-//   latin faces the approved design needs — Plex Sans 400 and 600, Plex Sans Condensed 400 —
-//   measure 65.1 KB; the alternative was a font-subsetting build step).
+// Weight budget of the first load of the Desk (docs/design/p5-ui-refresh.md):
+//   JavaScript <= 350 KB gzip, fonts <= 120 KB. Raised on 2026-12-25 from 180 and 66: the owner
+//   prefers a richer interface over a minimal first load (docs/design/p5-ui-refresh.md).
 // Reads the built bundle in dist/ (run `pnpm build` first; `pnpm size` does). "First load of /"
 // is the entry script, the Desk route chunk, and everything either imports statically; chunks
 // reached only through import() are listed as on-demand. Initial fonts are the @font-face files
@@ -14,11 +13,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const JS_BUDGET_KB = 180;
-const FONT_BUDGET_KB = 66;
+const JS_BUDGET_KB = 350;
+const FONT_BUDGET_KB = 120;
 const ROUTE_CHUNK = /^Desk-[\w-]+\.js$/;
 
-const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
+// Another build directory can be named as the first argument.
+const dist = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "../dist");
 const assets = join(dist, "assets");
 if (!existsSync(join(dist, "index.html"))) {
   console.error("dist/index.html not found: run `pnpm build` first");

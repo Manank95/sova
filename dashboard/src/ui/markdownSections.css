@@ -1,0 +1,96 @@
+/* The page layout of a long document (`<Markdown sections>`): each section is a card, short
+   ones sit side by side, tables take the whole width. Widths are those of the document's own
+   box, so an open chat dock narrows the layout like a smaller window does. */
+.sv-markdown > :is(p, ul, ol, blockquote) {
+  max-width: 88ch;
+}
+.sv-markdown table {
+  min-width: 100%;
+}
+.sv-document {
+  container-type: inline-size;
+}
+.sv-sections > * + * {
+  margin-top: var(--spacing-gap);
+}
+.sv-sections .sv-part {
+  border: 1px solid var(--sv-line);
+  background: var(--sv-surface);
+  padding: var(--step-5) var(--step-5) var(--step-6);
+  min-width: 0;
+}
+.sv-sections :is(.sv-part, .sv-subpart) > * + * {
+  margin-top: 0.8em;
+}
+.sv-sections :is(.sv-part, .sv-subpart) > :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 0;
+}
+.sv-sections :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: var(--step-5);
+}
+.sv-sections .sv-part > h2 {
+  font-size: 1.2em;
+}
+.sv-sections .sv-part > :is(p, blockquote) {
+  max-width: 88ch;
+}
+.sv-sections .sv-subpart {
+  border-top: 1px solid var(--sv-line);
+  padding-top: 0.8em;
+}
+/* The first column names the row; it stays in view while the rest scrolls sideways. */
+.sv-sections :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  background: var(--sv-surface);
+}
+.sv-sections .sv-table {
+  position: relative;
+}
+@container (min-width: 46rem) {
+  .sv-sections .sv-columns {
+    columns: 2;
+    column-gap: var(--spacing-gap);
+  }
+  .sv-sections .sv-columns > * {
+    break-inside: avoid;
+  }
+  .sv-sections .sv-columns > * + * {
+    margin-top: 0;
+  }
+  .sv-sections .sv-columns > * {
+    margin-bottom: var(--spacing-gap);
+  }
+  .sv-sections .sv-part > .sv-columns {
+    column-gap: var(--step-7);
+  }
+  /* A list with the card to itself fills it instead of leaving the right half blank. */
+  .sv-sections > .sv-part > :is(ul, ol) {
+    columns: 2;
+    column-gap: var(--step-7);
+  }
+  .sv-sections > .sv-part > :is(ul, ol) > li {
+    break-inside: avoid;
+  }
+}
+@container (min-width: 84rem) {
+  .sv-sections .sv-part > .sv-columns {
+    columns: 3;
+  }
+}
+@media print {
+  .sv-markdown.sv-sections > .sv-part,
+  .sv-markdown.sv-sections > .sv-columns {
+    max-width: none;
+  }
+  .sv-sections .sv-part {
+    border: 0;
+    padding: 0;
+  }
+  .sv-sections .sv-columns {
+    columns: 1;
+  }
+  .sv-sections :is(th, td):first-child {
+    position: static;
+  }
+}

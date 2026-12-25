@@ -10,10 +10,10 @@ interface StatProps {
 /** One figure of a compact strip: the label is quiet, the value carries the weight. */
 export function Stat({ label, children, sub }: StatProps) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
+    <div className="flex min-w-0 flex-col gap-1">
       <dt className="text-data text-muted">{label}</dt>
-      <dd className="m-0 font-data text-body font-semibold whitespace-nowrap">{children}</dd>
-      {sub && <dd className="m-0 font-data text-data text-muted whitespace-nowrap">{sub}</dd>}
+      <dd className="m-0 font-data text-body font-semibold">{children}</dd>
+      {sub && <dd className="m-0 font-data text-data text-muted">{sub}</dd>}
     </div>
   );
 }

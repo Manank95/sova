@@ -72,7 +72,7 @@ describe("a chat turn", () => {
     // [2] is a theme: its page. [1] is a position: the audit drawer, over whatever page is open.
     fireEvent.click(within(sources).getByRole("button", { name: "Source 2, theme: \u2068Rates path\u2069" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/themes/th-1"));
-    fireEvent.click(within(answer).getByRole("button", { name: "Source 1, position: \u2068call_follower SPY\u2069" }));
+    fireEvent.click(await within(answer).findByRole("button", { name: "Source 1, position: \u2068call_follower SPY\u2069" }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ chain: "position:p-1" }));
     expect(posts(sent, MESSAGES)).toHaveLength(1);
   });

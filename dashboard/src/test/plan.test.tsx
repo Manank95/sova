@@ -23,16 +23,16 @@ describe("withPlan", () => {
 });
 
 describe("a viewer whose plan has intelligence switched off", () => {
-  it("gets no Intelligence destination, no Desk panels, no ticker and no ticker setting, and nothing is asked for", async () => {
+  it("gets no Intelligence destination, no Desk panels, and nothing is asked for", async () => {
     const sent = stubApi(OFF, DESK);
     renderAt("/");
-    await screen.findByText("Strategy board");
-    const rail = screen.getAllByRole("navigation", { name: "Main" })[0]!;
-    expect(within(rail).queryByRole("link", { name: "Intelligence" })).toBeNull();
-    expect(within(rail).getByRole("link", { name: "Reports" })).toBeTruthy();
+    await screen.findByRole("heading", { name: "Desk", level: 1 });
+    const [bar, rail] = screen.getAllByRole("navigation", { name: "Main" });
+    for (const name of ["Intelligence", "Calls", "Themes", "News"]) for (const nav of [bar!, rail!]) expect(within(nav).queryByRole("link", { name })).toBeNull();
+    expect(within(rail!).getByRole("link", { name: "Reports" })).toBeTruthy();
     expect(screen.queryByText("Active themes")).toBeNull();
-    expect(screen.queryByText("Calls maturing")).toBeNull();
-    expect(screen.queryByRole("region", { name: "News ticker" })).toBeNull();
+    expect(screen.queryByText("Top news")).toBeNull();
+    expect(screen.queryByText("Calls due next")).toBeNull();
     await waitFor(() => expect(sent.some((request) => request.path === "/api/v1/strategies")).toBe(true));
     expect(intel(sent)).toEqual([]);
   });
@@ -41,7 +41,6 @@ describe("a viewer whose plan has intelligence switched off", () => {
     stubApi(OFF, DESK);
     renderAt("/settings/display");
     await screen.findByRole("heading", { name: "Display" });
-    expect(screen.queryByRole("group", { name: "News ticker" })).toBeNull();
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const palette = await screen.findByRole("dialog", { name: "Search and commands" });
     await within(palette).findByText("Reports");
@@ -64,6 +63,6 @@ describe("a viewer whose plan has intelligence switched off", () => {
     const table = await screen.findByRole("table", { name: "Themes" });
     expect(within(table).getByRole("link", { name: "Theme T-0000t1" })).toBeTruthy();
     expect(table.textContent).toContain("not on your plan yet");
-    expect(table.textContent).toContain("never read");
+    expect(table.textContent).toContain("not read yet");
   });
 });

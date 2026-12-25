@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { getRouteApi, Link } from "@tanstack/react-router";
-import { useId, useState, type ReactNode } from "react";
+import { getRouteApi } from "@tanstack/react-router";
+import { useState, type ReactNode } from "react";
 import { explainError } from "../api/errors";
 import { activateSkillVersion, rejectSkillVersion } from "../api/mutate";
 import { skillVersionQuery } from "../api/review";
@@ -9,7 +9,7 @@ import { formatStamp } from "../lib/format";
 import { RefList, useOpenRef } from "../shell/chat/refs";
 import { canControl, useControl } from "../shell/controls";
 import { useMe } from "../shell/MeContext";
-import { Badge, Button, ConfirmDialog, cx, EmptyState, ErrorState, Icon, SkeletonRows, Untrusted } from "../ui";
+import { Badge, Button, Checkbox, ConfirmDialog, cx, Disclosure, EmptyState, ErrorState, Help, Icon, PageHeader, Panel, SkeletonRows, Untrusted } from "../ui";
 import { Facts, Note, ReviewerWords, WRAP } from "./review/parts";
 import { STATUS_TONE, STATUS_WORD } from "./review/SkillVersions";
 
@@ -75,22 +75,21 @@ function Segments({ line }: { line: DiffLine }) {
 /** The version's whole text, as plain text lines. */
 function FullText({ detail }: { detail: SkillVersionDetail }) {
   return (
-    <details className="rounded-control border border-line">
-      <summary className="cursor-pointer px-2 py-1 text-ui">The whole text of v{detail.version} ({detail.chars.toLocaleString("en-US")} characters, plain text)</summary>
-      <div dir="ltr" className="flex flex-col p-2 font-data text-data" data-fulltext>
+    <Disclosure boxed summary={`The whole text of v${detail.version} (${detail.chars.toLocaleString("en-US")} characters, plain text)`}>
+      <div dir="ltr" className="flex flex-col font-data text-data" data-fulltext>
         {detail.content.split("\n").map((line, index) => (
           <Untrusted key={index} className={cx("block whitespace-pre-wrap", WRAP)}>
             {line || "\u00a0"}
           </Untrusted>
         ))}
       </div>
-    </details>
+    </Disclosure>
   );
 }
 
 function Trial({ trial }: { trial: TrialFigures }) {
   return (
-    <section aria-label="Trial" className="flex flex-col gap-1 rounded-control border border-line p-2">
+    <section aria-label="Trial" className="flex flex-col gap-1.5 rounded-panel border border-line bg-surface p-pad">
       <h2 className="m-0 text-ui font-semibold">Trial on the scoreboard</h2>
       <p className="m-0 text-ui">{trial.line}</p>
       {(trial.steered ?? 0) > 0 && (
@@ -141,7 +140,6 @@ function ActivateDialog({ detail, live, onClose }: { detail: SkillVersionDetail;
   const control = useControl();
   const [opened] = useState<Opened>(() => ({ activeId: detail.active?.id ?? null, activeVersion: detail.active?.version ?? null, status: detail.status }));
   const [ticked, setTicked] = useState(false);
-  const tickId = useId();
   const rollback = detail.status === "retired";
   const needsAck = detail.needs_unevaluated_ack;
   const reader = detail.agent ? `${detail.agent} reads` : "Agents read";
@@ -165,11 +163,10 @@ function ActivateDialog({ detail, live, onClose }: { detail: SkillVersionDetail;
     >
       {detail.model_written && <p className="m-0 text-ui">This text was written by the weekly reviewer model. Read the changes on the page before activating it: they are shown there as plain text.</p>}
       {needsAck && (
-        <div className="flex items-start gap-2 rounded-control border border-signal p-2">
-          <input id={tickId} type="checkbox" checked={ticked} onChange={(event) => setTicked(event.target.checked)} className="mt-1" />
-          <label htmlFor={tickId} className="text-ui">
+        <div className="rounded-control border border-signal p-3">
+          <Checkbox checked={ticked} onChange={setTicked} className="text-ui">
             I am activating this without a measured comparison. It was never replayed against past calls; its trial on the scoreboard is the first measure of it.
-          </label>
+          </Checkbox>
         </div>
       )}
       <p className="m-0 text-data text-muted">
@@ -207,46 +204,28 @@ function Page({ id }: { id: string }) {
   const e = data.evaluation;
   const base = data.status === "active" ? (data.parent_version !== null ? `v${data.parent_version}, the version it replaced` : "nothing") : data.active ? `v${data.active.version}, the version in force` : "nothing";
   const canRoll = data.status === "retired";
+  // A version from the seed pack was not drafted from evidence: no empty card for it.
+  const hasEvidence = Boolean(e.judge || e.evaluation_note || e.held_back || (e.facts ?? []).length || (e.refs ?? []).length || (e.model && Object.values(e.model).some(Boolean)));
   return (
-    <div className="flex max-w-5xl flex-col gap-gap">
-      <div className="flex flex-col gap-1">
-        <Link to="/review" search={{ tab: "skills" }} className="text-data text-muted underline underline-offset-2 hover:text-text">
-          Review › Skill versions
-        </Link>
-        <h1 className="m-0 flex flex-wrap items-center gap-2 text-title font-semibold">
+    <div className="flex flex-col gap-gap">
+      <PageHeader
+        crumbs={[
+          { label: "Review", to: "/review" },
+          { label: "Skill versions", to: "/review?tab=skills" },
+        ]}
+        title={
           <span className="break-all">
             {data.skill} v{data.version}
           </span>
-          <Badge tone={STATUS_TONE[data.status]}>{STATUS_WORD[data.status]}</Badge>
-          {data.model_written && e.evaluated !== true && <Badge>Never measured</Badge>}
-        </h1>
-      </div>
-      <dl className="m-0 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
-        <Fact label="Its calls">{data.agent ?? "no scored agent records this skill"}</Fact>
-        <Fact label="Origin">{data.origin === "review.weekly" ? "Drafted by the weekly review" : data.origin}</Fact>
-        <Fact label="Made">{formatStamp(data.created_at)}</Fact>
-        <Fact label="In force now">{data.active ? (data.active.id === data.id ? "this version" : `v${data.active.version}`) : "no version"}</Fact>
-        {data.promoted_at && <Fact label="Activated">{`${formatStamp(data.promoted_at)}${who(data.promoted_by)}`}</Fact>}
-        {data.decided_at && (
-          <Fact label="Your last decision">
-            {formatStamp(data.decided_at)}
-            {data.decision_reason ? (
-              <>
-                {": "}
-                <Untrusted>{data.decision_reason}</Untrusted>
-              </>
-            ) : null}
-          </Fact>
-        )}
-      </dl>
-      {data.model_written && (
-        <p role="note" className="m-0 flex max-w-measure items-start gap-1.5 rounded-control border border-line bg-raised px-2 py-1 text-ui">
-          <Icon name="warn" className="mt-0.5 shrink-0 text-signal" />
-          <span>The text of this version and the reasons given for it were written by the weekly reviewer model. They are shown as plain text: no formatting, no links, nothing in them is followed. The reviewer can change only the marked reviewer region of the skill; the server refuses any version whose text outside it differs from the seed file by a single character.</span>
-        </p>
-      )}
-      {e.held_back && <Note>{e.held_back}</Note>}
-      {data.trial && <Trial trial={data.trial} />}
+        }
+        meta={
+          <>
+            <Badge tone={STATUS_TONE[data.status]}>{STATUS_WORD[data.status]}</Badge>
+            {data.model_written && e.evaluated !== true && <Badge>Never measured</Badge>}
+            <span>{data.origin === "review.weekly" ? "Drafted by the weekly review" : data.origin}, {formatStamp(data.created_at)}</span>
+          </>
+        }
+      />
       {(data.status === "staged" || canRoll) && (
         <div className="flex flex-col gap-2">
           {!data.can_activate && data.why_not && (
@@ -263,26 +242,63 @@ function Page({ id }: { id: string }) {
           </div>
         </div>
       )}
-      <section aria-label="Evaluation" className="flex flex-col gap-2">
-        <h2 className="m-0 text-body font-semibold">Evidence and how it will be judged</h2>
-        <ReviewerWords model={e.model} />
-        {e.judge && <p className="m-0 text-ui">{e.judge}</p>}
-        {e.evaluation_note && <Note>{e.evaluation_note}</Note>}
-        {(e.facts ?? []).length > 0 && <Facts facts={e.facts} />}
-        {(e.refs ?? []).length > 0 && (
-          <div>
-            <p className="m-0 mb-0.5 text-data text-muted">Calls it points at</p>
-            <RefList refs={e.refs ?? []} onOpen={openRef} label="Calls it points at" />
-          </div>
-        )}
-      </section>
-      <section aria-label="Changes" className="flex flex-col gap-2">
-        <h2 className="m-0 text-body font-semibold">
-          Changes against {base}: {data.diff_added} line{data.diff_added === 1 ? "" : "s"} added, {data.diff_removed} removed
-        </h2>
-        <Diff lines={data.diff} label={`Changes of ${data.skill} v${data.version}`} />
-        <FullText detail={data} />
-      </section>
+      <div className="grid items-start gap-gap @min-[64rem]:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
+        <div className="flex min-w-0 flex-col gap-gap">
+          {data.model_written && (
+            <p role="note" className="m-0 flex items-start gap-1.5 rounded-control border border-line bg-raised px-3 py-2 text-ui">
+              <Icon name="warn" className="mt-0.5 shrink-0 text-signal" />
+              <span>
+                The text of this version and the reasons given for it were written by the weekly reviewer model. They are shown as plain text: no formatting, no links, nothing in them is followed.
+                <Help about="the reviewer allowed to change">The reviewer can change only the marked reviewer region of the skill; the server refuses any version whose text outside it differs from the seed file by a single character.</Help>
+              </span>
+            </p>
+          )}
+          <section aria-label="Changes" className="flex min-w-0 flex-col gap-3">
+            <h2 className="m-0 text-body font-semibold">
+              Changes against {base}: {data.diff_added} line{data.diff_added === 1 ? "" : "s"} added, {data.diff_removed} removed
+            </h2>
+            <Diff lines={data.diff} label={`Changes of ${data.skill} v${data.version}`} />
+            <FullText detail={data} />
+          </section>
+        </div>
+        <div className="flex min-w-0 flex-col gap-gap">
+          {data.trial && <Trial trial={data.trial} />}
+          {hasEvidence && (
+            <section aria-label="Evaluation" className="flex min-w-0 flex-col gap-3 rounded-panel border border-line bg-surface p-pad">
+              <h2 className="m-0 text-ui font-semibold">Evidence and how it will be judged</h2>
+              <ReviewerWords model={e.model} />
+              {e.held_back && <Note>{e.held_back}</Note>}
+              {e.judge && <p className="m-0 text-ui">{e.judge}</p>}
+              {e.evaluation_note && <Note>{e.evaluation_note}</Note>}
+              {(e.facts ?? []).length > 0 && <Facts facts={e.facts} />}
+              {(e.refs ?? []).length > 0 && (
+                <div>
+                  <p className="m-0 mb-1 text-data text-muted">Calls it points at</p>
+                  <RefList refs={e.refs ?? []} onOpen={openRef} label="Calls it points at" />
+                </div>
+              )}
+            </section>
+          )}
+          <Panel title="About this version">
+            <dl className="m-0 flex flex-col gap-3">
+              <Fact label="Agent that reads it">{data.agent ?? "no scored agent records this skill"}</Fact>
+              <Fact label="In force now">{data.active ? (data.active.id === data.id ? "this version" : `v${data.active.version}`) : "no version"}</Fact>
+              {data.promoted_at && <Fact label="Activated">{`${formatStamp(data.promoted_at)}${who(data.promoted_by)}`}</Fact>}
+              {data.decided_at && (
+                <Fact label="Your last decision">
+                  {formatStamp(data.decided_at)}
+                  {data.decision_reason ? (
+                    <>
+                      {": "}
+                      <Untrusted>{data.decision_reason}</Untrusted>
+                    </>
+                  ) : null}
+                </Fact>
+              )}
+            </dl>
+          </Panel>
+        </div>
+      </div>
       {deciding?.decision === "activate" && <ActivateDialog detail={deciding.detail} live={data} onClose={() => setDeciding(null)} />}
       {deciding?.decision === "reject" && <RejectDialog detail={deciding.detail} live={data} onClose={() => setDeciding(null)} />}
     </div>

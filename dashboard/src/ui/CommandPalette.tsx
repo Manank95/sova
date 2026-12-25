@@ -58,26 +58,26 @@ export default function CommandPalette({ open, onOpenChange, query, onQueryChang
           onAction(String(value));
         }}
       >
-        <div className="flex items-center gap-2 border-b border-line px-pad">
+        <div className="flex items-center gap-3 border-b border-line px-4">
           <Icon name="search" className="shrink-0 text-muted" />
           <CommandInput
             aria-label="Search Sova"
             placeholder="Search instruments, strategies, calls, events, pages"
-            className="h-10 min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-muted"
+            className="h-13 min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-muted"
           />
           <kbd>Esc</kbd>
         </div>
-        <CommandList className="max-h-[calc(100dvh-8rem)] overflow-y-auto p-1 sm:max-h-[50dvh]">
+        <CommandList className="max-h-[calc(100dvh-8rem)] overflow-y-auto p-2 sm:max-h-[60dvh]">
           {shown.map((group) => (
             <CommandGroup key={group.label}>
-              <CommandGroupLabel className="px-2 pt-2 pb-1 text-data text-muted">{group.label}</CommandGroupLabel>
+              <CommandGroupLabel className="px-3 pt-3 pb-1 text-meta text-muted">{group.label}</CommandGroupLabel>
               {group.items.map((item) => (
                 <CommandItem
                   key={item.value}
                   value={item.value}
                   label={item.label}
                   disabled={item.disabled}
-                  className="flex min-h-row cursor-pointer items-center gap-2 rounded-cell px-2 py-0.5 text-ui data-disabled:cursor-not-allowed data-disabled:text-muted data-highlighted:bg-raised"
+                  className="flex min-h-row cursor-pointer items-center gap-3 rounded-cell px-3 py-1.5 text-ui data-disabled:cursor-not-allowed data-disabled:text-muted data-highlighted:bg-raised"
                 >
                   {item.icon && (
                     <CommandItemIcon className="inline-flex text-muted">
@@ -97,7 +97,7 @@ export default function CommandPalette({ open, onOpenChange, query, onQueryChang
           ))}
         </CommandList>
         {status && (
-          <p role="status" className="m-0 border-t border-line px-pad py-1.5 text-data text-muted">
+          <p role="status" className="m-0 border-t border-line px-4 py-2 text-data text-muted">
             {status}
           </p>
         )}
