@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Compares the design skills pinned in CLAUDE.md ("`owner/repo` @commit: `skill`, ...") with
+# their upstream. Fetches into ~/uiref and prints; changes no file and runs nothing of theirs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+python3 - <<'PY' | while read -r repo pin skills; do
+import re
+text = re.sub(r"\n\s+", " ", open("CLAUDE.md").read())
+for line in text.splitlines():
+    for repo, pin, rest in re.findall(r"`([\w-]+/[\w-]+)` @([0-9a-f]{7,40}):(.*?)(?= - \w+: `|$)", line):
+        print(repo, pin, " ".join(f"skills/{s}" for s in re.findall(r"`([a-z][\w-]*)`", rest) if s not in ("review", "performance")))
+PY
+  dir="$HOME/uiref/${repo/\//_}"
+  [ -d "$dir" ] || git clone -q "https://github.com/$repo" "$dir"
+  git -C "$dir" fetch -q origin
+  head=$(git -C "$dir" rev-parse --short=12 origin/HEAD)
+  changed=$(git -C "$dir" diff --stat "$pin" origin/HEAD -- $skills)
+  gone=$(for s in $skills; do git -C "$dir" cat-file -e "origin/HEAD:$s" 2>/dev/null || echo "$s"; done)
+  if [ -z "$changed" ]; then echo "$repo: up to date (pinned $pin)"; else
+    echo "$repo: changed since $pin, newest $head"; echo "$changed"
+    [ -z "$gone" ] || echo "  no longer there: $gone"
+    echo "  read it: git -C $dir diff $pin origin/HEAD -- $skills"
+  fi
+done

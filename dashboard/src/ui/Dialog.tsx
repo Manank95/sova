@@ -8,7 +8,8 @@ import { still, useGentleClose } from "./motion";
 /** How long `fade-out` and `slide-out` take (styles/theme.css). */
 const FADE_MS = 120;
 const SLIDE_MS = 180;
-const OVERLAY = "fixed inset-0 z-40 bg-bg/70 data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in";
+const FADES = "data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in";
+const OVERLAY = `fixed inset-0 z-40 bg-bg/70 ${FADES}`;
 
 /** Which element had focus before each open dialog took it, keyed by the dialog's element. */
 const openers = new WeakMap<Element, HTMLElement | null>();
@@ -75,6 +76,9 @@ function useFocusReturn(initialFocus?: (content: HTMLElement) => HTMLElement | n
   };
 }
 
+/** Closes the dialog it is inside, with the dialog's own exit. Wraps the button to press. */
+export const DialogClose = RadixDialog.Close;
+
 interface DialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -99,16 +103,18 @@ interface DialogProps {
  * sheet on a phone. */
 export function Dialog({ open, onOpenChange, title, description, hideTitle = false, top = false, guarded = false, locked = false, initialFocus, children }: DialogProps) {
   const focus = useFocusReturn(initialFocus);
-  const [shown, close] = useGentleClose(open, onOpenChange, FADE_MS);
+  const [shown, close] = useGentleClose(open, onOpenChange, top ? 0 : FADE_MS);
   return (
     <RadixDialog.Root open={shown} onOpenChange={(next) => (next ? onOpenChange(true) : locked ? undefined : void close())}>
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className={OVERLAY} />
+        {/* The search box opens from a key, many times a day: it is there at once. */}
+        <RadixDialog.Overlay className={cx("fixed inset-0 z-40 bg-bg/70", !top && FADES)} />
         <RadixDialog.Content
           {...focus}
           aria-describedby={description ? undefined : ""}
           className={cx(
-            "fixed inset-0 z-50 flex flex-col bg-surface shadow-overlay data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in",
+            "fixed inset-0 z-50 flex flex-col bg-surface shadow-overlay",
+            !top && FADES,
             "sm:inset-auto sm:left-1/2 sm:max-h-[85dvh] sm:-translate-x-1/2 sm:rounded-panel sm:border",
             guarded ? "border-t-4 border-signal sm:border-2 sm:border-t-4" : "sm:border-line",
             top ? "sm:top-[10dvh] sm:w-[min(46rem,calc(100vw-1.5rem))]" : "sm:top-1/2 sm:w-[min(34rem,calc(100vw-1.5rem))] sm:-translate-y-1/2",

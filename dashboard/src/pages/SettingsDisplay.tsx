@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Money } from "../api/types";
 import { THEME_AXES, type Choice, type Theme } from "../theme/sets";
 import { useMe } from "../shell/MeContext";
@@ -47,10 +47,11 @@ const MiniCorner = ({ radius }: { radius: string }) => (
   </span>
 );
 
+const MINI_ROWS: Record<string, { n: number; height: string }> = { comfortable: { n: 3, height: "h-3.5" }, compact: { n: 4, height: "h-2.5" }, tight: { n: 6, height: "h-1.75" } };
 const MiniRows = ({ density }: { density: string }) => (
   <span aria-hidden="true" className="flex h-12 flex-col justify-center">
-    {(density === "compact" ? [0, 1, 2, 3] : [0, 1, 2]).map((row) => (
-      <span key={row} className={cx("flex items-center gap-2 border-b border-line", density === "compact" ? "h-2.5" : "h-3.5")}>
+    {Array.from({ length: MINI_ROWS[density]?.n ?? 3 }, (_, row) => (
+      <span key={row} className={cx("flex items-center gap-2 border-b border-line", MINI_ROWS[density]?.height)}>
         <span className="h-1 flex-1 bg-muted" />
         <span className="h-1 w-6 bg-muted" />
       </span>
@@ -126,13 +127,28 @@ const SAMPLE_COLUMNS: Column<SampleRow>[] = [
   },
 ];
 
+/** What a button does while its request runs, to try without changing anything. */
+function TryButton() {
+  const [state, setState] = useState<"idle" | "working" | "done">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const timer = setTimeout(() => setState(state === "working" ? "done" : "idle"), state === "working" ? 1200 : 900);
+    return () => clearTimeout(timer);
+  }, [state]);
+  return (
+    <Button variant="primary" state={state} onClick={() => setState("working")}>
+      Primary: press me
+    </Button>
+  );
+}
+
 function Preview() {
   return (
     <Panel title="Preview" meta="Sample content, not from your book">
       <div className="flex flex-col gap-gap">
         <DataTable label="Sample table" columns={SAMPLE_COLUMNS} rows={SAMPLE_ROWS} rowKey={(row) => row.name} />
         <div className="flex flex-wrap items-center gap-3">
-          <Button variant="primary">Primary action</Button>
+          <TryButton />
           <Button>Secondary</Button>
           <Button variant="ghost">Quiet</Button>
           <Badge tone="signal">Needs attention</Badge>

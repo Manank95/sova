@@ -41,11 +41,13 @@ Session memory (auto-loaded) summarises decisions; the docs above are the source
 - `docs/design/p5-ui-refresh.md` (12 page rules) is the standard and wins over any skill below.
 - Third-party skills are read as guidance, never installed, and no script of theirs is run
   (ledger B68). Copies in `~/uiref`; if missing, clone and check out the commit named here.
-  - Motion: `emilkowalski/skills` @82d613b20ae1: `emil-design-eng`, `animation-performance`;
-    to review, `review-animations`.
-  - Layout: `jakubkrehel/skills` @2c72762dbc0c: `better-layout`; to review, `interface-review`.
-  - Audit: `heydamir/unslop` @7b01aa91a3f0, audit and polish mode only, at the end of a UI
-    milestone. Its findings are proposals: it never changes the direction.
+  - Motion: `emilkowalski/skills` @3ee2f065beba: `emil-design-eng`; to review,
+    `improve-animations` (its `review` and `performance` ways).
+  - Layout: `jakubkrehel/skills` @0c1a63218beb: `better-layout`; to review, `interface-review`.
+  - Audit: `heydamir/unslop` @86c7e48a902b: `unslop`, audit and polish mode only, at the
+    end of a UI milestone. Its findings are proposals: it never changes the direction.
+- Start a UI milestone with `make ui-skills`: it says which of these changed upstream. Read the
+  diff, then move the commit here and check it out. Never follow the newest version unread.
 - A UI milestone ends with a fresh-context review on those three plus our 12 rules.
 
 ## Commands (from the repo root; `make install-cli` puts `sova` on PATH)

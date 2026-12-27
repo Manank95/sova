@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { stillWriting } from "../shell/chat/Conversation";
 import { DataTable, type Column } from "../ui";
 import { CHAT_OWNER, chatApi, detail } from "./chatFixtures";
-import { renderAt, stubApi } from "./harness";
+import { OWNER, renderAt, stubApi } from "./harness";
 import { setViewport } from "./setup";
 
 // The phone pass (M7): the chat dock as a modal under 1024 px, a long table on a phone, and
@@ -157,5 +157,16 @@ describe("a reply still being written elsewhere", () => {
     expect(within(conversation).queryByRole("button", { name: "Read it now" })).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(reads).toBe(1);
+  });
+});
+
+describe("search on a phone", () => {
+  it("has a button that closes it: there is no Esc key and no page beside the sheet", async () => {
+    setViewport("phone");
+    stubApi(OWNER, {});
+    renderAt("/settings/display");
+    fireEvent.click(await screen.findByRole("button", { name: "Search and commands" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close search" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });

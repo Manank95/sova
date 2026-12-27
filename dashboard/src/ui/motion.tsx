@@ -28,7 +28,7 @@ export function useGentleClose(open: boolean, onOpenChange: (open: boolean) => v
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const close = async () => {
-    if (!still() && "getAnimations" in Element.prototype) {
+    if (ms > 0 && !still() && "getAnimations" in Element.prototype) {
       setLeaving(true);
       await new Promise((next) => (timer.current = setTimeout(next, ms)));
       setLeaving(false);

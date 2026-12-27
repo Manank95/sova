@@ -34,6 +34,7 @@ export const RADII = [
 export const DENSITIES = [
   { value: "comfortable", label: "Comfortable", note: "More room per row" },
   { value: "compact", label: "Compact", note: "More rows on screen" },
+  { value: "tight", label: "Tight", note: "The most on screen, smaller figures" },
 ] as const satisfies readonly Choice<string>[];
 
 /** The news ticker was removed (the Desk has a news tile). The server still keeps the value with

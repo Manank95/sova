@@ -237,6 +237,10 @@ dashboard-shots:     ## screenshots of a running dashboard into /tmp/sova-shots 
 	mkdir -p /tmp/sova-shots
 	docker run --rm --network host --ipc=host -v /tmp/sova-shots:/out -v $(CURDIR)/dashboard/scripts/shots.mjs:/work/shots.mjs:ro mcr.microsoft.com/playwright:v1.49.1-noble sh -c 'mkdir -p /tmp/w && cd /tmp/w && npm init -y >/dev/null && npm i playwright@1.49.1 >/dev/null 2>&1 && cp /work/shots.mjs . && node shots.mjs $(or $(BASE),http://127.0.0.1:8000) /out'
 
+.PHONY: ui-skills
+ui-skills:      ## have the design skills named in CLAUDE.md changed upstream since the commit pinned there? (reads only)
+	@scripts/ui-skills
+
 .PHONY: dash-check
 dash-check:     ## every dashboard gate: types + build, tests, contrast of all palettes, token lint, first-load size budget
 	cd dashboard && pnpm build && pnpm test && pnpm check:contrast && pnpm check:tokens && pnpm size

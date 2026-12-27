@@ -1,6 +1,7 @@
 import { Command, CommandGroup, CommandGroupLabel, CommandInput, CommandItem, CommandItemIcon, CommandList } from "@ui-sdk/react/command";
 import type { ReactNode } from "react";
-import { Dialog } from "./Dialog";
+import { IconButton } from "./Button";
+import { Dialog, DialogClose } from "./Dialog";
 import { Icon, type IconName } from "./Icon";
 import { InjectionFlag } from "./InjectionFlag";
 
@@ -65,7 +66,11 @@ export default function CommandPalette({ open, onOpenChange, query, onQueryChang
             placeholder="Search instruments, strategies, calls, events, pages"
             className="h-13 min-w-0 flex-1 bg-transparent text-body text-text outline-none placeholder:text-muted"
           />
-          <kbd>Esc</kbd>
+          <kbd className="max-sm:hidden">Esc</kbd>
+          {/* A phone has no Esc key, and the sheet leaves no page beside it to press. */}
+          <DialogClose asChild>
+            <IconButton icon="close" label="Close search" className="-mr-2 sm:hidden" />
+          </DialogClose>
         </div>
         <CommandList className="max-h-[calc(100dvh-8rem)] overflow-y-auto p-2 sm:max-h-[60dvh]">
           {shown.map((group) => (

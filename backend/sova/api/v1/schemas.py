@@ -60,7 +60,7 @@ DisplayMode = Literal["night", "day"]
 DisplayPalette = Literal["sova", "geist", "once", "carbon", "stone"]
 DisplayFont = Literal["plex", "geist", "system"]
 DisplayRadius = Literal["sharp", "soft"]
-DisplayDensity = Literal["comfortable", "compact"]
+DisplayDensity = Literal["comfortable", "compact", "tight"]
 # The ticker is gone from the dashboard, which always sends "off"; "on" stays valid for rows
 # saved before that.
 DisplayTicker = Literal["on", "off"]

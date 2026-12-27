@@ -2,7 +2,7 @@ import { getRouteApi } from "@tanstack/react-router";
 import { lazy, Suspense, useState } from "react";
 import type { EventFilters } from "../api/intel";
 import type { NewsSearch, NewsTab } from "../router";
-import { Button, GLOSSARY, Help, Panel, TabPanel, Tabs } from "../ui";
+import { Button, cx, GLOSSARY, Help, Panel, TabPanel, Tabs } from "../ui";
 import { IntelFrame } from "./intel/IntelFrame";
 import { Filters, sinceOf } from "./news/Filters";
 import { Sources } from "./news/Sources";
@@ -69,12 +69,20 @@ export default function News() {
         )
       }
     >
-      {live && (
-        <Suspense fallback={null}>
-          <LivePlayer onClose={() => setLive(false)} />
-        </Suspense>
-      )}
-      <Page />
+      {/* While it plays the video has a narrow column of its own, which stays in view as the
+          news scrolls; closed, the news has the whole width. Above the news on a narrow page. */}
+      <div className={cx("grid min-w-0 items-start gap-gap", live && "@min-[56rem]:grid-cols-[minmax(0,1fr)_20rem]")}>
+        {live && (
+          <div className="min-w-0 @min-[56rem]:sticky @min-[56rem]:top-pad @min-[56rem]:order-last">
+            <Suspense fallback={null}>
+              <LivePlayer onClose={() => setLive(false)} />
+            </Suspense>
+          </div>
+        )}
+        <div className="min-w-0">
+          <Page />
+        </div>
+      </div>
     </IntelFrame>
   );
 }
