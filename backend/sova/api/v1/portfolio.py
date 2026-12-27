@@ -35,7 +35,7 @@ from sova.api.v1.access import (
     qty,
     visible_before,
 )
-from sova.api.v1.desk import TRADING_STATUSES, _benchmark
+from sova.api.v1.desk import TRADING_STATUSES, _benchmark, strategies_trading
 from sova.api.v1.rows import venue
 from sova.api.v1.schemas import (
     AllocationChange,
@@ -334,9 +334,6 @@ def summary(
     gross = Decimal(b.val.exposure.get("gross", "0"))
     total = b.equity - initial
     previous = b.equity - day_total if day_total is not None else None
-    trading = session.execute(
-        select(func.count()).select_from(Strategy).where(Strategy.status.in_(TRADING_STATUSES))
-    ).scalar_one()
     by_currency = [
         CurrencyExposure(
             currency=ccy,
@@ -370,7 +367,7 @@ def summary(
         unrealized=money(p, unrealized, base),
         fees=money(p, fees, base),
         positions_open=len(b.marks) if see_positions else None,
-        strategies_trading=trading,
+        strategies_trading=strategies_trading(session, portfolio),
         by_currency=by_currency,
         benchmark=_benchmark(session, portfolio.created_at, now),
         notes=notes,

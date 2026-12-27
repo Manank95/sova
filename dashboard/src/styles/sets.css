@@ -2,9 +2,9 @@
    (plan §7.4). Adding a set = one block here (or one palette file) + one entry in
    src/theme/sets.ts. */
 
-/* Radius. `sharp` is square: 0 everywhere, dots and avatars excepted. The other two step up
-   from cell to control to panel. A rounder corner needs more room between it and the text, so
-   each set also carries the inline padding of the small boxes (tags) and of the panels. */
+/* Radius. `sharp` is square: 0 everywhere, dots and avatars excepted. `soft` steps up
+   from cell to control to panel. A curve needs more room between it and the text, so each
+   set also carries the inline padding of the small boxes (tags) and of the panels. */
 :root,
 [data-radius="sharp"] {
   --sv-radius-cell: 0px;
@@ -23,15 +23,6 @@
   --sv-tag-x: 7px;
   --sv-control-x: 11px;
   --sv-corner-pad: 2px;
-}
-[data-radius="round"] {
-  --sv-radius-cell: 8px;
-  --sv-radius-control: 12px;
-  --sv-radius-panel: 18px;
-  --sv-radius-pill: 9999px;
-  --sv-tag-x: 9px;
-  --sv-control-x: 14px;
-  --sv-corner-pad: 6px;
 }
 
 /* Density */

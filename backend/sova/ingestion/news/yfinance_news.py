@@ -215,12 +215,14 @@ def build_all(settings, session=None) -> list[NewsSource]:
         from sqlalchemy import select
 
         from sova.models import Instrument
+        from sova.models.markets import researchable
 
         stmt = (
             select(Instrument.symbol, Instrument.name)
             .where(
                 Instrument.is_active.is_(True),
                 Instrument.asset_class.in_(WATCHLIST_ASSET_CLASSES),
+                researchable(),
             )
             .order_by(Instrument.symbol)
         )

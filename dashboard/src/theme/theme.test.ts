@@ -5,11 +5,11 @@ import { applyTheme, loadTheme, sanitizeTheme, saveTheme, THEME_STORAGE_KEY } fr
 describe("theme", () => {
   it("writes one data attribute per axis on the root element", () => {
     const root = document.createElement("html");
-    applyTheme({ mode: "day", palette: "geist", font: "system", radius: "round", density: "comfortable", ticker: "off" }, root);
+    applyTheme({ mode: "day", palette: "geist", font: "system", radius: "soft", density: "comfortable", ticker: "off" }, root);
     expect(root.getAttribute("data-mode")).toBe("day");
     expect(root.getAttribute("data-palette")).toBe("geist");
     expect(root.getAttribute("data-font")).toBe("system");
-    expect(root.getAttribute("data-radius")).toBe("round");
+    expect(root.getAttribute("data-radius")).toBe("soft");
     expect(root.getAttribute("data-density")).toBe("comfortable");
   });
 

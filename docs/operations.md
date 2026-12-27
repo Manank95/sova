@@ -31,7 +31,6 @@ computation from Saturday 2026-10-31 in `tests/test_scheduler_cron.py`.
 | 14:35 Mon–Fri | `paper.fill`: reconcile broker fills, cancel deferred orders older than `SOVA_PAPER_ORDER_MAX_AGE_DAYS` (5), submit the rest at the open | — | `sova paper fill` |
 | 21:15 Mon–Fri | US daily bars | `SOVA_CRON_BARS_US` | `sova bars <symbol>` (paper run/score also backfill on demand) |
 | 21:30 Mon–Fri | `paper.run`: one strategy tick for every strategy in `paper` status | — | `make paper-run STRATEGY=<key>` |
-| 22:40 Mon–Fri | `forecast.daily`: persistence-baseline forecasts for the `forecast_core` universe, registered as scoreable predictions; no LLM, $0 (the TimesFM sidecar that also ran here was removed, see "Forecast sidecar (removed 2026-12-05)") | `SOVA_CRON_FORECAST` | `make forecast-run` (`sova forecast run`) |
 | 23:00 daily | score matured predictions, calibration | `SOVA_CRON_SCORE` | `make score` |
 
 Why three passes a day and not forty-eight (owner question: "at $3–10/day, once a day
@@ -391,14 +390,14 @@ and `scripts/research/timesfm_long_horizon.py`.
   `GET /api/v1/ops/forecast/gate` still read them (`--model google/timesfm-3.0` splits by model).
   Since 2026-12-27 the agent is retired (`agents.is_active = false`, migration 0019): the
   dashboard's scoreboard, call list and filters leave a retired agent out unless it is named.
-- The persistence baseline: `forecast.daily` at 22:40 UTC Mon–Fri (`SOVA_CRON_FORECAST`) and
-  `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [REFRESH=1] [DRY=1]` register
-  `forecast.persistence` calls for the `forecast_core` universe, `SOVA_FORECAST_HORIZON_SESSIONS`
-  (5) sessions out. Nothing trades on them.
+- The persistence baseline, by hand only: `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5]
+  [REFRESH=1] [DRY=1]` registers `forecast.persistence` calls for the `forecast_core` universe,
+  `SOVA_FORECAST_HORIZON_SESSIONS` (5) sessions out. Its daily job (22:40 UTC) was removed on
+  2026-12-27, with nothing left to compare it with, and the agent is retired (migration 0020).
 - The `ForecastProvider` port (`backend/sova/providers/forecast/base.py`) and the like-for-like
   evaluator (`intelligence/forecast_eval.py`), so another forecaster can be added and judged
-  the same way: subclass the port, add it to `get_forecast_provider` and to
-  `worker/forecast_jobs.forecast_providers`.
+  the same way: subclass the port, add it to `get_forecast_provider` and give
+  it a worker job (the removed one: `git show an earlier commit:backend/sova/worker/forecast_jobs.py`).
 - The write-ups: docs/research/forecast-timesfm-2026-10.md (the 5-session gate and the 2.5 →
   3.0 swap), docs/research/timesfm-long-horizon-2026-11.md (the 12/24-month study),
   lessons/0017.

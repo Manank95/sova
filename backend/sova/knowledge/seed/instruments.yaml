@@ -29,6 +29,12 @@ instruments:
   - {symbol: XLU,  exchange: ARCA,   asset_class: etf, currency: USD, name: Utilities Select Sector SPDR}
   - {symbol: ITA,  exchange: BATS,   asset_class: etf, currency: USD, name: iShares US Aerospace & Defense}
   - {symbol: ^VIX, exchange: CBOE,   asset_class: index, currency: USD, name: CBOE Volatility Index}
+  # Headline indexes shown on the Desk and nowhere else: `display_only` keeps them out of the
+  # swarm's scope, the theme layer's price snapshot and the per-ticker news watch list.
+  - {symbol: ^IXIC, exchange: NASDAQ, asset_class: index, currency: USD, name: Nasdaq Composite,
+     constraints: {display_only: true}}
+  - {symbol: ^NYA,  exchange: NYSE,   asset_class: index, currency: USD, name: NYSE Composite,
+     constraints: {display_only: true}}
   # Energy / commodities
   - {symbol: CL=F, exchange: NYMEX, asset_class: future, currency: USD, name: WTI Crude Oil Futures}
   - {symbol: BZ=F, exchange: ICE,   asset_class: future, currency: USD, name: Brent Crude Futures}

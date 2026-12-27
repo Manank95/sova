@@ -25,6 +25,7 @@ from sova.execution import portfolio as ledger
 from sova.models import (
     Agent,
     AgentRun,
+    Allocation,
     AuditLog,
     Bar,
     Decision,
@@ -74,6 +75,21 @@ def _benchmark(session: Session, since: datetime, now: datetime) -> Benchmark | 
     )
 
 
+def strategies_trading(session: Session, portfolio: Portfolio) -> int:
+    """...
+..."""
+    return session.execute(
+        select(func.count(Strategy.id.distinct()))
+        .join(Allocation, Allocation.strategy_id == Strategy.id)
+        .where(
+            Allocation.portfolio_id == portfolio.id,
+            Allocation.effective_to.is_(None),
+            Allocation.target_pct > 0,
+            Strategy.status.in_(TRADING_STATUSES),
+        )
+    ).scalar_one()
+
+
 def summary(
     session: Session, p: Principal, portfolio: Portfolio, now: datetime | None = None
 ) -> DeskSummary:
@@ -101,9 +117,6 @@ def summary(
         .select_from(Prediction)
         .where(*open_calls_clause(visible_before(p, now)))
     ).scalar_one()
-    trading = session.execute(
-        select(func.count()).select_from(Strategy).where(Strategy.status.in_(TRADING_STATUSES))
-    ).scalar_one()
     return DeskSummary(
         as_of=now,
         portfolio=portfolio.name,
@@ -120,7 +133,7 @@ def summary(
         reserve_pct=_pct(Decimal(portfolio.reserved_capital), val.equity),
         positions_open=len(val.positions) if see_positions else None,
         calls_open=calls_open if see_calls else None,
-        strategies_trading=trading,
+        strategies_trading=strategies_trading(session, portfolio),
         benchmark=_benchmark(session, portfolio.created_at, now),
         notes=notes,
     )

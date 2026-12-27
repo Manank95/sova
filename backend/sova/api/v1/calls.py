@@ -82,7 +82,6 @@ ORDERS = ("registered_desc", "horizon_asc")
 HORIZON_CURSOR = "h."  # marks a cursor issued under order=horizon_asc
 
 BASELINES: dict[str, tuple[str, ...]] = {
-    "forecast.timesfm": ("forecast.persistence",),
 }
 
 
@@ -119,11 +118,13 @@ def visible(cutoff: datetime | None) -> tuple:
 
 
 def listed() -> Any:
-    """Calls the lists show unasked: not those of a retired agent (`Agent.is_active` false,
-    e.g. `forecast.timesfm`). Its calls stay stored (ADR-0003), and naming the agent or
-    opening a call still reads them."""
-    retired = select(Agent.id).where(Agent.is_active.is_(False))
-    return or_(Prediction.agent_id.is_(None), Prediction.agent_id.not_in(retired))
+    """Calls the lists and counts show unasked: not those of a retired agent
+    (`Agent.is_active` false, e.g. `forecast.timesfm`) and not those of a simple rule
+    (BASELINES), which only exists to be compared with. Both stay stored (ADR-0003), and
+    naming the agent or opening a call still reads them."""
+    rules = [key for group in BASELINES.values() for key in group]
+    left_out = select(Agent.id).where(or_(Agent.is_active.is_(False), Agent.key.in_(rules)))
+    return or_(Prediction.agent_id.is_(None), Prediction.agent_id.not_in(left_out))
 
 
 def seen_status(pred: Prediction, cutoff: datetime | None) -> str:
@@ -160,9 +161,9 @@ def _status_clause(status: str, cutoff: datetime | None):
 
 def open_calls_clause(cutoff: datetime | None) -> tuple:
     """Live calls that read `open` to this caller: the filter behind every "open calls"
-    count (Desk, strategy page, instrument page), so a delayed plan's counts agree with
-    its ledger."""
-    return (*visible(cutoff), _status_clause("open", cutoff))
+    count (Desk, strategy page, instrument page), so the counts agree with the ledger's
+    own list, on a delayed plan too."""
+    return (*visible(cutoff), listed(), _status_clause("open", cutoff))
 
 
 # ---------------------------------------------------------------------- ledger rows
@@ -981,11 +982,6 @@ def scoreboard(
             )
         )
     rows.sort(key=lambda r: (r.brier is None, r.brier if r.brier is not None else 0.0, r.key))
-    if any(r.key.startswith("forecast.") for r in rows):
-        notes.append(
-            "forecast.* rows show the ledger's direction Brier like every other row; the "
-            "gate for forecasts is the 3-way Brier and CRPS of `sova forecast compare`"
-        )
     if cutoff is not None:
         notes.append("this plan reads calls with a delay: later calls and scores are not counted")
     if steered in ("only", "none"):

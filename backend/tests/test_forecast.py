@@ -11,7 +11,6 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -31,8 +30,6 @@ from sova.providers.forecast import (
     normalise_quantiles,
     realized_vol,
 )
-from sova.worker import forecast_jobs
-from sova.worker.jobs import JobFailed
 from tests.conftest import requires_db
 
 REPO = Path(__file__).resolve().parents[2]
@@ -392,78 +389,14 @@ def test_run_forecast_registers_scoreable_predictions_with_run_event_and_is_idem
 
 
 # ------------------------------------------------------------------ wiring
-class FakeScheduler:
-    def __init__(self):
-        self.jobs = {}
-
-    def add_cron_job(self, key, cron, fn):
-        self.jobs[key] = (cron, fn)
-
-    def start(self):
-        pass
-
-    def shutdown(self):
-        pass
 
 
-def test_factory_and_job_registration():
+def test_the_factory_knows_one_provider():
     assert isinstance(get_forecast_provider(SETTINGS), PersistenceProvider)
     assert isinstance(get_forecast_provider(SETTINGS, "persistence"), PersistenceProvider)
     with pytest.raises(ValueError, match="unknown forecast provider"):
         get_forecast_provider(SETTINGS, "timesfm")  # removed 2026-12-05
     assert SETTINGS.forecast_horizon_sessions == 5 and SETTINGS.forecast_universe == "forecast_core"
-    sched = FakeScheduler()
-    forecast_jobs.register_forecast_jobs(sched, SETTINGS)
-    assert sched.jobs["forecast.daily"] == ("40 22 * * 1-5", forecast_jobs.job_forecast_daily)
-    sched2 = FakeScheduler()
-    forecast_jobs.register_forecast_jobs(
-        sched2, Settings(_env_file=None, cron_forecast="0 1 * * *")
-    )
-    assert sched2.jobs["forecast.daily"][0] == "0 1 * * *"
-    names = [p.name for p in forecast_jobs.forecast_providers(SETTINGS)]
-    assert names == ["persistence"]
-
-
-def test_run_forecast_job_runs_the_baseline_and_fails_when_a_later_provider_is_down(monkeypatch):
-    recorded: dict = {}
-    monkeypatch.setattr(
-        forecast_jobs,
-        "_record_run",
-        lambda key, name, fn: recorded.update(key=key, name=name, fn=fn),
-    )
-    forecast_jobs.job_forecast_daily()
-    assert recorded["key"] == "forecast.daily" and callable(recorded["fn"])
-
-    seen: list[tuple[str, int, str]] = []
-
-    def fake_run(session, provider, horizon, now, universe_key, trigger):
-        seen.append((provider.name, horizon, universe_key))
-        return SimpleNamespace(
-            as_dict=lambda: {"provider": provider.name, "counts": {"registered": 1}}
-        )
-
-    out = forecast_jobs.run_forecast_job(None, SETTINGS, run_fn=fake_run)
-    assert seen == [("persistence", 5, "forecast_core")]
-    assert out["persistence"]["counts"]["registered"] == 1 and "timesfm" not in out
-
-    class Down(ForecastProvider):
-        name = "other"
-        model = "?"
-
-        def forecast(self, series, horizon, quantiles=None):
-            raise ForecastUnavailable("backend unreachable")
-
-    def run_or_raise(session, provider, **kw):
-        if provider.name == "other":
-            return provider.forecast([], 1)
-        return SimpleNamespace(as_dict=lambda: {"provider": provider.name})
-
-    with pytest.raises(JobFailed) as exc:
-        forecast_jobs.run_forecast_job(
-            None, SETTINGS, providers=[PersistenceProvider(), Down()], run_fn=run_or_raise
-        )
-    assert exc.value.output["persistence"] == {"provider": "persistence"}  # the null's writes stand
-    assert "unreachable" in exc.value.output["other"]["error"]
 
 
 # ------------------------------------------------------------------- compose

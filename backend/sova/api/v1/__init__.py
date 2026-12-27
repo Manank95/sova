@@ -25,6 +25,7 @@ from sova.api.v1 import (
     controls,
     desk,
     history,
+    indexes,
     news,
     ops,
     reports,
@@ -72,6 +73,7 @@ from sova.api.v1.schemas import (
     InstrumentDetail,
     LedgerPage,
     LotPage,
+    MarketIndex,
     MarketSession,
     Me,
     MutationResult,
@@ -157,6 +159,12 @@ def market_sessions(p: Caller) -> list[dict]:
     from sova.knowledge import calendar
 
     return calendar.status_now()
+
+
+@router.get("/markets/indexes", response_model=list[MarketIndex])
+def market_indexes(p: Caller) -> list[MarketIndex]:
+    with session_scope() as session:
+        return indexes.closes(session)
 
 
 @router.get("/desk/summary", response_model=DeskSummary)

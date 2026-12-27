@@ -16,7 +16,7 @@ Coverage notes:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -318,6 +318,12 @@ def timezone_of(market: str) -> str | None:
         return str(_cal(spec.calendar_code).tz)
     except Exception:
         return None
+
+
+def zone_of(market: str) -> tzinfo:
+    """The zone a market's session day is read in; UTC for one with no session."""
+    name = timezone_of(market)
+    return ZoneInfo(name) if name else UTC
 
 
 def bar_close_time(market: str, ts: datetime) -> datetime:

@@ -39,6 +39,7 @@ class Instrument(Base):
     )
     # Structural trading constraints the risk engine enforces, e.g.
     # {"leveraged": 3, "max_holding_days": 2} for decay-prone leveraged ETFs.
+    # {"display_only": true}: a price to show, not a thing to research (`researchable`).
     constraints: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     meta: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -51,6 +52,11 @@ class Instrument(Base):
         ),
         UniqueConstraint("symbol", "exchange"),
     )
+
+
+def researchable() -> Any:
+    """Instruments the models may be told about: all but the display-only ones."""
+    return Instrument.constraints["display_only"].astext.is_distinct_from("true")
 
 
 class Bar(Base):

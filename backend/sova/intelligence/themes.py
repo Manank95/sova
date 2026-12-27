@@ -1,4 +1,5 @@
-"""...
+"""The theme layer: from separate headlines to the thing they are symptoms of, and from
+today's move back to the older events that caused it (ledger B56, docs/design/themes.md).
 
 Three steps, run once per intelligence pass after embeddings and triage:
 
@@ -64,6 +65,7 @@ from sova.models import (
     Theme,
     ThemeEvent,
 )
+from sova.models.markets import researchable
 from sova.models.themes import ThemeWatchHit, ThemeWatchItem
 from sova.providers.base import LLMProvider
 
@@ -203,6 +205,7 @@ class ThemeReport:
     drafts_rejected: int = 0  # unknown theme_ref, too few events
     duplicate_calls: int = 0  # a call the analyst already has open
     failed: bool = False  # the map call failed: nothing was updated this pass
+    themes_touched: int = 0
     themes_new: int = 0
     themes_merged: int = 0  # a would-be new theme filed under the tracked theme it repeats
     themes_reactivated: int = 0
@@ -309,7 +312,11 @@ def _snapshot(session: Session, now: datetime | None = None) -> tuple[list[str],
     insts = list(
         session.execute(
             select(Instrument)
-            .where(Instrument.is_active, Instrument.asset_class.in_(SNAPSHOT_ASSET_CLASSES))
+            .where(
+                Instrument.is_active,
+                Instrument.asset_class.in_(SNAPSHOT_ASSET_CLASSES),
+                researchable(),
+            )
             .order_by(Instrument.symbol)
             .limit(80)
         ).scalars()
@@ -490,11 +497,16 @@ def apply_map(
     owners: dict[int, Theme] | None = None,
     merge_similarity: float = MERGE_SIMILARITY,
 ) -> list[Theme]:
-    """...
-..."""
+    """Persist the map: attach events, refresh the reading and the centroid. Rules that keep
+    themes from multiplying: a `theme_ref` that names no tracked theme is rejected, never
+    turned into a new theme; a storyline that already belongs to a theme stays there (a
+    draft with no ref made of such storylines updates that theme); an index used twice goes
+    to the first draft that named it; a new theme needs `min_events` events; a theme is
+    returned once however many drafts touched it."""
     owners = owners or {}
     by_ref = {_ref(t).lower(): t for t in known} | {_ref(t).lower(): t for t in owners.values()}
     taken: set[int] = set()
+    touched: dict[Any, Theme] = {}
     for draft in tmap.themes:
         idx = [i for i in dict.fromkeys(draft.storylines) if 0 <= i < len(storylines)]
         idx = [i for i in idx if i not in taken]
@@ -555,6 +567,9 @@ def apply_map(
         }
         session.flush()
         _refresh_centroid(session, theme, now)
+        touched[theme.id] = theme
+    report.themes_touched = len(touched)
+    return list(touched.values())
 
 
 def nearest_theme(events: list[Event], themes: list[Theme], min_similarity: float) -> Theme | None:
@@ -1014,6 +1029,13 @@ def apply_analysis(
 
 def themes_due(touched: list[Theme], min_new_events: int, limit: int) -> list[Theme]:
     """Analyse first what has never been analysed, then what gained the most events."""
+    due = [
+        t
+        for t in touched
+        if t.last_analysed_at is None
+        or int((t.attrs or {}).get("new_events", 0)) >= min_new_events
+        or (t.attrs or {}).get("reactivated_at", "") > (t.attrs or {}).get("analysed_at", "")
+    ]
     due.sort(
         key=lambda t: (t.last_analysed_at is not None, -int((t.attrs or {}).get("new_events", 0)))
     )
@@ -1327,8 +1349,13 @@ def match_watch_items(
 def boost_watch_hits(
     session: Session, hits: list[ThemeWatchHit], boost: float, report: ThemeReport | None = None
 ) -> int:
-    """...
-..."""
+    """Raise the research-queue priority of events that hit a watch item: the development a
+    theme was waiting for should not lose its swarm slot to an unrelated story. The queue is
+    `agent_messages` topic `event.triaged`, ordered by `body.priority` (agents.take_messages);
+    the theme step runs between triage and the swarm, so the unclaimed message is rewritten
+    here and triage itself is untouched. Bounded: priority x (1 + `boost`), never above
+    `WATCH_BOOST_CAP`, once per message (`body.watch_boost` marks it). Only events triage
+    queued are affected - a hit does not open a swarm triage declined."""
     if boost <= 0 or not hits:
         return 0
     theme_of = {str(h.event_id): str(h.theme_id) for h in hits}
@@ -1549,11 +1576,53 @@ def update_themes(
     if tmap is None:
         report.failed = True
         return report
+    touched = apply_map(
+        session, tmap, storylines, known, now, report, min_theme_events, owners, merge_similarity
+    )
     from sova.intelligence.theme_attention import attention_line
 
     # The owner's notes reach the analysis, not the map: which theme a storyline joins is
     # bookkeeping the repeat guards rest on (lessons/0022), and no note should move it.
     notes = inject_notes(session, owner_user_id(session), THEME_AGENT_KEY, now=now)
+    for theme in themes_due(touched, min_new_events, max_analyses):
+        history = theme_history(session, theme)
+        analysis = _call(
+            session,
+            llm,
+            ThemeAnalysis,
+            system,
+            render_analysis_prompt(
+                session,
+                theme,
+                history,
+                snapshot,
+                symbols,
+                now,
+                max_calls,
+                attention_line(session, theme, now),
+            ),
+            report,
+            f"analysis {_ref(theme)}",
+            MAX_TOKENS,
+            notes,
+        )
+        if analysis is None:
+            continue
+        apply_analysis(
+            session,
+            theme,
+            analysis,
+            history,
+            symbols,
+            now,
+            report,
+            max_calls,
+            versions.get(SKILLS[0]),
+            notes.ids,
+        )
+        if watch_days > 0:
+            sync_watch_items(session, theme, llm.embed, report, watch_days=watch_days)
+        report.analysed += 1
     session.flush()
     return report
 

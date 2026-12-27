@@ -44,6 +44,7 @@ from sova.intelligence.schemas import (
 from sova.intelligence.skills import BASELINE_SKILLS, load_skills
 from sova.knowledge import calendar as mcal
 from sova.models import AgentRun, Claim, Document, Edge, Entity, Event, EventEntity, Instrument
+from sova.models.markets import researchable
 from sova.providers.base import LLMProvider
 
 Role = tuple[str, str, str]  # (agent key, display name, role skill key)
@@ -321,7 +322,9 @@ def _scope_instruments(session: Session, ctx: _Context, notes: list) -> None:
                 chosen[inst.symbol] = inst
                 ctx.scope_reason[inst.symbol] = reason
 
-    active = select(Instrument).where(Instrument.is_active).order_by(Instrument.symbol)
+    active = (
+        select(Instrument).where(Instrument.is_active, researchable()).order_by(Instrument.symbol)
+    )
     if ids := [e.id for e, _ in ctx.entities]:
         add(session.execute(active.where(Instrument.entity_id.in_(ids))).scalars(), "linked")
     triage = (ctx.event.attrs or {}).get("triage") or {}

@@ -59,7 +59,7 @@ class Capability(BaseModel):
 DisplayMode = Literal["night", "day"]
 DisplayPalette = Literal["sova", "geist", "once", "carbon", "stone"]
 DisplayFont = Literal["plex", "geist", "system"]
-DisplayRadius = Literal["sharp", "soft", "round"]
+DisplayRadius = Literal["sharp", "soft"]
 DisplayDensity = Literal["comfortable", "compact"]
 # The ticker is gone from the dashboard, which always sends "off"; "on" stays valid for rows
 # saved before that.
@@ -196,6 +196,15 @@ class MarketSession(BaseModel):
     next_close: datetime | None = None
     note: str | None = None
     error: str | None = None
+
+
+class MarketIndex(BaseModel):
+    symbol: str
+    name: str
+    market: str  # the MARKETS key of its session: "US", "NSE", "BSE"
+    close: float
+    change_pct: float | None  # against the session before
+    session: date  # the exchange's own day the close belongs to
 
 
 class Benchmark(BaseModel):

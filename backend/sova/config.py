@@ -298,15 +298,14 @@ class Settings(BaseSettings):
     typesafe_price_in_per_m: float = 0.042
     typesafe_price_out_per_m: float = 0.0
 
-    # --- Forecast baseline: the worker job `forecast.daily` and `sova forecast run` register
-    # the persistence baseline's calls as predictions the scorer grades like any other agent;
-    # nothing trades on them. The TimesFM sidecar and its SOVA_FORECAST_URL /
+    # --- Forecast baseline: `sova forecast run` registers the persistence baseline's calls by
+    # hand (the daily job was removed on 2026-12-27) as predictions the scorer grades like any
+    # other agent; nothing trades on them. The TimesFM sidecar and its SOVA_FORECAST_URL /
     # SOVA_WORKER_FORECAST_URL / SOVA_FORECAST_TIMEOUT_S settings were removed on 2026-12-05
     # (docs/operations.md "Forecast sidecar (removed 2026-12-05)"); a leftover line in .env
     # is ignored.
     forecast_horizon_sessions: int = 5
     forecast_universe: str = "forecast_core"  # universes.yaml; only names with >= 300 daily bars
-    cron_forecast: str = "40 22 * * 1-5"  # after bars.us (21:15) and the 22:05/:20/:25 LLM passes
 
     # --- Worker supervision (sova.worker.heartbeat; docs/operations.md "Start, stop") ---
     # Where the worker writes `worker-heartbeat.json`; blank = <repo>/data (gitignored). In

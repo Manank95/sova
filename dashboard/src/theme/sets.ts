@@ -29,7 +29,6 @@ export const FONTS = [
 export const RADII = [
   { value: "sharp", label: "Sharp", note: "Square, no curve" },
   { value: "soft", label: "Soft", note: "A slight curve" },
-  { value: "round", label: "Round", note: "Full curves, more padding" },
 ] as const satisfies readonly Choice<string>[];
 
 export const DENSITIES = [

@@ -176,10 +176,6 @@ def register_jobs(scheduler: SchedulerPort) -> None:
 
     register_long_term_jobs(scheduler)
 
-    from sova.worker.forecast_jobs import register_forecast_jobs
-
-    register_forecast_jobs(scheduler)
-
 
     # P5 M5. Only a worker rebuilt from this code has it: the compose image is baked.
     from sova.worker.review_jobs import register_review_jobs
