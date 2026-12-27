@@ -159,8 +159,8 @@ function NewNote({ onAccept, liveOf, waiting }: { onAccept: StartDecision; liveO
         </div>
       )}
       <div>
-        <Button type="submit" variant="primary" disabled={!valid || busy}>
-          {busy ? "Saving" : "Add note"}
+        <Button type="submit" variant="primary" disabled={!valid} state={busy ? "working" : "idle"}>
+          Add note
         </Button>
       </div>
     </form>

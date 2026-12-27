@@ -23,7 +23,7 @@ export function Help({ about, children }: HelpProps) {
           sideOffset={4}
           collisionPadding={8}
           onClick={(event) => event.stopPropagation()}
-          className="z-50 max-w-80 origin-(--radix-popover-content-transform-origin) rounded-control border border-line bg-surface p-3 font-ui text-data font-normal whitespace-normal text-text shadow-overlay outline-none data-[state=open]:animate-pop-in"
+          className="z-50 max-w-80 origin-(--radix-popover-content-transform-origin) rounded-control border border-line bg-surface p-3 font-ui text-data font-normal whitespace-normal text-text shadow-overlay outline-none data-[state=closed]:animate-pop-out data-[state=open]:animate-pop-in"
         >
           {children}
         </RadixPopover.Content>

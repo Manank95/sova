@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { cx, Disclosure, Help } from "../../ui";
+import { cx, Disclosure, Help, useLeaving } from "../../ui";
 
 interface GroupProps {
   title: string;
@@ -40,18 +40,29 @@ interface QueueProps<T> {
  * are opened. A single item is simply shown.
  */
 export function OneAtATime<T>({ items, idOf, summary, children }: QueueProps<T>) {
-  const [first, ...rest] = items;
+  const rows = useLeaving(items, idOf);
+  const first = items[0];
   if (first === undefined) return null;
   return (
     <ul className="m-0 flex list-none flex-col gap-gap p-0">
-      <li key={idOf(first)}>{children(first)}</li>
-      {rest.map((item) => (
-        <li key={idOf(item)}>
-          <Disclosure boxed summary={<span className="text-ui text-text">{summary(item)}</span>}>
-            {children(item)}
-          </Disclosure>
-        </li>
-      ))}
+      {rows.map(({ item, leaving }) =>
+        leaving ? (
+          // Decided: it folds away and can no longer be pressed or read.
+          <li key={idOf(item)} inert aria-hidden="true" className="grid animate-fold">
+            <div className="min-h-0 overflow-hidden">{children(item)}</div>
+          </li>
+        ) : (
+          <li key={idOf(item)}>
+            {idOf(item) === idOf(first) ? (
+              children(item)
+            ) : (
+              <Disclosure boxed summary={<span className="text-ui text-text">{summary(item)}</span>}>
+                {children(item)}
+              </Disclosure>
+            )}
+          </li>
+        ),
+      )}
     </ul>
   );
 }

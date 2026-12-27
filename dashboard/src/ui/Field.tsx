@@ -1,8 +1,9 @@
 import * as RadixSlider from "@radix-ui/react-slider";
-import { useId, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { cx } from "./cx";
 import { DateField } from "./DateField";
 import { Icon, type IconName } from "./Icon";
+import { Glide } from "./motion";
 
 export { SelectField, type SelectOption } from "./Select";
 
@@ -92,6 +93,7 @@ interface SegmentedProps<T extends string> {
 
 /** A short set of exclusive choices shown side by side: a chart range, a grouping. */
 export function Segmented<T extends string>({ label, value, onChange, options }: SegmentedProps<T>) {
+  const box = useRef<HTMLDivElement>(null);
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (step === 0) return;
@@ -104,7 +106,8 @@ export function Segmented<T extends string>({ label, value, onChange, options }:
   };
   return (
     // Never wider than its container: a long set scrolls inside itself, not the page.
-    <div role="group" aria-label={label} onKeyDown={onKey} className="inline-flex h-control max-w-full shrink-0 items-stretch gap-0.5 overflow-x-auto overflow-y-hidden rounded-control border border-line bg-bg p-[3px]">
+    <div ref={box} role="group" aria-label={label} onKeyDown={onKey} className="relative inline-flex h-control max-w-full shrink-0 items-stretch gap-0.5 overflow-x-auto overflow-y-hidden rounded-control border border-line bg-bg p-[3px]">
+      <Glide box={box} selector='[aria-pressed="true"]' on={value} className="rounded-cell bg-raised shadow-[inset_0_0_0_1px_var(--sv-line)]" />
       {options.map((option) => {
         const on = option.value === value;
         return (
@@ -113,7 +116,7 @@ export function Segmented<T extends string>({ label, value, onChange, options }:
             type="button"
             aria-pressed={on}
             onClick={() => onChange(option.value)}
-            className={cx("inline-flex items-center justify-center rounded-cell px-3 text-data whitespace-nowrap max-sm:px-2", on ? "bg-raised text-text shadow-[inset_0_0_0_1px_var(--sv-line)]" : "text-muted hover:text-text")}
+            className={cx("relative inline-flex items-center justify-center rounded-cell px-3 text-data whitespace-nowrap max-sm:px-2", on ? "text-text" : "text-muted hover:text-text")}
           >
             {option.label}
           </button>

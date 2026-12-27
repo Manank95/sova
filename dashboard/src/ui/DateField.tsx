@@ -40,7 +40,7 @@ export function DateField({ label, value, onChange, help, className }: DateField
             <span className={set ? "text-text" : "text-muted"}>{set ? shown.format(new Date(`${value}T00:00:00Z`)) : "Any day"}</span>
           </RadixPopover.Trigger>
           <RadixPopover.Portal>
-            <RadixPopover.Content align="start" sideOffset={4} collisionPadding={8} className="z-50 origin-(--radix-popover-content-transform-origin) rounded-control border border-line bg-surface p-3 text-ui shadow-overlay outline-none data-[state=open]:animate-pop-in">
+            <RadixPopover.Content align="start" sideOffset={4} collisionPadding={8} className="z-50 origin-(--radix-popover-content-transform-origin) rounded-control border border-line bg-surface p-3 text-ui shadow-overlay outline-none data-[state=closed]:animate-pop-out data-[state=open]:animate-pop-in">
               <Suspense fallback={<Skeleton className="h-64 w-64" />}>
                 <Calendar
                   value={set ? value : ""}

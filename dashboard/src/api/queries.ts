@@ -16,6 +16,7 @@ import type {
   FillPage,
   InstrumentDetail,
   LotPage,
+  MarketIndex,
   MarketSession,
   MemoriesOut,
   MemoryCounts,
@@ -47,6 +48,7 @@ const MINUTE = 60_000;
 export const keys = {
   me: ["me"] as const,
   sessions: ["markets", "sessions"] as const,
+  indexes: ["markets", "indexes"] as const,
   deskSummary: ["desk", "summary"] as const,
   deskAttention: ["desk", "attention"] as const,
   deskTimeline: ["desk", "timeline"] as const,
@@ -89,6 +91,14 @@ export const sessionsQuery = queryOptions({
   queryKey: keys.sessions,
   queryFn: ({ signal }) => getJson<MarketSession[]>(v1("/markets/sessions"), signal),
   refetchInterval: MINUTE,
+});
+
+/** Daily closes: they change twice a day. */
+export const indexesQuery = queryOptions({
+  queryKey: keys.indexes,
+  queryFn: ({ signal }) => getJson<MarketIndex[]>(v1("/markets/indexes"), signal),
+  staleTime: 10 * MINUTE,
+  refetchInterval: 15 * MINUTE,
 });
 
 export const deskSummaryQuery = queryOptions({

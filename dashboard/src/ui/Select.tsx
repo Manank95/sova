@@ -22,7 +22,7 @@ interface SelectFieldProps {
 
 const TRIGGER =
   "inline-flex h-control w-full min-w-32 items-center justify-between gap-2 rounded-control border border-line bg-bg px-control-x text-left text-ui text-text hover:border-muted disabled:opacity-50 data-[state=open]:border-text";
-const LIST = "z-50 overflow-hidden rounded-control border border-line bg-surface text-ui shadow-overlay data-[state=open]:animate-pop-in";
+const LIST = "z-50 overflow-hidden rounded-control border border-line bg-surface text-ui shadow-overlay data-[state=closed]:animate-pop-out data-[state=open]:animate-pop-in";
 const ROW = "relative flex min-h-8 cursor-pointer items-center gap-2 rounded-cell py-1.5 pr-8 pl-control-x outline-none select-none";
 
 /** Past this many options the list gets a box to type in. */

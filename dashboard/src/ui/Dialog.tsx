@@ -3,8 +3,9 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { Button, IconButton } from "./Button";
 import { cx } from "./cx";
+import { still } from "./motion";
 
-const OVERLAY = "fixed inset-0 z-40 bg-bg/70 data-[state=open]:animate-fade-in";
+const OVERLAY = "fixed inset-0 z-40 bg-bg/70 data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in";
 
 /** Which element had focus before each open dialog took it, keyed by the dialog's element. */
 const openers = new WeakMap<Element, HTMLElement | null>();
@@ -103,7 +104,7 @@ export function Dialog({ open, onOpenChange, title, description, hideTitle = fal
           {...focus}
           aria-describedby={description ? undefined : ""}
           className={cx(
-            "fixed inset-0 z-50 flex flex-col bg-surface shadow-overlay data-[state=open]:animate-fade-in",
+            "fixed inset-0 z-50 flex flex-col bg-surface shadow-overlay data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in",
             "sm:inset-auto sm:left-1/2 sm:max-h-[85dvh] sm:-translate-x-1/2 sm:rounded-panel sm:border",
             guarded ? "border-t-4 border-signal sm:border-2 sm:border-t-4" : "sm:border-line",
             top ? "sm:top-[10dvh] sm:w-[min(46rem,calc(100vw-1.5rem))]" : "sm:top-1/2 sm:w-[min(34rem,calc(100vw-1.5rem))] sm:-translate-y-1/2",
@@ -148,7 +149,7 @@ export function Drawer({ open, onOpenChange, title, description, actions, childr
         <RadixDialog.Content
           {...focus}
           aria-describedby={description ? undefined : ""}
-          className="fixed inset-0 z-50 flex flex-col bg-surface shadow-overlay data-[state=open]:animate-slide-in sm:left-auto sm:w-[min(40rem,90vw)] sm:border-l sm:border-line lg:w-drawer"
+          className="fixed inset-0 z-50 flex flex-col bg-surface shadow-overlay data-[state=closed]:animate-slide-out data-[state=open]:animate-slide-in sm:left-auto sm:w-[min(40rem,90vw)] sm:border-l sm:border-line lg:w-drawer"
         >
           <header className="flex items-start gap-gap border-b border-line p-pad">
             <div className="min-w-0 flex-1">
@@ -170,6 +171,8 @@ export function Drawer({ open, onOpenChange, title, description, actions, childr
 }
 
 const MIN_REASON = 3;
+/** How long the button shows its tick before the dialog goes. */
+const DONE_MS = 380;
 const FIELD = "rounded-control border border-line bg-bg p-2 text-ui text-text";
 
 interface ActionDialogProps {
@@ -209,6 +212,7 @@ function ActionDialog({ open, onOpenChange, title, description, confirmLabel, da
   const [reason, setReason] = useState("");
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // After an attempt with no answer the fields are locked: the retry carries the same
   // Idempotency-Key, so it must carry the same body.
@@ -236,12 +240,15 @@ function ActionDialog({ open, onOpenChange, title, description, confirmLabel, da
     setFailure(null);
     try {
       await onConfirm(reason.trim(), attempt.current);
+      setDone(true);
+      if (!still()) await new Promise((next) => setTimeout(next, DONE_MS));
       close(false);
     } catch (error) {
       setFailure(error instanceof Error ? error.message : String(error));
       if (isUncertain(error)) setFrozen(true);
     } finally {
       setBusy(false);
+      setDone(false);
     }
   };
 
@@ -325,8 +332,8 @@ function ActionDialog({ open, onOpenChange, title, description, confirmLabel, da
           <Button variant="ghost" disabled={busy} onClick={() => close(false)}>
             Cancel
           </Button>
-          <Button type="submit" variant={danger || guarded ? "danger" : "primary"} disabled={!valid || busy}>
-            {busy ? "Working" : confirmLabel}
+          <Button type="submit" variant={danger || guarded ? "danger" : "primary"} disabled={!valid} state={done ? "done" : busy ? "working" : "idle"}>
+            {confirmLabel}
           </Button>
         </div>
       </form>

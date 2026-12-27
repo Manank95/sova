@@ -184,3 +184,18 @@ describe("the sources tab", () => {
     expect(screen.getByText("request budgets are kept in the worker's memory and are not stored")).toBeTruthy();
   });
 });
+
+describe("live news video", () => {
+  it("asks nothing of the video site until it is opened, and stops when it is closed", async () => {
+    stubApi(OWNER, { "/api/v1/sources": SOURCES, "/api/v1/events*": page([]), "/api/v1/themes*": { status: "all", as_of: SOURCES.as_of, items: [] } });
+    renderAt("/news");
+    const open = await screen.findByRole("button", { name: "Watch live news" });
+    expect(document.querySelector("iframe")).toBeNull();
+    fireEvent.click(open);
+    const frame = await screen.findByTitle<HTMLIFrameElement>("Bloomberg, live");
+    expect(frame.src).toMatch(/^https:\/\/www\.youtube-nocookie\.com\/embed\//);
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin allow-presentation");
+    fireEvent.click(screen.getByRole("button", { name: "Close the video" }));
+    await waitFor(() => expect(document.querySelector("iframe")).toBeNull());
+  });
+});

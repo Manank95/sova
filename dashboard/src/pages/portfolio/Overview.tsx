@@ -48,7 +48,7 @@ function Summary({ curve }: { curve?: readonly number[] }) {
     <section aria-label="Portfolio summary" className="flex flex-col gap-2">
       <TileRow label="Key figures">
         <StatTile label="Equity" sub={<><MoneyText value={data.day_pnl} signed /> <Pct value={data.day_pnl_pct} signed /> today</>} chart={curve && curve.length > 1 && <span className="block [&>svg]:h-auto [&>svg]:max-w-full"><Sparkline label="Return over the chosen range" values={curve} width={176} height={28} /></span>}>
-          <MoneyText value={data.equity} />
+          <MoneyText value={data.equity} roll />
         </StatTile>
         <StatTile label="Total return" sub={data.benchmark ? <>{data.benchmark.symbol} <Pct value={data.benchmark.return_pct} signed /> since the start</> : "since the start"}>
           <Pct value={data.total_return_pct} signed />

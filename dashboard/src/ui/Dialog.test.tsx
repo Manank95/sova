@@ -92,7 +92,8 @@ describe("a dialog's attempt key, closing and focus", () => {
     type("Reason", "because");
     fireEvent.click(screen.getByRole("button", { name: "Do it" }));
     const dialog = await screen.findByRole("dialog");
-    expect(screen.getByRole("button", { name: "Working" })).toHaveProperty("disabled", true);
+    // It keeps the focus while it waits, and ignores presses.
+    expect(screen.getByRole("button", { name: "Working" }).getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Close" })).toHaveProperty("disabled", true);
     fireEvent.keyDown(dialog, { key: "Escape" });

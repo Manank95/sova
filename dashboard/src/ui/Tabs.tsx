@@ -1,6 +1,7 @@
 import * as RadixTabs from "@radix-ui/react-tabs";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Count } from "./Badge";
+import { Glide } from "./motion";
 
 interface TabsProps {
   value: string;
@@ -22,12 +23,13 @@ export function Tabs({ value, onValueChange, label, tabs, children }: TabsProps)
   }, [value]);
   return (
     <RadixTabs.Root value={value} onValueChange={onValueChange}>
-      <RadixTabs.List ref={list} aria-label={label} className="flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--sv-line)]">
+      <RadixTabs.List ref={list} aria-label={label} className="relative flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--sv-line)]">
+        <Glide box={list} selector='[data-state="active"]' on={value} className="border-b-2 border-text" />
         {tabs.map((tab) => (
           <RadixTabs.Trigger
             key={tab.value}
             value={tab.value}
-            className="inline-flex h-10 items-center gap-2 border-b-2 border-transparent px-3 text-ui whitespace-nowrap text-muted hover:text-text data-[state=active]:border-text data-[state=active]:text-text focus-visible:-outline-offset-2"
+            className="relative inline-flex h-10 items-center gap-2 px-3 text-ui whitespace-nowrap text-muted hover:text-text data-[state=active]:text-text focus-visible:-outline-offset-2"
           >
             {tab.label}
             {tab.count !== undefined && tab.count > 0 && <Count value={tab.count} />}

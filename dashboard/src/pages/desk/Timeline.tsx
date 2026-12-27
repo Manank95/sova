@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { explainError } from "../../api/errors";
 import { deskTimelineQuery } from "../../api/queries";
 import type { ActivityItem, ActivityKind } from "../../api/types";
@@ -34,10 +34,9 @@ function Entry({ item }: { item: ActivityItem }) {
   const flagId = `activity-flag-${item.id}`;
   const body = (
     <>
-      <time dateTime={item.at} title={formatStamp(item.at)} className="font-data text-data text-muted">
-        {formatClock(item.at)}
-      </time>
-      <StatusDot tone={kind.tone} shape={kind.shape} label={kind.word} />
+      <span className="relative z-10 flex h-5 items-center bg-surface group-hover:bg-raised">
+        <StatusDot tone={kind.tone} shape={kind.shape} label={kind.word} />
+      </span>
       {/* Plain text: a title can quote a fetched headline; a flagged one carries the flag. */}
       <span title={brier && `Brier score ${brier}, 0 is perfect`} className="line-clamp-2 text-ui [overflow-wrap:anywhere]">
         <Untrusted>{title}</Untrusted>
@@ -48,12 +47,16 @@ function Entry({ item }: { item: ActivityItem }) {
           </>
         )}
       </span>
-      {item.detail && <span className="col-start-3 text-data text-muted [overflow-wrap:anywhere]">{item.detail}</span>}
+      <time dateTime={item.at} title={formatStamp(item.at)} className="font-data text-data whitespace-nowrap text-muted">
+        {formatClock(item.at)}
+      </time>
+      {item.detail && <span className="col-start-2 text-data text-muted [overflow-wrap:anywhere]">{item.detail}</span>}
     </>
   );
-  const grid = "grid w-full grid-cols-[auto_auto_minmax(0,1fr)] items-baseline gap-x-2 px-pad py-2 text-left";
+  const grid = "group grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 px-pad py-2 text-left";
   return (
-    <li>
+    // The line runs from this event's mark to the next one's: one thread down the day.
+    <li className="relative after:absolute after:top-7 after:-bottom-2 after:left-[calc(var(--sv-pad)+4.5px)] after:w-px after:bg-line last:after:hidden">
       {target ? (
         <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${title}. Show the audit chain`} aria-describedby={item.needs_human_review ? flagId : undefined} className={`${grid} hover:bg-raised`}>
           {body}
@@ -63,6 +66,17 @@ function Entry({ item }: { item: ActivityItem }) {
       )}
     </li>
   );
+}
+
+/** Up and Down move between the events that open something. */
+function onArrow(event: KeyboardEvent<HTMLOListElement>) {
+  const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+  if (step === 0) return;
+  const stops = [...event.currentTarget.querySelectorAll("button")];
+  const next = stops[stops.indexOf(document.activeElement as HTMLButtonElement) + step];
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
 }
 
 type Show = "trades" | "calls" | "all";
@@ -119,7 +133,7 @@ export function Timeline() {
         </div>
       )}
       {rows.length > 0 && (
-        <ol aria-label="Last 24 hours" className="m-0 list-none divide-y divide-line p-0">
+        <ol aria-label="Last 24 hours" onKeyDown={onArrow} className="m-0 list-none p-0 py-1">
           {rows.map((item) => (
             <Entry key={item.id} item={item} />
           ))}

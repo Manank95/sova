@@ -167,10 +167,10 @@ const MID_ONLY = "hidden @min-[48rem]:table-cell";
 const COLUMNS: Column<StrategyRow>[] = [
   { id: "strategy", header: "Strategy", primary: true, cell: (row) => <Name row={row} />, sortValue: (row) => strategyTitle(row.name, row.key) },
   { id: "allocation", header: "Invested", help: `${GLOSSARY.used.text} A full bar is all it may use: ${GLOSSARY.effective.text.toLowerCase()}`, primary: true, width: "w-48", cell: (row) => <Allocation row={row} />, sortValue: (row) => row.used_pct ?? undefined },
-  { id: "day", header: "Today", align: "right", cell: (row) => (row.day_pnl ? <MoneyText value={row.day_pnl} signed /> : null), sortValue: (row) => amount(row.day_pnl) },
-  { id: "pnl", header: "Total result", help: "Profit or loss since the strategy started, in money and as a share of the money it was assigned.", primary: true, align: "right", cell: (row) => <Total row={row} />, sortValue: (row) => amount(row.total_pnl) ?? row.return_on_bucket_pct ?? undefined },
+  { id: "day", header: "Today", live: true, align: "right", cell: (row) => (row.day_pnl ? <MoneyText value={row.day_pnl} signed /> : null), sortValue: (row) => amount(row.day_pnl) },
+  { id: "pnl", header: "Total result", live: true, help: "Profit or loss since the strategy started, in money and as a share of the money it was assigned.", primary: true, align: "right", cell: (row) => <Total row={row} />, sortValue: (row) => amount(row.total_pnl) ?? row.return_on_bucket_pct ?? undefined },
   { id: "trend", header: "Last 30 days", cell: (row) => <Trend row={row} />, className: WIDE_ONLY },
-  { id: "positions", header: "Positions", align: "right", cell: (row) => <Positions row={row} />, sortValue: (row) => row.positions_open ?? undefined, className: MID_ONLY },
+  { id: "positions", header: "Positions", live: true, align: "right", cell: (row) => <Positions row={row} />, sortValue: (row) => row.positions_open ?? undefined, className: MID_ONLY },
   { id: "decision", header: "Last decision", cell: (row) => <LastDecision row={row} />, sortValue: (row) => row.last_decision?.at, className: DECISION_ONLY },
 ];
 

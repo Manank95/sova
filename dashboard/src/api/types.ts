@@ -22,6 +22,7 @@ export type UserCreate = Schemas["UserCreate"];
 export type AccessPatch = Schemas["AccessPatch"];
 export type MutationResult = Schemas["MutationResult"];
 
+export type MarketIndex = Schemas["MarketIndex"];
 export type MarketSession = Schemas["MarketSession"];
 export type Benchmark = Schemas["Benchmark"];
 export type DeskSummary = Schemas["DeskSummary"];

@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { lazy, Suspense, type ReactNode } from "react";
 import { deskSummaryQuery } from "../api/queries";
 import { formatClock, formatStamp } from "../lib/format";
+import { IndexStrip } from "../shell/IndexCloses";
 import { useMe } from "../shell/MeContext";
 import { destinationsFor } from "../shell/nav";
 import { cx, EmptyState, PageHeader, Panel, SkeletonRows } from "../ui";
@@ -67,9 +68,12 @@ export default function Desk() {
         title="Desk"
         lead="How the paper book is doing, and what needs you."
         actions={
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-data text-muted">
-            {me.is_admin && <NowRunning />}
-            <AsOf />
+          <div className="flex flex-col items-end gap-1 text-data text-muted">
+            <IndexStrip />
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {me.is_admin && <NowRunning />}
+              <AsOf />
+            </div>
           </div>
         }
       />

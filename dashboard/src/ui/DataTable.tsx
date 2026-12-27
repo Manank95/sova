@@ -10,6 +10,7 @@ import { PHONE, useMediaQuery } from "../lib/useMediaQuery";
 import { cx } from "./cx";
 import { Help } from "./Help";
 import { Icon } from "./Icon";
+import { Live } from "./motion";
 import type { VirtualTableProps } from "./VirtualTable";
 
 export interface Column<T> {
@@ -30,6 +31,8 @@ export interface Column<T> {
   /** On a phone card, leave this field out for a row where it has nothing to show (an error
    * column on a run that did not fail). The table keeps the empty cell. */
   blank?: (row: T) => boolean;
+  /** Refreshed while it is looked at: a cell tints for a moment when its `sortValue` changes. */
+  live?: boolean;
   /** Tailwind width classes for the column: "w-40", "min-w-48". */
   width?: string;
   /** Classes for the column's header and cells beyond its width. The table's scroll box is a
@@ -199,7 +202,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
           )}
           {columns.map((column) => (
             <td key={column.id} className={cx("px-3 py-2 align-middle first:pl-pad last:pr-pad", column.align === "right" && "text-right", column.width, column.className)}>
-              {column.cell(row)}
+              {column.live ? <Live value={column.sortValue?.(row)}>{column.cell(row)}</Live> : column.cell(row)}
             </td>
           ))}
         </tr>

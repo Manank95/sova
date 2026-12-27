@@ -1,11 +1,24 @@
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
-import type { ReactElement, ReactNode } from "react";
+import { useRef, type ReactElement, type ReactNode } from "react";
 import { Icon } from "./Icon";
+import { Glide } from "./motion";
 
 const CONTENT =
-  "z-50 min-w-52 origin-(--radix-dropdown-menu-content-transform-origin) rounded-control border border-line bg-surface p-1 text-ui shadow-overlay data-[state=open]:animate-pop-in";
+  "z-50 min-w-52 origin-(--radix-dropdown-menu-content-transform-origin) rounded-control border border-line bg-surface p-1 text-ui shadow-overlay data-[state=closed]:animate-pop-out data-[state=open]:animate-pop-in";
 const ITEM =
-  "flex min-h-row cursor-pointer items-center gap-2.5 rounded-cell px-control-x outline-none select-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-raised data-[state=open]:bg-raised";
+  "relative flex min-h-row cursor-pointer items-center gap-2.5 rounded-cell px-control-x outline-none select-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50";
+
+/** The rows of one list, and the highlight that slides between them. */
+function Rows({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={box} className="relative">
+      <Glide box={box} selector="[data-highlighted], [data-state=open]" watch="data-highlighted" className="rounded-cell bg-raised" />
+      {children}
+    </div>
+  );
+}
+
 
 interface MenuProps {
   /** The button that opens the menu. */
@@ -23,7 +36,7 @@ export function Menu({ trigger, onOpenChange, side = "bottom", align = "end", ch
       <RadixMenu.Trigger asChild>{trigger}</RadixMenu.Trigger>
       <RadixMenu.Portal>
         <RadixMenu.Content side={side} align={align} sideOffset={6} collisionPadding={8} className={CONTENT}>
-          {children}
+          <Rows>{children}</Rows>
         </RadixMenu.Content>
       </RadixMenu.Portal>
     </RadixMenu.Root>
@@ -54,7 +67,7 @@ export function MenuSub({ label, children }: { label: string; children: ReactNod
       </RadixMenu.SubTrigger>
       <RadixMenu.Portal>
         <RadixMenu.SubContent sideOffset={4} collisionPadding={8} className={CONTENT}>
-          {children}
+          <Rows>{children}</Rows>
         </RadixMenu.SubContent>
       </RadixMenu.Portal>
     </RadixMenu.Sub>

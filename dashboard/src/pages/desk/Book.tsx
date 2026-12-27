@@ -6,7 +6,7 @@ import { deskSummaryQuery, portfolioEquityQuery } from "../../api/queries";
 import type { DeskSummary, RangeKey } from "../../api/types";
 import { formatDate, formatPct } from "../../lib/format";
 import { useMe } from "../../shell/MeContext";
-import { EmptyState, ErrorState, GLOSSARY, Help, Icon, MoneyText, Panel, Pct, Segmented, Skeleton, StackedBar, StatTile, type Part } from "../../ui";
+import { EmptyState, ErrorState, GLOSSARY, Help, Icon, MoneyText, Panel, Pct, Rolling, Segmented, Skeleton, StackedBar, StatTile, type Part } from "../../ui";
 import { TimeChart } from "../../ui/lazy";
 import { isPlotted, RANGE_OPTIONS, SeriesKey, seriesOf } from "../shared/performanceSeries";
 import { ForecastAccuracy } from "./ForecastAccuracy";
@@ -57,7 +57,7 @@ function EquityPanel({ summary }: { summary: DeskSummary }) {
         <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2">
           <p className="m-0 flex flex-wrap items-baseline gap-x-3 font-data">
             <span className="text-figure font-semibold tracking-[-0.02em]">
-              <MoneyText value={summary.equity} />
+              <MoneyText value={summary.equity} roll />
             </span>
             <span className="text-ui">
               <MoneyText value={summary.day_pnl} signed /> <Pct value={summary.day_pnl_pct} signed /> <span className="text-muted">today</span>
@@ -146,7 +146,7 @@ export function Book() {
                 <StatTile label="Open positions" sub={`${data.strategies_trading} strategies trading`}>
                   {me.sections.includes("portfolio") ? (
                     <Link to="/portfolio" search={{ tab: "positions" }} className={TILE_LINK}>
-                      {data.positions_open}
+                      <Rolling text={String(data.positions_open)} value={data.positions_open} />
                     </Link>
                   ) : (
                     data.positions_open
@@ -157,7 +157,7 @@ export function Book() {
                 <StatTile label="Open calls" sub="waiting for their date">
                   {me.sections.includes("calls") ? (
                     <Link to="/calls" search={{ status: "open" }} className={TILE_LINK}>
-                      {data.calls_open}
+                      <Rolling text={String(data.calls_open)} value={data.calls_open} />
                     </Link>
                   ) : (
                     data.calls_open

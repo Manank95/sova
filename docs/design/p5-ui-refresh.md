@@ -37,7 +37,11 @@ safety rules (untrusted text, guarded actions, hide-amounts) are unchanged.
    = `StackedBar` or `Donut` (up to six parts), one goal = a meter. One accent; other series in
    grey unless colour tells them apart. Few grid lines, few labels, a title that says what it
    shows. Every chart has an accessible label and a hover readout.
-9. **Motion.** Only `--animate-*` tokens and named transitions, under 300 ms, ease-out. Page
+9. **Motion.** Only `--animate-*` tokens, named transitions and `ui/motion.tsx`, under 300 ms,
+   ease-out; leaving is quicker than arriving. `ui/motion.tsx` holds the four that answer a
+   change: `Glide` (the highlight of a segmented control, tabs or a menu), `Rolling` (headline
+   figures only), `Live` (a table cell's tint, 700 ms, `live` on a column), `useLeaving` (a decided
+   item folds away). A button that waits uses `state`, keeps its size and keeps the focus. Page
    content rises in once (`animate-rise-in`). Nothing loops except live status and nothing
    animates from the keyboard. `prefers-reduced-motion` is already handled globally.
 10. **States.** Loading (skeleton in the final shape), empty (what will appear and when), error

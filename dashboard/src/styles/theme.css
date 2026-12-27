@@ -78,6 +78,15 @@
   --animate-rise-in: rise-in 320ms var(--ease-out) both;
   --animate-open: open 220ms var(--ease-out);
   --animate-close: close 160ms var(--ease-out);
+  /* Leaving is quicker than arriving: the viewer has already moved on. */
+  --animate-pop-out: pop-out 110ms ease-in both;
+  --animate-fade-out: fade-out 120ms ease-in both;
+  --animate-slide-out: slide-out 180ms ease-in both;
+  --animate-fold: fold 220ms var(--ease-out) both;
+  --animate-roll-in: roll-in 300ms var(--ease-out) both;
+  --animate-roll-out: roll-out 300ms var(--ease-out) both;
+  --animate-draw: draw 220ms var(--ease-out) both;
+  --animate-spin: spin 800ms linear infinite; /* only while a request is in flight */
 
   --ease-*: initial;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -113,6 +122,56 @@
     to {
       height: 0;
       opacity: 0;
+    }
+  }
+
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+      transform: scale(0.98);
+    }
+  }
+  @keyframes fade-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes slide-out {
+    to {
+      transform: translateX(24px);
+      opacity: 0;
+    }
+  }
+  /* A decided item leaving its list: its height and the gap under it close together. */
+  @keyframes fold {
+    from {
+      grid-template-rows: 1fr;
+    }
+    to {
+      grid-template-rows: 0fr;
+      margin-bottom: calc(-1 * var(--sv-gap));
+      opacity: 0;
+    }
+  }
+  /* --roll is 1 for a figure that grew and -1 for one that fell. */
+  @keyframes roll-in {
+    from {
+      transform: translateY(calc(var(--roll) * 100%));
+    }
+  }
+  @keyframes roll-out {
+    to {
+      transform: translateY(calc(var(--roll) * -100%));
+    }
+  }
+  @keyframes draw {
+    from {
+      stroke-dashoffset: 1;
+    }
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
     }
   }
 

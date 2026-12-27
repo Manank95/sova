@@ -3,6 +3,7 @@ import { sessionsQuery } from "../api/queries";
 import type { MarketSession } from "../api/types";
 import { formatDayClock, formatSpan } from "../lib/format";
 import { useNow } from "../lib/useNow";
+import { IndexRows } from "./IndexCloses";
 import { Icon, Menu, MenuNote, StatusDot } from "../ui";
 
 /** Listed first, in this order; the first two are also named on the button. */
@@ -73,6 +74,7 @@ export function SessionRibbon() {
           </li>
         ))}
       </ul>
+      <IndexRows />
     </Menu>
   );
 }

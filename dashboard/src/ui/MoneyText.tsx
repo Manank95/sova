@@ -1,6 +1,7 @@
 import type { Money } from "../api/types";
 import { direction, formatAmount, signPrefix, type Direction } from "../lib/format";
 import { cx } from "./cx";
+import { Rolling } from "./motion";
 
 const TONE: Record<Direction, string> = { up: "text-gain", down: "text-loss", flat: "text-muted" };
 
@@ -9,6 +10,8 @@ interface MoneyTextProps {
   /** A change (P&L): shows ▲ + or ▼ − and tints it. An unsigned value is a level (equity). */
   signed?: boolean;
   digits?: number;
+  /** A headline level: its changed digits roll when it is refreshed. */
+  roll?: boolean;
   className?: string;
 }
 
@@ -17,7 +20,7 @@ interface MoneyTextProps {
  * renders a "hidden" mark, never a zero. Direction is always an arrow and a sign as well as a
  * colour.
  */
-export function MoneyText({ value, signed = false, digits, className }: MoneyTextProps) {
+export function MoneyText({ value, signed = false, digits, roll = false, className }: MoneyTextProps) {
   if (value.amount === null) {
     return (
       <span className={cx("text-muted", className)} title="Amounts are hidden for this viewer">
@@ -32,7 +35,8 @@ export function MoneyText({ value, signed = false, digits, className }: MoneyTex
   }
   const text = formatAmount(amount, value.currency, digits);
   if (!signed) {
-    return <span className={className}>{amount < 0 ? `\u2212${text}` : text}</span>;
+    const level = amount < 0 ? `\u2212${text}` : text;
+    return <span className={className}>{roll ? <Rolling text={level} value={amount} /> : level}</span>;
   }
   const dir = direction(amount);
   return (

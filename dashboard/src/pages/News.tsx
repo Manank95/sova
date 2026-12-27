@@ -1,13 +1,16 @@
 import { getRouteApi } from "@tanstack/react-router";
+import { lazy, Suspense, useState } from "react";
 import type { EventFilters } from "../api/intel";
 import type { NewsSearch, NewsTab } from "../router";
-import { GLOSSARY, Help, Panel, TabPanel, Tabs } from "../ui";
+import { Button, GLOSSARY, Help, Panel, TabPanel, Tabs } from "../ui";
 import { IntelFrame } from "./intel/IntelFrame";
 import { Filters, sinceOf } from "./news/Filters";
 import { Sources } from "./news/Sources";
 import { Stream } from "./news/Stream";
 import { TopNews } from "./news/TopNews";
 import { IMPORTANT } from "./news/words";
+
+const LivePlayer = lazy(() => import("./news/LivePlayer"));
 
 const route = getRouteApi("/news");
 const TABS: readonly { value: NewsTab; label: string }[] = [
@@ -52,8 +55,24 @@ function Page() {
 
 /** News (plan §6.4): what came in, how much it matters, and where it came from. */
 export default function News() {
+  const [live, setLive] = useState(false);
   return (
-    <IntelFrame page="news" lead="What came in, scored from 0 to 100 for how much it could move markets.">
+    <IntelFrame
+      page="news"
+      lead="What came in, scored from 0 to 100 for how much it could move markets."
+      actions={
+        !live && (
+          <Button icon="play" onClick={() => setLive(true)}>
+            Watch live news
+          </Button>
+        )
+      }
+    >
+      {live && (
+        <Suspense fallback={null}>
+          <LivePlayer onClose={() => setLive(false)} />
+        </Suspense>
+      )}
       <Page />
     </IntelFrame>
   );

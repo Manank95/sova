@@ -25,6 +25,7 @@ export { InjectionFlag } from "./InjectionFlag";
 export { KeyValueTree } from "./KeyValueTree";
 export { Menu, MenuItem, MenuNote, MenuSeparator, MenuSub } from "./Menu";
 export { MoneyText } from "./MoneyText";
+export { Rolling, useLeaving } from "./motion";
 export { OptionCards } from "./OptionCards";
 export { Breadcrumbs, PageHeader, type Crumb } from "./PageHeader";
 export { Panel } from "./Panel";
