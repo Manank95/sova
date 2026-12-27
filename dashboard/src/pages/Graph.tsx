@@ -11,6 +11,7 @@ import type { GraphSearch } from "../router";
 import { useMe } from "../shell/MeContext";
 import { Checkbox, DateField, Disclosure, EmptyState, ErrorState, Panel, Segmented, Skeleton, SkeletonRows, Switch, Untrusted } from "../ui";
 import { AMOUNTS, focusGraph, type Amount } from "./graph/focus";
+import { FlowLegend, FlowView } from "./graph/FlowView";
 import { GraphList } from "./graph/GraphList";
 import type { LayoutOutput } from "./graph/layout";
 import { runLayout } from "./graph/layoutJob";
@@ -36,6 +37,7 @@ const HOPS = [
 ] as const;
 const VIEWS = [
   { value: "graph", label: "Graph" },
+  { value: "flow", label: "Flow" },
   { value: "list", label: "List" },
 ] as const;
 const AMOUNT_OPTIONS = [
@@ -43,6 +45,8 @@ const AMOUNT_OPTIONS = [
   { value: "more", label: "More" },
   { value: "all", label: "Everything" },
 ] as const;
+/** Rows a column of the Flow view holds, by how much was asked for. */
+const FLOW_ROWS = { key: 6, more: 12 };
 const CANVAS = "h-[24rem] w-full sm:h-[clamp(26rem,calc(100dvh-26rem),46rem)]";
 
 const startOf = (day: string | undefined) => (day ? `${day}T00:00:00Z` : undefined);
@@ -104,6 +108,7 @@ function Toolbar({ search, data, amount, onAmount, set, onPick }: ToolbarProps) 
   // The hops that were walked: the server stops earlier than asked with folded copies shown
   // (it says so in a note), and the control shows what the graph on screen is.
   const asked = search.hops ?? 2;
+  const flow = search.view === "flow";
   const hops = data && data.hops < asked ? data.hops : asked;
   return (
     <div className="flex flex-col gap-1.5">
@@ -114,11 +119,11 @@ function Toolbar({ search, data, amount, onAmount, set, onPick }: ToolbarProps) 
         </Named>
         {search.view !== "list" && data && data.nodes.length > AMOUNTS.key && (
           <Named label="How much to show">
-            <Segmented label="How much to show" value={amount} onChange={onAmount} options={data.nodes.length > AMOUNTS.more ? AMOUNT_OPTIONS : AMOUNT_OPTIONS.filter((option) => option.value !== "more")} />
+            <Segmented label="How much to show" value={flow && amount === "all" ? "more" : amount} onChange={onAmount} options={flow ? AMOUNT_OPTIONS.filter((option) => option.value !== "all") : data.nodes.length > AMOUNTS.more ? AMOUNT_OPTIONS : AMOUNT_OPTIONS.filter((option) => option.value !== "more")} />
           </Named>
         )}
         <div className="sm:ml-auto">
-          <Segmented label="View" value={search.view ?? "graph"} onChange={(view) => set({ view: view === "list" ? "list" : undefined })} options={VIEWS} />
+          <Segmented label="View" value={search.view ?? "graph"} onChange={(view) => set({ view: view === "graph" ? undefined : view })} options={VIEWS} />
         </div>
       </div>
       <Disclosure summary={filterWords(search, data)}>
@@ -182,6 +187,7 @@ export default function GraphPage() {
   const drawable = webglAvailable();
   const wide = useMediaQuery("(min-width: 1024px)");
   const list = search.view === "list";
+  const flow = search.view === "flow";
   // The list holds everything; the canvas only as much as was asked for. A chosen node that is
   // not in that part is added to it, and only then: choosing one that is drawn moves nothing.
   const part = useMemo(() => (data && !list ? focusGraph(data, amount) : data), [data, list, amount]);
@@ -190,7 +196,7 @@ export default function GraphPage() {
   // One layout per graph, in a worker: the canvas draws it, the legend and the list view
   // colour by its communities. Toggling the view does not lay the graph out again.
   useEffect(() => {
-    if (!shown) return;
+    if (!shown || flow) return;
     const job = runLayout(layoutInput(shown));
     let live = true;
     job.promise
@@ -202,7 +208,7 @@ export default function GraphPage() {
       live = false;
       job.cancel();
     };
-  }, [shown]);
+  }, [shown, flow]);
   const layout = laid && laid.data === shown ? laid.layout : null;
   const layoutError = Boolean(shown) && layoutFailed === shown;
   const communities = layout?.communities ?? null;
@@ -261,13 +267,17 @@ export default function GraphPage() {
               <Panel
                 title={from ? <Untrusted className="[overflow-wrap:anywhere]">{from.label}</Untrusted> : "The graph"}
                 hint={
-                  shown.nodes.length < data.nodes.length
+                  flow
+                    ? "Read it from left to right. Point at anything to see what led to it and what it leads to."
+                    : shown.nodes.length < data.nodes.length
                     ? `The ${shown.nodes.length} that matter most of ${data.nodes.length} linked to it. The list has them all.`
                     : `${data.nodes.length.toLocaleString()} ${data.nodes.length === 1 ? "thing" : "things"}, ${data.edges.length.toLocaleString()} ${data.edges.length === 1 ? "link" : "links"}`
                 }
                 flush
               >
-                {drawable && layoutError ? (
+                {flow ? (
+                  <FlowView data={data} rows={amount === "key" ? FLOW_ROWS.key : FLOW_ROWS.more} near={amount === "key"} selected={selectedKey} onSelect={select} />
+                ) : drawable && layoutError ? (
                   <EmptyState icon="warn" title="The graph could not be drawn">
                     Laying out the graph failed. The list view shows the same nodes and links.
                   </EmptyState>
@@ -283,7 +293,7 @@ export default function GraphPage() {
                   </EmptyState>
                 )}
                 <div className="border-t border-line px-pad py-3">
-                  <Legend data={shown} communities={communities} />
+                  {flow ? <FlowLegend /> : <Legend data={shown} communities={communities} />}
                 </div>
               </Panel>
             )}

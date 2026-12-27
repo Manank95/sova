@@ -240,8 +240,8 @@ export interface GraphSearch {
   until?: string;
   /** "1": show folded near-duplicate events. */
   dups?: "1";
-  /** "list": the table view instead of the canvas. */
-  view?: "list";
+  /** "list": the table view instead of the canvas. "flow": columns, on trial (graph/flow.ts). */
+  view?: "list" | "flow";
   /** The selected node's key ("event:<id>"). */
   node?: string;
 }
@@ -256,7 +256,7 @@ const graph = createRoute({
     since: day(search.since),
     until: day(search.until),
     dups: search.dups === "1" || search.dups === 1 ? "1" : undefined,
-    view: search.view === "list" ? "list" : undefined,
+    view: oneOf(search.view, ["list", "flow"] as const),
     node: text(search.node),
   }),
   component: lazyRouteComponent(() => import("./pages/Graph")),
