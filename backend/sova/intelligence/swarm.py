@@ -491,7 +491,7 @@ class _Swarm:
         symbol = entity_id = inst = None
         if fp.instrument_symbol:
             stmt = select(Instrument).where(
-                Instrument.symbol == fp.instrument_symbol, Instrument.is_active
+                Instrument.symbol == fp.instrument_symbol, Instrument.is_active, researchable()
             )
             inst = self.session.execute(stmt).scalars().first()
             symbol = inst.symbol if inst is not None else None

@@ -29,8 +29,9 @@ instruments:
   - {symbol: XLU,  exchange: ARCA,   asset_class: etf, currency: USD, name: Utilities Select Sector SPDR}
   - {symbol: ITA,  exchange: BATS,   asset_class: etf, currency: USD, name: iShares US Aerospace & Defense}
   - {symbol: ^VIX, exchange: CBOE,   asset_class: index, currency: USD, name: CBOE Volatility Index}
-  # Headline indexes shown on the Desk and nowhere else: `display_only` keeps them out of the
-  # swarm's scope, the theme layer's price snapshot and the per-ticker news watch list.
+  # Headline indexes to look at (Desk, market hours menu, search). `display_only` keeps them out
+  # of the swarm's scope, the theme layer's price snapshot and the per-ticker news watch list,
+  # and no call can be registered on one: the call follower could not trade it.
   - {symbol: ^IXIC, exchange: NASDAQ, asset_class: index, currency: USD, name: Nasdaq Composite,
      constraints: {display_only: true}}
   - {symbol: ^NYA,  exchange: NYSE,   asset_class: index, currency: USD, name: NYSE Composite,

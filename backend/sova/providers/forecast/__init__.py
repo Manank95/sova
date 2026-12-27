@@ -2,8 +2,8 @@
 
 `get_forecast_provider(settings)` returns the persistence baseline, the only adapter today.
 To add a forecaster: subclass `ForecastProvider` (base.py), add its name to
-`PROVIDER_NAMES` and a branch here; `worker/forecast_jobs.forecast_providers` decides what
-the daily job runs. The TimesFM HTTP sidecar adapter was removed on 2026-12-05
+`PROVIDER_NAMES` and a branch here, and give it a worker job (the daily one was removed on
+2026-12-27). The TimesFM HTTP sidecar adapter was removed on 2026-12-05
 (docs/operations.md "Forecast sidecar (removed 2026-12-05)")."""
 
 from sova.config import Settings

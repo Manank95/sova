@@ -26,6 +26,7 @@ from sova.models import (
     PredictionEvidence,
     Strategy,
 )
+from sova.models.markets import researchable
 from sova.services import audit
 
 DIRECTIONS = {"up", "down", "neutral", "volatile"}
@@ -99,7 +100,9 @@ def _validate(session: Session, spec: PredictionSpec) -> tuple[Instrument | None
         instrument = (
             session.execute(
                 select(Instrument).where(
-                    Instrument.symbol == spec.instrument_symbol, Instrument.is_active.is_(True)
+                    Instrument.symbol == spec.instrument_symbol,
+                    Instrument.is_active.is_(True),
+                    researchable(),  # a display-only index cannot be paper-traded
                 )
             )
             .scalars()
