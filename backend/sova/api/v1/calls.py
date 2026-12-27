@@ -118,6 +118,14 @@ def visible(cutoff: datetime | None) -> tuple:
     return tuple(clauses)
 
 
+def listed() -> Any:
+    """Calls the lists show unasked: not those of a retired agent (`Agent.is_active` false,
+    e.g. `forecast.timesfm`). Its calls stay stored (ADR-0003), and naming the agent or
+    opening a call still reads them."""
+    retired = select(Agent.id).where(Agent.is_active.is_(False))
+    return or_(Prediction.agent_id.is_(None), Prediction.agent_id.not_in(retired))
+
+
 def seen_status(pred: Prediction, cutoff: datetime | None) -> str:
     """The status as it stood at the caller's cutoff. A score written later is not
     visible, so the call reads `open`; so does a call declared unscorable later (that
@@ -384,6 +392,8 @@ def predictions_page(
         stmt = stmt.where(Prediction.direction == direction)
     if agent:
         stmt = stmt.where(Prediction.agent_id == _agent_id(session, agent))
+    else:
+        stmt = stmt.where(listed())
     if strategy:
         stmt = stmt.where(Prediction.strategy_id == _strategy_id(session, strategy))
     if symbol:
@@ -444,7 +454,7 @@ def facets(session: Session, p: Principal, now: datetime | None = None) -> CallF
             Prediction.direction,
             func.count(),
         )
-        .where(*visible(cutoff))
+        .where(*visible(cutoff), listed())
         .group_by(
             Prediction.agent_id,
             Prediction.strategy_id,
@@ -483,7 +493,7 @@ def facets(session: Session, p: Principal, now: datetime | None = None) -> CallF
         n = session.execute(
             select(func.count())
             .select_from(Prediction)
-            .where(*visible(cutoff), _status_clause(status, cutoff))
+            .where(*visible(cutoff), listed(), _status_clause(status, cutoff))
         ).scalar_one()
         if n:
             statuses.append(Facet(key=status, label=status, n=int(n)))
@@ -930,8 +940,13 @@ def scoreboard(
         )
     versions = _skill_version_refs(session) if by == "skill_version" else {}
     baseline_of = {b: subject for subject, group in BASELINES.items() for b in group}
+    retired = (
+        set(session.execute(select(Agent.key).where(Agent.is_active.is_(False))).scalars())
+        if by == "agent"
+        else set()
+    )
     rows = []
-    for key in sorted(set(table) | set(unscored)):
+    for key in sorted((set(table) | set(unscored)) - retired):
         stats = table.get(key)
         counts = unscored.get(key, {})
         scored = int(stats["n"]) if stats else 0

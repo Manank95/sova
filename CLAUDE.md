@@ -37,6 +37,17 @@ Session memory (auto-loaded) summarises decisions; the docs above are the source
 - Keep the ledger and `lessons/` current; add a lesson when something surprised us.
 - Standing pause points: before Phase 5 (owner go), before any live-broker work (P7).
 
+## Dashboard UI work
+- `docs/design/p5-ui-refresh.md` (12 page rules) is the standard and wins over any skill below.
+- Third-party skills are read as guidance, never installed, and no script of theirs is run
+  (ledger B68). Copies in `~/uiref`; if missing, clone and check out the commit named here.
+  - Motion: `emilkowalski/skills` @82d613b20ae1: `emil-design-eng`, `animation-performance`;
+    to review, `review-animations`.
+  - Layout: `jakubkrehel/skills` @2c72762dbc0c: `better-layout`; to review, `interface-review`.
+  - Audit: `heydamir/unslop` @7b01aa91a3f0, audit and polish mode only, at the end of a UI
+    milestone. Its findings are proposals: it never changes the direction.
+- A UI milestone ends with a fresh-context review on those three plus our 12 rules.
+
 ## Commands (from the repo root; `make install-cli` puts `sova` on PATH)
 `sova doctor [--llm]` · `make worker-up` (the compose worker is the ONLY scheduler) ·
 `sova gateway` (API + dashboard viewer) · `make worker-status` ·

@@ -389,6 +389,8 @@ and `scripts/research/timesfm_long_horizon.py`.
 - Every stored `forecast.timesfm` prediction, score and agent row. `sova forecast compare`,
   `sova forecast show <symbol>`, `sova score --by agent`, `GET /api/v1/ops/forecast/compare` and
   `GET /api/v1/ops/forecast/gate` still read them (`--model google/timesfm-3.0` splits by model).
+  Since 2026-12-27 the agent is retired (`agents.is_active = false`, migration 0019): the
+  dashboard's scoreboard, call list and filters leave a retired agent out unless it is named.
 - The persistence baseline: `forecast.daily` at 22:40 UTC Mon–Fri (`SOVA_CRON_FORECAST`) and
   `make forecast-run [SYMBOLS=SPY,QQQ] [HORIZON=5] [REFRESH=1] [DRY=1]` register
   `forecast.persistence` calls for the `forecast_core` universe, `SOVA_FORECAST_HORIZON_SESSIONS`
