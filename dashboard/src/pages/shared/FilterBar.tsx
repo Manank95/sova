@@ -19,7 +19,7 @@ export function FilterBar({ children, more, moreActive = 0, active, onClear }: F
   const id = useId();
   return (
     <div className="border-b border-line">
-      <div className="flex flex-wrap items-center gap-2 px-pad py-3">
+      <div className="flex flex-wrap items-center gap-2 px-pad py-item">
         {children}
         {more && (
           <Button icon="sliders" aria-expanded={open} aria-controls={open ? id : undefined} aria-label={moreActive > 0 ? `Filters, ${moreActive} set` : "Filters"} onClick={() => setOpen((current) => !current)} className={open ? "border-text" : undefined}>

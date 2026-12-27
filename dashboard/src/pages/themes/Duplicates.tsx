@@ -67,7 +67,7 @@ export function Duplicates() {
             <p className="m-0 mb-3 text-data text-muted">Pairs whose events are at least {Math.round(data!.min_similarity * 100)}% alike in meaning, closest first.</p>
             <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
               {pairs.map((pair) => (
-                <li key={pairKey(pair)} className="grid gap-x-6 gap-y-2 py-3 first:pt-0 last:pb-0 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-center">
+                <li key={pairKey(pair)} className="grid gap-x-6 gap-y-2 py-item first:pt-0 last:pb-0 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-center">
                   <Side side={pair.a} />
                   <Side side={pair.b} />
                   <div className="flex items-center justify-between gap-3">

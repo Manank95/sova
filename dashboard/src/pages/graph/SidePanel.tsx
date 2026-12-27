@@ -74,7 +74,7 @@ export function SidePanel({ data, node, onSelect, onExpand, headingRef }: SidePa
   const links = edgesOf(data, node.key);
   const isStart = node.key === data.start;
   const item = ({ edge, other, outgoing }: (typeof links)[number]) => (
-    <li key={edge.id} data-edge={edge.id} data-inferred={edge.inferred || undefined} className="flex flex-col gap-1 py-3">
+    <li key={edge.id} data-edge={edge.id} data-inferred={edge.inferred || undefined} className="flex flex-col gap-1 py-item">
       {other ? (
         <span className="flex items-start gap-2">
           <TypeGlyph type={other.type} className="mt-1 text-muted" />

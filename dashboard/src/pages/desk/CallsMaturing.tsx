@@ -56,7 +56,7 @@ export default function CallsMaturing() {
         <ol aria-label="Calls due next" className="m-0 list-none divide-y divide-line p-0">
           {soonest.map((row) => (
             <li key={row.id}>
-              <button type="button" onClick={() => chain.open("prediction", row.id)} aria-label={`${row.symbol ?? row.market ?? "market"} ${row.direction}. Show the audit chain`} className="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 px-pad py-2.5 text-left hover:bg-raised">
+              <button type="button" onClick={() => chain.open("prediction", row.id)} aria-label={`${row.symbol ?? row.market ?? "market"} ${row.direction}. Show the audit chain`} className="grid w-full grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 px-pad py-item text-left hover:bg-raised">
                 <span className="min-w-0 truncate text-ui">
                   <span className="font-semibold">{row.symbol ?? row.market ?? "market"}</span> {row.direction}
                 </span>

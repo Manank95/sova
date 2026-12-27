@@ -232,7 +232,7 @@ function Health({ data, now, onOpen }: { data: OpsJobsOut; now: number; onOpen: 
         {wrong > 0 ? (
           <ul aria-label="What needs attention" className="m-0 list-none divide-y divide-line p-0">
             {!data.worker.healthy && (
-              <li className="flex flex-col gap-1 px-pad py-3">
+              <li className="flex flex-col gap-1 px-pad py-item">
                 <span className="text-ui font-semibold">The worker is not healthy, {beat}</span>
                 {problems.map((problem) => (
                   <span key={problem} className="text-data text-muted [overflow-wrap:anywhere]">{problem}</span>
@@ -241,13 +241,13 @@ function Health({ data, now, onOpen }: { data: OpsJobsOut; now: number; onOpen: 
               </li>
             )}
             {missing.length > 0 && (
-              <li className="flex flex-col gap-1 px-pad py-3">
+              <li className="flex flex-col gap-1 px-pad py-item">
                 <span className="text-ui font-semibold">{missing.length === 1 ? "1 job is" : `${missing.length} jobs are`} not in the running worker</span>
                 <span className="text-data text-muted">{missing.map((job) => jobName(job.key)).join(", ")}. The worker may be older than this code; restart it to pick them up.</span>
               </li>
             )}
             {failed.map((job) => (
-              <li key={job.key} data-failed-job={job.key} className="flex flex-wrap items-start gap-x-6 gap-y-2 px-pad py-3">
+              <li key={job.key} data-failed-job={job.key} className="flex flex-wrap items-start gap-x-6 gap-y-2 px-pad py-item">
                 <span className="flex min-w-0 flex-1 basis-64 flex-col gap-1">
                   <span className="text-ui font-semibold">{jobName(job.key)} failed{job.pass_started_at && ` ${formatRelative(job.pass_started_at, now)}`}</span>
                   <RunText run={job.last_run!} />

@@ -167,7 +167,7 @@ export function NoteRow({ note, onDecide: start, readOnly = false }: NoteRowProp
   const restore = () => void run(restoreMemory(note.id), "Note restored; agents see it again", "The note was not restored.");
   const remove = () => void run(deleteMemory(note.id), "Note deleted; no agent is shown it", "The note was not deleted.", restore);
   return (
-    <li data-memory={note.id} className="flex min-w-0 flex-col gap-1.5 border-b border-line px-pad py-3 last:border-b-0">
+    <li data-memory={note.id} className="flex min-w-0 flex-col gap-1.5 border-b border-line px-pad py-item last:border-b-0">
       <p className="m-0 text-ui [overflow-wrap:anywhere]">
         <Untrusted>{note.text}</Untrusted>
       </p>

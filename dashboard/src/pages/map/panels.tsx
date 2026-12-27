@@ -221,7 +221,7 @@ export function EventsPanel({ name, row, code, range, ...frame }: PanelFrameProp
               <h3 className="m-0 text-data font-normal text-muted">Most important stories</h3>
               <ul className="m-0 mt-1 flex list-none flex-col divide-y divide-line p-0">
                 {row.top.map((event) => (
-                  <li key={event.id} className="flex flex-col items-start gap-1 py-2.5">
+                  <li key={event.id} className="flex flex-col items-start gap-1 py-item">
                     <button type="button" onClick={() => chain.open("event", event.id)} className="text-left text-ui underline-offset-4 hover:underline [overflow-wrap:anywhere]">
                       <Untrusted>{event.title}</Untrusted>
                     </button>
@@ -305,7 +305,7 @@ export function ThemePanel({ name, row, links, code, theme, codeName, ...frame }
   const me = useMe();
   const mine = links.filter((link) => link.source === code || link.target === code);
   const item = (link: MapLink) => (
-    <li key={link.id} data-link={link.kind} className="flex flex-col gap-1 py-2.5 text-data">
+    <li key={link.id} data-link={link.kind} className="flex flex-col gap-1 py-item text-data">
       <span className="font-semibold">
         {codeName(link.source)} {link.relation.replace(/_/g, " ")} {codeName(link.target)}
       </span>

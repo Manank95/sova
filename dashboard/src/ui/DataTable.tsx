@@ -201,7 +201,7 @@ export function DataTable<T>({ label, columns, rows, rowKey, onRowClick, rowActi
             </td>
           )}
           {columns.map((column) => (
-            <td key={column.id} className={cx("px-3 py-2 align-middle first:pl-pad last:pr-pad", column.align === "right" && "text-right", column.width, column.className)}>
+            <td key={column.id} className={cx("px-3 py-cell align-middle first:pl-pad last:pr-pad", column.align === "right" && "text-right", column.width, column.className)}>
               {column.live ? <Live value={column.sortValue?.(row)}>{column.cell(row)}</Live> : column.cell(row)}
             </td>
           ))}

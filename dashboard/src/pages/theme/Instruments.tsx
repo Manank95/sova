@@ -11,7 +11,7 @@ export function Instruments({ items, label }: { items: readonly AffectedOut[]; l
   return (
     <ul aria-label={label} className="m-0 flex list-none flex-col divide-y divide-line p-0">
       {items.map((item, index) => (
-        <li key={`${index}:${item.symbol}`} className="py-2.5 first:pt-0 last:pb-0">
+        <li key={`${index}:${item.symbol}`} className="py-item first:pt-0 last:pb-0">
           <span className="flex items-baseline justify-between gap-3">
             <Link to="/instruments/$symbol" params={{ symbol: item.symbol }} search={{}} className="text-ui font-semibold break-all hover:underline hover:underline-offset-4">
               {item.symbol}

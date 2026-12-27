@@ -33,7 +33,7 @@ export function ExpandableGroups<T>({ label, columns, groups, rowKey, onRowClick
       <div aria-label={label}>
         {groups.map((group) => (
           <section key={group.key}>
-            <div className="border-b border-line bg-raised px-pad py-2 text-data">{group.header}</div>
+            <div className="border-b border-line bg-raised px-pad py-item text-data">{group.header}</div>
             <Cards label={`${label}, ${group.key}`} columns={columns} rows={group.rows} rowKey={rowKey} onRowClick={onRowClick} rowActionLabel={rowActionLabel} expand={expand} />
           </section>
         ))}

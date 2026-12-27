@@ -19,7 +19,7 @@ function Suggestions({ type, rows, onPick }: { type: GraphNodeType; rows: readon
     <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
       {rows.map((row) => (
         <li key={row.id}>
-          <button type="button" onClick={() => onPick(type, row.id)} className="flex w-full items-start gap-3 px-pad py-3 text-left hover:bg-raised">
+          <button type="button" onClick={() => onPick(type, row.id)} className="flex w-full items-start gap-3 px-pad py-item text-left hover:bg-raised">
             <TypeGlyph type={type} className="mt-1 text-muted" />
             <Untrusted className="line-clamp-2 min-w-0 flex-1 text-ui [overflow-wrap:anywhere]">{row.label}</Untrusted>
             <span className="shrink-0 text-data text-muted">{row.note}</span>

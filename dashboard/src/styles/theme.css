@@ -52,6 +52,9 @@
   --spacing-control: var(--sv-control-h);
   --spacing-pad: var(--sv-pad);
   --spacing-gap: var(--sv-gap);
+  --spacing-item: var(--sv-item); /* above and below a list row */
+  --spacing-cell: var(--sv-cell); /* above and below a table cell */
+  --spacing-head: var(--sv-head); /* above and below a panel's title */
   --spacing-bar: 56px; /* top bar and phone tab bar */
   --spacing-tag: var(--sv-tag-x);
   --spacing-control-x: var(--sv-control-x);

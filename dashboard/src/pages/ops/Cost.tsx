@@ -208,7 +208,7 @@ export default function Cost() {
         meta={data ? `${usd(data.total_usd)} over ${whole(data.runs)} ${data.runs === 1 ? "run" : "runs"}` : undefined}
         flush
       >
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-pad py-2.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-pad py-item">
           <span className="flex flex-wrap items-center gap-2 text-data text-muted">
             Range <Segmented label="Range" value={range} onChange={(value) => set({ range: value })} options={RANGES} />
           </span>
@@ -224,7 +224,7 @@ export default function Cost() {
         {report.error && <ErrorState compact explanation={explainError(report.error, "The model spend")} onRetry={() => void report.refetch()} />}
         {data && (
           <>
-            <p className="m-0 border-b border-line px-pad py-2 text-data text-muted">
+            <p className="m-0 border-b border-line px-pad py-item text-data text-muted">
               <time dateTime={data.since}>{formatStamp(data.since)}</time> to <time dateTime={data.until}>{formatStamp(data.until)}</time>, your time.
             </p>
             <DataTable

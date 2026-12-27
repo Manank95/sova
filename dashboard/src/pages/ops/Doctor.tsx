@@ -16,7 +16,7 @@ export function CheckList({ checks, label }: { checks: readonly DoctorCheck[]; l
   return (
     <ul aria-label={label} className="m-0 flex list-none flex-col p-0">
       {checks.map((check, index) => (
-        <li key={`${check.name}-${index}`} data-check={check.status} className="flex items-start gap-4 border-b border-line px-pad py-2.5 last:border-b-0">
+        <li key={`${check.name}-${index}`} data-check={check.status} className="flex items-start gap-4 border-b border-line px-pad py-item last:border-b-0">
           <CheckStatus status={check.status} />
           <span className="flex min-w-0 flex-col">
             <span className="text-ui font-semibold [overflow-wrap:anywhere]">

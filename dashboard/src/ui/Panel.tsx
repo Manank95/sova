@@ -19,7 +19,7 @@ export function Panel({ title, meta, hint, actions, flush = false, className, ch
   return (
     <section className={cx("flex min-w-0 flex-col rounded-panel border border-line bg-surface", className)}>
       {/* Wraps: on a narrow panel the actions go under the title instead of widening the page. */}
-      <header className="flex flex-wrap items-center gap-x-gap gap-y-2 px-pad pt-3 pb-3">
+      <header className="flex flex-wrap items-center gap-x-gap gap-y-2 px-pad py-head">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-2.5">
             <h2 className="m-0 text-ui font-semibold">{title}</h2>

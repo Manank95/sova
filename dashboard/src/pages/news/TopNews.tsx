@@ -38,7 +38,7 @@ export function TopNews({ onAll }: { onAll: () => void }) {
       <ol aria-label="Most important" className="m-0 grid list-none gap-px bg-line p-0 @min-[56rem]:grid-cols-2">
         {top.map((row) => (
           <li key={row.id} className="bg-surface last:odd:col-span-full">
-            <button type="button" onClick={() => chain.open("event", row.id)} className="grid h-full w-full grid-cols-[3.5rem_minmax(0,1fr)] items-start gap-x-3 px-pad py-3 text-left hover:bg-raised">
+            <button type="button" onClick={() => chain.open("event", row.id)} className="grid h-full w-full grid-cols-[3.5rem_minmax(0,1fr)] items-start gap-x-3 px-pad py-item text-left hover:bg-raised">
               <Score value={row.importance} />
               <span className="flex min-w-0 flex-col gap-1">
                 <span className="line-clamp-2 text-ui font-semibold [overflow-wrap:anywhere]">

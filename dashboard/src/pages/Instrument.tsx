@@ -122,7 +122,7 @@ function Holdings({ detail }: { detail: InstrumentDetail }) {
       ) : (
         <ul className="m-0 list-none divide-y divide-line p-0">
           {detail.holdings.map((holding) => (
-            <li key={holding.strategy ?? "manual"} className="flex flex-col gap-1.5 py-3 text-data first:pt-0 last:pb-0">
+            <li key={holding.strategy ?? "manual"} className="flex flex-col gap-1.5 py-item text-data first:pt-0 last:pb-0">
               {holding.strategy ? (
                 <Link to="/strategies/$key" params={{ key: holding.strategy }} search={{ tab: "positions" }} title={holding.strategy} className="text-ui font-semibold underline decoration-line underline-offset-4 hover:decoration-text">
                   {nameOf(holding.strategy)}

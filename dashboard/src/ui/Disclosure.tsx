@@ -19,7 +19,7 @@ interface DisclosureProps {
 export function Disclosure({ summary, defaultOpen, open, onOpenChange, boxed = false, className, children }: DisclosureProps) {
   return (
     <RadixCollapsible.Root defaultOpen={defaultOpen} open={open} onOpenChange={onOpenChange} className={cx(boxed && "rounded-panel border border-line bg-surface", className)}>
-      <RadixCollapsible.Trigger className={cx("group flex w-full items-center gap-1.5 text-left text-data text-muted hover:text-text", boxed ? "min-h-row px-pad py-2" : "min-h-7")}>
+      <RadixCollapsible.Trigger className={cx("group flex w-full items-center gap-1.5 text-left text-data text-muted hover:text-text", boxed ? "min-h-row px-pad py-item" : "min-h-7")}>
         <Icon name="chevronRight" size={14} className="transition-transform duration-150 ease-out group-data-[state=open]:rotate-90" />
         <span className="min-w-0 flex-1">{summary}</span>
       </RadixCollapsible.Trigger>

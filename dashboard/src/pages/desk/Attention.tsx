@@ -65,7 +65,7 @@ function Item({ item }: { item: AttentionItem }) {
   const mark = MARK[item.severity];
   const [head, rest] = split(item.title);
   return (
-    <li className="flex items-start gap-3 px-pad py-3">
+    <li className="flex items-start gap-3 px-pad py-item">
       <Icon name={KIND_ICON[item.kind] ?? mark.icon} className={`mt-0.5 shrink-0 ${mark.tone}`} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <p className="m-0 text-ui break-words">

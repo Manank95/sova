@@ -17,7 +17,7 @@ export function Positions({ positions }: { positions: readonly ThemePosition[] }
   return (
     <ul aria-label="Positions tied to this theme" className="m-0 flex list-none flex-col divide-y divide-line p-0">
       {positions.map((position) => (
-        <li key={`${position.symbol}:${position.strategy ?? ""}:${position.pending}`} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-2.5 first:pt-0 last:pb-0">
+        <li key={`${position.symbol}:${position.strategy ?? ""}:${position.pending}`} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-item first:pt-0 last:pb-0">
           <Link to="/instruments/$symbol" params={{ symbol: position.symbol }} search={{}} className="text-ui font-semibold hover:underline hover:underline-offset-4">
             {position.symbol}
           </Link>

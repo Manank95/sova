@@ -63,7 +63,7 @@ function Steered({ item }: { item: WatchItemOut }) {
 function Item({ item }: { item: WatchItemOut }) {
   const hits = (item.hits ?? []).slice(0, HITS_SHOWN);
   return (
-    <li className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
+    <li className="flex flex-col gap-1 py-item first:pt-0 last:pb-0">
       {/* Model-written: text only. */}
       <p className="m-0 text-ui break-words">{item.what}</p>
       <p className="m-0 font-data text-data text-muted">

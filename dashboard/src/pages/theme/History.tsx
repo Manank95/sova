@@ -15,7 +15,7 @@ function Entry({ link }: { link: HistoryLink }) {
   const flagged = link.event.needs_human_review;
   const when = link.event.occurred_at ?? link.event.discovered_at;
   return (
-    <li className="flex flex-col items-start gap-1 py-3 first:pt-0 last:pb-0 sm:grid sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-x-4">
+    <li className="flex flex-col items-start gap-1 py-item first:pt-0 last:pb-0 sm:grid sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-x-4">
       <span className="font-data text-data text-muted sm:pt-px">{when ? formatDate(when) : "no date"}</span>
       <div className="flex min-w-0 flex-col items-start gap-1">
       <button type="button" aria-describedby={flagged ? flagId : undefined} onClick={() => chain.open("event", link.event.id)} className="inline-flex min-h-8 items-center text-left text-ui font-semibold [overflow-wrap:anywhere] hover:underline hover:underline-offset-4 sm:min-h-0">

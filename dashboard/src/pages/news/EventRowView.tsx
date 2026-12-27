@@ -36,7 +36,7 @@ export function EventRowView({ row, onOpen }: EventRowViewProps) {
       data-flagged={flagged || undefined}
       onClick={() => onOpen(row.id)}
       className={cx(
-        "grid cursor-pointer grid-cols-[3rem_minmax(0,1fr)] items-start gap-x-3 border-b border-line px-pad py-3 last:border-b-0 hover:bg-raised sm:grid-cols-[3.5rem_minmax(0,1fr)_auto]",
+        "grid cursor-pointer grid-cols-[3rem_minmax(0,1fr)] items-start gap-x-3 border-b border-line px-pad py-item last:border-b-0 hover:bg-raised sm:grid-cols-[3.5rem_minmax(0,1fr)_auto]",
         flagged && "border-l-4 border-l-signal bg-bg",
       )}
     >

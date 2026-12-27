@@ -49,7 +49,7 @@ function Entry({ item, now }: { item: ActivityItem; now: number }) {
   const target = chainRefOf(item.refs);
   const flagId = `ops-activity-flag-${item.id}`;
   return (
-    <li data-kind={item.kind} className="grid grid-cols-1 gap-x-6 gap-y-0.5 px-pad py-2.5 sm:grid-cols-[6.5rem_11rem_minmax(0,1fr)_auto]">
+    <li data-kind={item.kind} className="grid grid-cols-1 gap-x-6 gap-y-0.5 px-pad py-item sm:grid-cols-[6.5rem_11rem_minmax(0,1fr)_auto]">
       <time dateTime={item.at} title={`${formatStamp(item.at)} your time`} className="text-data text-muted">
         {formatRelative(item.at, now)}
       </time>
@@ -135,7 +135,7 @@ export default function Activity() {
             </ol>
           )}
           {items.length > limit && (
-            <div className="flex items-center gap-3 border-t border-line px-pad py-2 text-data text-muted">
+            <div className="flex items-center gap-3 border-t border-line px-pad py-item text-data text-muted">
               <Button onClick={() => setLimit((current) => current + PAGE)}>Show more</Button>
               {limit} of {items.length} shown
             </div>

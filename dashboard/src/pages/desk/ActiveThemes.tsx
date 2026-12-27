@@ -58,7 +58,7 @@ export default function ActiveThemes() {
       {top.length > 0 && (
         <ul aria-label="Active themes" className="m-0 flex list-none flex-col divide-y divide-line p-0">
           {top.map((theme) => (
-            <li key={theme.id} className="flex items-start gap-3 px-pad py-2.5">
+            <li key={theme.id} className="flex items-start gap-3 px-pad py-item">
               <span className="flex min-w-0 flex-1 flex-col gap-1">
                 {/* Model-written title: text only. */}
                 <Link to="/themes/$id" params={{ id: theme.id }} search={{}} className="line-clamp-2 text-ui break-words hover:underline hover:underline-offset-4">

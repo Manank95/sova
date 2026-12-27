@@ -53,10 +53,10 @@ function Entry({ item }: { item: ActivityItem }) {
       {item.detail && <span className="col-start-2 text-data text-muted [overflow-wrap:anywhere]">{item.detail}</span>}
     </>
   );
-  const grid = "group grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 px-pad py-2 text-left";
+  const grid = "group grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 px-pad py-item text-left";
   return (
     // The line runs from this event's mark to the next one's: one thread down the day.
-    <li className="relative after:absolute after:top-7 after:-bottom-2 after:left-[calc(var(--sv-pad)+4.5px)] after:w-px after:bg-line last:after:hidden">
+    <li className="relative after:absolute after:top-[calc(var(--sv-item)+20px)] after:-bottom-item after:left-[calc(var(--sv-pad)+4.5px)] after:w-px after:bg-line last:after:hidden">
       {target ? (
         <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${title}. Show the audit chain`} aria-describedby={item.needs_human_review ? flagId : undefined} className={`${grid} hover:bg-raised`}>
           {body}

@@ -21,7 +21,7 @@ export function StatTile({ label, term, children, sub, chart, className }: StatT
   return (
     <div className={cx("flex min-w-0 flex-col rounded-panel border border-line bg-surface p-pad", className)}>
       <dt className="text-data text-muted">{term ? <Term id={term}>{label}</Term> : label}</dt>
-      <dd className="m-0 mt-2 font-data text-figure font-semibold tracking-[-0.02em]">{children}</dd>
+      <dd className="m-0 mt-1 font-data text-figure font-semibold tracking-[-0.02em]">{children}</dd>
       {sub && <dd className="m-0 mt-1.5 text-data text-muted">{sub}</dd>}
       {chart && <dd className="m-0 mt-auto pt-3">{chart}</dd>}
     </div>

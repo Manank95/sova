@@ -176,7 +176,7 @@ function History() {
         {data.slice(0, limit).map((change, index) => {
           const previous = data.slice(index + 1).find((older) => older.strategy === change.strategy);
           return (
-            <li key={change.id} className="grid gap-x-6 gap-y-0.5 py-2.5 first:pt-0 sm:grid-cols-[12rem_minmax(0,1fr)]">
+            <li key={change.id} className="grid gap-x-6 gap-y-0.5 py-item first:pt-0 sm:grid-cols-[12rem_minmax(0,1fr)]">
               <time dateTime={change.effective_from} className="text-data text-muted">{formatStamp(change.effective_from)}</time>
               <span className="min-w-0">
                 <span className="block text-ui">

@@ -211,7 +211,7 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
   }
 
   const th = "h-row border-b border-line px-3 text-data font-normal whitespace-nowrap text-muted last:pr-pad";
-  const td = "px-3 py-2.5 align-top last:pr-pad";
+  const td = "px-3 py-cell align-top last:pr-pad";
   const columns = versions ? 5 : 7;
   return (
     <div className="sv-scroll @container relative overflow-x-auto">

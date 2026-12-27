@@ -75,7 +75,7 @@ export function RowDetail({ filters, row, name }: { filters: ScoreboardFilters; 
         </div>
       </div>
       <section aria-label={`Calls of ${name}`} className="rounded-control border border-line bg-surface">
-        <h3 className="m-0 border-b border-line px-pad py-2.5 text-ui font-semibold">Its calls, newest first</h3>
+        <h3 className="m-0 border-b border-line px-pad py-item text-ui font-semibold">Its calls, newest first</h3>
         <Ledger filters={{ [filters.by]: row.key, market: filters.market }} columns={AGENT_LEDGER_COLUMNS} pageSize={10} label={`Calls of ${name}`} />
       </section>
     </div>

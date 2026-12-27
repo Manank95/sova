@@ -353,7 +353,7 @@ export default function MapPage() {
                 {/* Drawn before the data is here and kept between layers: colours arrive on a globe
                     that is already on screen, and a new layer keeps the place in view. */}
                 <Globe fills={shown.fills} titles={shown.titles} labels={shown.labels} arcs={shown.arcs} frame={shown.frame} selected={selected?.numeric.padStart(3, "0")} onSelect={pickOnGlobe} label={shown.label} className="h-[23rem] sm:h-[clamp(24rem,calc(100dvh-24rem),46rem)]" />
-                {shown.legend && <div className="border-t border-line px-pad py-3">{shown.legend}</div>}
+                {shown.legend && <div className="border-t border-line px-pad py-item">{shown.legend}</div>}
               </Panel>
             )}
             {(!table || choosing || detail) && <div className="min-w-0">{side}</div>}
