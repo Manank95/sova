@@ -15,7 +15,8 @@ export function IndexStrip() {
   if (!data || data.length === 0) return null;
   const same = data.every((row) => row.session === data[0]!.session);
   return (
-    <dl aria-label="Index closes" className="m-0 hidden items-baseline gap-x-5 font-data text-data whitespace-nowrap text-text @min-[62rem]:flex">
+    <div className="hidden items-baseline gap-x-5 font-data text-data whitespace-nowrap @min-[62rem]:flex">
+    <dl aria-label="Index closes" className="m-0 flex items-baseline gap-x-5 text-text">
       {data.map((row) => (
         <div key={row.symbol} title={words(row)} className="flex items-baseline gap-1.5">
           <dt className="text-muted">
@@ -27,8 +28,9 @@ export function IndexStrip() {
           </dd>
         </div>
       ))}
-      {same && <div className="text-muted">close {dayOf(data[0]!)}</div>}
     </dl>
+      {same && <span>close {dayOf(data[0]!)}</span>}
+    </div>
   );
 }
 

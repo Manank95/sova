@@ -106,7 +106,7 @@ export function Segmented<T extends string>({ label, value, onChange, options }:
   };
   return (
     // Never wider than its container: a long set scrolls inside itself, not the page.
-    <div ref={box} role="group" aria-label={label} onKeyDown={onKey} className="relative inline-flex h-control max-w-full shrink-0 items-stretch gap-0.5 overflow-x-auto overflow-y-hidden rounded-control border border-line bg-bg p-[3px]">
+    <div ref={box} role="group" aria-label={label} onKeyDown={onKey} className="relative inline-flex h-control max-w-full shrink-0 items-stretch gap-0.5 overflow-x-auto overflow-y-hidden rounded-control border border-line bg-bg p-0.5">
       <Glide box={box} selector='[aria-pressed="true"]' on={value} className="rounded-cell bg-raised shadow-[inset_0_0_0_1px_var(--sv-line)]" />
       {options.map((option) => {
         const on = option.value === value;

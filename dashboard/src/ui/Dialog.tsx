@@ -3,8 +3,11 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { Button, IconButton } from "./Button";
 import { cx } from "./cx";
-import { still } from "./motion";
+import { still, useGentleClose } from "./motion";
 
+/** How long `fade-out` and `slide-out` take (styles/theme.css). */
+const FADE_MS = 120;
+const SLIDE_MS = 180;
 const OVERLAY = "fixed inset-0 z-40 bg-bg/70 data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in";
 
 /** Which element had focus before each open dialog took it, keyed by the dialog's element. */
@@ -96,8 +99,9 @@ interface DialogProps {
  * sheet on a phone. */
 export function Dialog({ open, onOpenChange, title, description, hideTitle = false, top = false, guarded = false, locked = false, initialFocus, children }: DialogProps) {
   const focus = useFocusReturn(initialFocus);
+  const [shown, close] = useGentleClose(open, onOpenChange, FADE_MS);
   return (
-    <RadixDialog.Root open={open} onOpenChange={(next) => (locked && !next ? undefined : onOpenChange(next))}>
+    <RadixDialog.Root open={shown} onOpenChange={(next) => (next ? onOpenChange(true) : locked ? undefined : void close())}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className={OVERLAY} />
         <RadixDialog.Content
@@ -142,8 +146,9 @@ interface DrawerProps {
 export function Drawer({ open, onOpenChange, title, description, actions, children }: DrawerProps) {
   // Focus starts on Close, as it did before the header held other controls.
   const focus = useFocusReturn(actions ? (content) => content.querySelector<HTMLElement>("header button[aria-label='Close']") : undefined);
+  const [shown, close] = useGentleClose(open, onOpenChange, SLIDE_MS);
   return (
-    <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
+    <RadixDialog.Root open={shown} onOpenChange={(next) => (next ? onOpenChange(true) : void close())}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className={OVERLAY} />
         <RadixDialog.Content
@@ -208,7 +213,7 @@ function isUncertain(error: unknown): boolean {
   return typeof error === "object" && error !== null && "uncertain" in error && error.uncertain === true;
 }
 
-function ActionDialog({ open, onOpenChange, title, description, confirmLabel, danger = false, children, ready = true, onConfirm, typeToConfirm, stale }: ActionDialogProps) {
+function ActionDialog({ open, onOpenChange, title, description, confirmLabel, danger = false, children, ready = true, onConfirm, typeToConfirm, stale: changed }: ActionDialogProps) {
   const [reason, setReason] = useState("");
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -217,6 +222,8 @@ function ActionDialog({ open, onOpenChange, title, description, confirmLabel, da
   // After an attempt with no answer the fields are locked: the retry carries the same
   // Idempotency-Key, so it must carry the same body.
   const [frozen, setFrozen] = useState(false);
+  // Once the request is out, what changes on the page is its own doing, not someone else's.
+  const stale = busy || done ? undefined : changed;
   const attempt = useRef<string | null>(null);
   const fieldId = useId();
   const guarded = typeToConfirm !== undefined;
@@ -233,6 +240,7 @@ function ActionDialog({ open, onOpenChange, title, description, confirmLabel, da
     }
     onOpenChange(next);
   };
+  const [shown, leave] = useGentleClose(open, close, FADE_MS);
   const submit = async () => {
     if (!valid || busy) return;
     attempt.current ??= crypto.randomUUID();
@@ -242,7 +250,7 @@ function ActionDialog({ open, onOpenChange, title, description, confirmLabel, da
       await onConfirm(reason.trim(), attempt.current);
       setDone(true);
       if (!still()) await new Promise((next) => setTimeout(next, DONE_MS));
-      close(false);
+      await leave();
     } catch (error) {
       setFailure(error instanceof Error ? error.message : String(error));
       if (isUncertain(error)) setFrozen(true);
@@ -254,7 +262,7 @@ function ActionDialog({ open, onOpenChange, title, description, confirmLabel, da
 
   return (
     <Dialog
-      open={open}
+      open={shown}
       onOpenChange={close}
       title={title}
       description={description}
@@ -329,7 +337,7 @@ function ActionDialog({ open, onOpenChange, title, description, confirmLabel, da
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" disabled={busy} onClick={() => close(false)}>
+          <Button variant="ghost" disabled={busy} onClick={() => void leave()}>
             Cancel
           </Button>
           <Button type="submit" variant={danger || guarded ? "danger" : "primary"} disabled={!valid} state={done ? "done" : busy ? "working" : "idle"}>

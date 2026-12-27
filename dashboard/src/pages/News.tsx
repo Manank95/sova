@@ -55,14 +55,15 @@ function Page() {
 
 /** News (plan §6.4): what came in, how much it matters, and where it came from. */
 export default function News() {
-  const [live, setLive] = useState(false);
+  // null until first opened: after that, whichever button replaced the pressed one takes the focus.
+  const [live, setLive] = useState<boolean | null>(null);
   return (
     <IntelFrame
       page="news"
       lead="What came in, scored from 0 to 100 for how much it could move markets."
       actions={
         !live && (
-          <Button icon="play" onClick={() => setLive(true)}>
+          <Button icon="play" autoFocus={live === false} onClick={() => setLive(true)}>
             Watch live news
           </Button>
         )

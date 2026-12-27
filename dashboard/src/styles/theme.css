@@ -79,12 +79,12 @@
   --animate-open: open 220ms var(--ease-out);
   --animate-close: close 160ms var(--ease-out);
   /* Leaving is quicker than arriving: the viewer has already moved on. */
-  --animate-pop-out: pop-out 110ms ease-in both;
-  --animate-fade-out: fade-out 120ms ease-in both;
-  --animate-slide-out: slide-out 180ms ease-in both;
+  --animate-pop-out: pop-out 110ms var(--ease-out) both;
+  --animate-fade-out: fade-out 120ms var(--ease-out) both;
+  --animate-slide-out: slide-out 180ms var(--ease-out) both;
   --animate-fold: fold 220ms var(--ease-out) both;
-  --animate-roll-in: roll-in 300ms var(--ease-out) both;
-  --animate-roll-out: roll-out 300ms var(--ease-out) both;
+  --animate-roll-in: roll-in 240ms var(--ease-out) both;
+  --animate-roll-out: roll-out 240ms var(--ease-out) both;
   --animate-draw: draw 220ms var(--ease-out) both;
   --animate-spin: spin 800ms linear infinite; /* only while a request is in flight */
 

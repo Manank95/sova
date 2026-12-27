@@ -103,6 +103,16 @@ describe("a dialog's attempt key, closing and focus", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("does not call its own change someone else's while it shows the tick", async () => {
+    const props = { open: true, onOpenChange: () => undefined, title: "Pause", description: "", confirmLabel: "Do it" };
+    const { rerender } = render(<ConfirmDialog {...props} onConfirm={async () => undefined} />);
+    type("Reason", "because");
+    fireEvent.click(screen.getByRole("button", { name: "Do it" }));
+    await screen.findByRole("button", { name: "Done" });
+    rerender(<ConfirmDialog {...props} onConfirm={async () => undefined} stale="It is paused now." />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("locks the fields after an attempt with no answer, so the retry is the same request", async () => {
     const sent: string[] = [];
     const lost = Object.assign(new Error("No answer from the API"), { uncertain: true });

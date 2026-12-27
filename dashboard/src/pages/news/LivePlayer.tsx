@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { IconButton, Panel, Segmented } from "../../ui";
+import { cx, IconButton, Panel, Segmented, Skeleton } from "../../ui";
 
 // Channels among our news sources whose live stream may be shown on another site (checked
 // 2026-12-27). CNBC's is a documentary loop; CNBC-TV18 and ET Now do not allow it.
@@ -15,6 +15,7 @@ type Channel = (typeof CHANNELS)[number]["value"];
  * open windows, move this page or read it. */
 export default function LivePlayer({ onClose }: { onClose: () => void }) {
   const [channel, setChannel] = useState<Channel>("bloomberg");
+  const [loaded, setLoaded] = useState<string | null>(null);
   const chosen = CHANNELS.find((entry) => entry.value === channel)!;
   return (
     <Panel
@@ -23,10 +24,12 @@ export default function LivePlayer({ onClose }: { onClose: () => void }) {
       actions={
         <>
           <Segmented label="Channel" value={channel} onChange={setChannel} options={CHANNELS} />
-          <IconButton icon="close" label="Close the video" onClick={onClose} />
+          <IconButton icon="close" label="Close the video" autoFocus onClick={onClose} />
         </>
       }
     >
+      <div className="relative mx-auto aspect-video w-full max-w-[52rem]">
+        {loaded !== channel && <Skeleton className="absolute inset-0 size-full" />}
       <iframe
         key={chosen.channel}
         title={`${chosen.label}, live`}
@@ -34,8 +37,16 @@ export default function LivePlayer({ onClose }: { onClose: () => void }) {
         allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
         sandbox="allow-scripts allow-same-origin allow-presentation"
         referrerPolicy="strict-origin-when-cross-origin"
-        className="mx-auto block aspect-video w-full max-w-[52rem] border-0 bg-bg"
+        onLoad={() => setLoaded(channel)}
+        className={cx("absolute inset-0 block size-full border-0", loaded !== channel && "opacity-0")}
       />
+      </div>
+      <p className="m-0 mx-auto mt-2 max-w-[52rem] text-data text-muted">
+        Nothing playing? The channel may be off the air.{" "}
+        <a href={`https://www.youtube.com/channel/${chosen.channel}/live`} target="_blank" rel="noopener noreferrer" className="text-accent underline underline-offset-2">
+          Open {chosen.label} on YouTube
+        </a>
+      </p>
     </Panel>
   );
 }

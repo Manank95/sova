@@ -10,6 +10,34 @@ const OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
 /** True when nothing should move: the viewer asked for less, or the tab is not looked at. */
 export const still = (): boolean => window.matchMedia(REDUCED_MOTION).matches || document.hidden;
 
+/** Whether the last input was a pointer. Nothing slides for a key: it would lag behind it. */
+let pointer = true;
+if (typeof document !== "undefined") {
+  const passive = { capture: true, passive: true };
+  document.addEventListener("pointermove", () => (pointer = true), passive);
+  document.addEventListener("pointerdown", () => (pointer = true), passive);
+  document.addEventListener("keydown", () => (pointer = false), passive);
+}
+
+/**
+ * Closing that can be seen. The owners of our dialogs stop rendering them when told to close, so
+ * a dialog first shows itself closed for as long as its exit takes and then tells them.
+ */
+export function useGentleClose(open: boolean, onOpenChange: (open: boolean) => void, ms: number): [shown: boolean, close: () => Promise<void>] {
+  const [leaving, setLeaving] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const close = async () => {
+    if (!still() && "getAnimations" in Element.prototype) {
+      setLeaving(true);
+      await new Promise((next) => (timer.current = setTimeout(next, ms)));
+      setLeaving(false);
+    }
+    onOpenChange(false);
+  };
+  return [open && !leaving, close];
+}
+
 interface GlideProps {
   /** The positioned box the highlight moves in; the items in it are `relative`, to sit above. */
   box: RefObject<HTMLElement | null>;
@@ -17,19 +45,19 @@ interface GlideProps {
   selector: string;
   /** The choice the box shows: the highlight follows when it changes. */
   on?: string;
-  /** Follow this attribute of the items instead of `on` (a menu's highlighted row). It moves
-   * under a pointer and jumps for the keyboard, where a slide would lag behind the keys. */
+  /** Follow this attribute of the items instead of `on` (a menu's highlighted row). */
   watch?: string;
   className: string;
 }
 
-/** The highlight of a set of choices: one element that slides to the chosen item. */
+/** The highlight of a set of choices: one element that slides to the chosen item under a
+ * pointer, and is simply there for the keyboard. */
 export function Glide({ box, selector, on, watch, className }: GlideProps) {
   const mark = useRef<HTMLSpanElement>(null);
   const last = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
-  const pointer = useRef(false);
 
-  const place = (slide: boolean) => {
+  const place = (follow: boolean) => {
+    const slide = follow && pointer;
     const element = mark.current;
     const item = box.current?.querySelector<HTMLElement>(selector);
     if (!element) return;
@@ -59,25 +87,19 @@ export function Glide({ box, selector, on, watch, className }: GlideProps) {
     sizes.observe(element);
     for (const item of element.children) if (item !== mark.current) sizes.observe(item);
     if (!watch) return () => sizes.disconnect();
-    const byPointer = () => (pointer.current = true);
-    const byKey = () => (pointer.current = false);
-    element.addEventListener("pointermove", byPointer, { capture: true, passive: true });
-    element.addEventListener("keydown", byKey, true);
-    const marks = new MutationObserver(() => place(pointer.current));
+    const marks = new MutationObserver(() => place(true));
     marks.observe(element, { attributes: true, attributeFilter: [watch], subtree: true });
     place(false);
     return () => {
       sizes.disconnect();
       marks.disconnect();
-      element.removeEventListener("pointermove", byPointer, true);
-      element.removeEventListener("keydown", byKey, true);
     };
   }, [watch]);
 
   return <span ref={mark} hidden aria-hidden="true" className={cx("pointer-events-none absolute top-0 left-0 origin-top-left", className)} />;
 }
 
-const ROLL_MS = 320;
+const ROLL_MS = 260;
 const isDigit = (char: string | undefined) => char !== undefined && char >= "0" && char <= "9";
 
 /** A headline figure whose changed digits roll to the new ones, up when it grew. At rest it is
@@ -132,7 +154,8 @@ export function Live({ value, children }: { value: number | string | undefined; 
 
 const LEAVE_MS = 220;
 
-/** A list that keeps an item for a moment after it has gone, so it can fold away. */
+/** A list that keeps an item for a moment after it has gone, so it can fold away.
+ * `items` comes from props or state: an array built in the same render would never settle. */
 export function useLeaving<T>(items: readonly T[], idOf: (item: T) => string): { item: T; leaving: boolean }[] {
   const [held, setHeld] = useState<{ source: readonly T[]; rows: { item: T; leaving: boolean }[] }>(() => ({ source: items, rows: items.map((item) => ({ item, leaving: false })) }));
   let rows = held.rows;
