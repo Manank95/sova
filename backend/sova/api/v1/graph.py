@@ -82,6 +82,7 @@ from sqlalchemy.orm import Session
 from sova.api.v1 import calls as call_views
 from sova.api.v1 import news as news_views
 from sova.api.v1 import search as search_views
+from sova.api.v1 import wording
 from sova.api.v1.access import NO_INTELLIGENCE, Principal, visible_before
 from sova.api.v1.schemas import (
     ChainRef,
@@ -944,9 +945,8 @@ class Reader:
             if dated and not in_range:
                 continue
             status = call_views.seen_status(pred, cutoff)
-            label = (
-                f"{symbol or pred.market or '?'} {pred.direction} · {float(pred.confidence):.2f}"
-            )
+            stated = wording.chance(str(pred.confidence))
+            label = f"{symbol or pred.market or '?'} {pred.direction}, {stated}"
             out[("prediction", pred.id)] = Info(
                 key=("prediction", pred.id),
                 label=label,

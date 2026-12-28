@@ -17,9 +17,10 @@ export function accuracyWords(accuracy: number): string {
   return "worse than guessing";
 }
 
-const pct = (value: number) => {
+/** Points on the scale, never "%": beside "74% came true" it was read as a second hit rate. */
+const points = (value: number) => {
   const whole = Math.round(value);
-  return `${whole > 0 ? "+" : whole < 0 ? "\u2212" : ""}${Math.abs(whole)}%`;
+  return `${whole > 0 ? "+" : whole < 0 ? "\u2212" : ""}${Math.abs(whole)}`;
 };
 
 interface AccuracyProps {
@@ -43,12 +44,12 @@ export function Accuracy({ brier, reference = COIN_FLIP, baselines = [], subject
   const value = accuracyOf(brier, reference);
   const at = (score: number) => 50 + Math.max(-50, Math.min(50, score / 2));
   const words = accuracyWords(value);
-  const exact = [`Brier score ${brier.toFixed(3)} (lower is better; always saying 50% scores ${reference.toFixed(2)})`, ...baselines.map((rule) => `${rule.label}: ${rule.brier.toFixed(3)}, or ${pct(accuracyOf(rule.brier, reference))} here`)];
+  const exact = [`Brier score ${brier.toFixed(3)} (lower is better; always saying 50% scores ${reference.toFixed(2)})`, ...baselines.map((rule) => `${rule.label}: ${rule.brier.toFixed(3)}, or ${points(accuracyOf(rule.brier, reference))} here`)];
   return (
     <Tooltip content={exact.map((line) => <span key={line} className="block">{line}</span>)}>
-      <span tabIndex={0} role="img" aria-label={`${subject}: ${pct(value)} against a coin flip, ${words}. ${exact.join(". ")}`} className="block w-full max-w-52 min-w-28">
+      <span tabIndex={0} role="img" aria-label={`${subject}: ${points(value)} against a coin flip, ${words}. ${exact.join(". ")}`} className="block w-full max-w-52 min-w-28">
         <span className="flex items-baseline justify-between gap-2">
-          <span className="font-data font-semibold">{pct(value)}</span>
+          <span className="font-data font-semibold">{points(value)}</span>
           {!compact && <span className="truncate text-meta text-muted">{words}</span>}
         </span>
         <span className="relative mt-1 block h-1.5 bg-line">

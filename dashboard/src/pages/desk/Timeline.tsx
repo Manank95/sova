@@ -17,20 +17,11 @@ const KIND: Partial<Record<ActivityKind, { word: string; tone: Tone; shape: DotS
   "prediction.scored": { word: "scored", tone: "info", shape: "partial" },
 };
 
-/** A scored call's title ends with its Brier score, which means nothing at a glance: it moves
- * to the tooltip. */
-const BRIER = /, Brier ([\d.]+)$/;
-
-/** A fill price carries every digit the simulator kept; two decimals say it from 1 up. */
-const PRICE = /( at )([1-9]\d*\.\d{3,})/;
-
 function Entry({ item }: { item: ActivityItem }) {
   const me = useMe();
   const chain = useChainParam();
   const kind = KIND[item.kind] ?? { word: item.kind, tone: "neutral" as const, shape: "idle" as const };
   const target = me.sections.includes("positions") ? chainRefOf(item.refs) : null;
-  const brier = item.kind === "prediction.scored" ? BRIER.exec(item.title)?.[1] : undefined;
-  const title = (brier ? item.title.replace(BRIER, "") : item.title).replace(PRICE, (_, at: string, price: string) => `${at}${Number(price).toFixed(2)}`);
   const flagId = `activity-flag-${item.id}`;
   const body = (
     <>
@@ -38,8 +29,8 @@ function Entry({ item }: { item: ActivityItem }) {
         <StatusDot tone={kind.tone} shape={kind.shape} label={kind.word} />
       </span>
       {/* Plain text: a title can quote a fetched headline; a flagged one carries the flag. */}
-      <span title={brier && `Brier score ${brier}, 0 is perfect`} className="line-clamp-2 text-ui [overflow-wrap:anywhere]">
-        <Untrusted>{title}</Untrusted>
+      <span className="line-clamp-2 text-ui [overflow-wrap:anywhere]">
+        <Untrusted>{item.title}</Untrusted>
         {item.needs_human_review && (
           <>
             {" "}
@@ -58,7 +49,7 @@ function Entry({ item }: { item: ActivityItem }) {
     // The line runs from this event's mark to the next one's: one thread down the day.
     <li className="relative after:absolute after:top-[calc(var(--sv-item)+20px)] after:-bottom-item after:left-[calc(var(--sv-pad)+4.5px)] after:w-px after:bg-line last:after:hidden">
       {target ? (
-        <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${title}. Show the audit chain`} aria-describedby={item.needs_human_review ? flagId : undefined} className={`${grid} hover:bg-raised`}>
+        <button type="button" onClick={() => chain.open(target.kind, target.id)} aria-label={`${item.title}. Show the audit chain`} aria-describedby={item.needs_human_review ? flagId : undefined} className={`${grid} hover:bg-raised`}>
           {body}
         </button>
       ) : (

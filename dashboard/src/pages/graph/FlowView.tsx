@@ -20,14 +20,11 @@ const STEP = ROW + GAP;
 /** Up to this many rows a short column sits in the middle of the tallest; past it, at the top. */
 const CENTRED = 8;
 
-/** "HYG down · 0.60" is how the graph names a call: the figure is its stated chance. */
-const CHANCE = / · (0\.\d+|1\.0+)$/;
+/** "HYG down, 60% likely" is how the graph names a call: here the chance has its own line. */
+const CHANCE = /, (\d+% likely)$/;
 
 function under(node: GraphNode, flow: Flow): string {
-  if (node.type === "prediction") {
-    const chance = CHANCE.exec(node.label)?.[1];
-    return chance ? `${Math.round(Number(chance) * 100)}% likely` : "";
-  }
+  if (node.type === "prediction") return CHANCE.exec(node.label)?.[1] ?? "";
   if (node.type === "event") return node.time ? formatShortStamp(node.time) : "";
   const stories = new Set(flow.columns.find((column) => column.type === "event")?.nodes.map((entry) => entry.key));
   const n = flow.links.filter((link) => (link.from === node.key && stories.has(link.to)) || (link.to === node.key && stories.has(link.from))).length;

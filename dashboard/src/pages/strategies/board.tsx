@@ -149,7 +149,7 @@ function Details({ row }: { row: StrategyRow }) {
         </Fact>
         <Fact label="Calls">{calls ? `${calls.scored} scored${calls.hit_rate !== null ? `, ${formatPct(calls.hit_rate * 100, 0)} came true` : ""}` : "none scored"}</Fact>
         {calls && (
-          <Fact label="Accuracy of its calls">
+          <Fact label="Edge over guessing">
             <Accuracy brier={calls.brier} subject={strategyTitle(row.name, row.key)} />
           </Fact>
         )}

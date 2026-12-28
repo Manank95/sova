@@ -60,7 +60,7 @@ DisplayMode = Literal["night", "day"]
 DisplayPalette = Literal["sova", "geist", "once", "carbon", "stone"]
 DisplayFont = Literal["plex", "geist", "system"]
 DisplayRadius = Literal["sharp", "soft"]
-DisplayDensity = Literal["comfortable", "compact", "tight"]
+DisplayDensity = Literal["compact", "tight"]
 # The ticker is gone from the dashboard, which always sends "off"; "on" stays valid for rows
 # saved before that.
 DisplayTicker = Literal["on", "off"]
@@ -737,7 +737,8 @@ class DecisionRow(BaseModel):
     status: str
     quantity: str | None
     notional: Money
-    reason: str  # blank for a hide-amounts viewer
+    reason: str  # in plain words (wording.py); blank for a hide-amounts viewer
+    recorded_reason: str = ""  # as the strategy wrote it; blank likewise
     risk_checks: list[RiskCheckOut]
     failed_checks: list[str] = Field(default_factory=list)
     decided_by: str
@@ -777,9 +778,21 @@ class CalibrationBin(BaseModel):
     observed: float
 
 
+class CallsAndTrades(BaseModel):
+    """What became of a strategy's scored calls: a call can come true and its trade lose."""
+
+    traded: int
+    traded_came_true: int
+    made_money: int  # traded calls whose closed positions made money together
+    not_traded: int
+    not_traded_came_true: int
+
+
 class StrategyCalls(BaseModel):
     key: str
     stats: CallStats | None
+    agent_stats: CallStats | None = None
+    trades: CallsAndTrades | None = None  # None: no call of its own was traded, or no access
     mean_confidence: float | None
     calibration: list[CalibrationBin]
     items: list[PredictionRow]

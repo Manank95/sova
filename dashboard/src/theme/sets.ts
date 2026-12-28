@@ -32,8 +32,7 @@ export const RADII = [
 ] as const satisfies readonly Choice<string>[];
 
 export const DENSITIES = [
-  { value: "comfortable", label: "Comfortable", note: "More room per row" },
-  { value: "compact", label: "Compact", note: "More rows on screen" },
+  { value: "compact", label: "Compact", note: "Room around each row" },
   { value: "tight", label: "Tight", note: "The most on screen, smaller figures" },
 ] as const satisfies readonly Choice<string>[];
 
@@ -55,7 +54,7 @@ export const DEFAULT_THEME: Theme = {
   palette: "geist",
   font: "plex",
   radius: "sharp",
-  density: "comfortable",
+  density: "compact",
   ticker: "off",
 };
 

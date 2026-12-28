@@ -47,7 +47,7 @@ const MiniCorner = ({ radius }: { radius: string }) => (
   </span>
 );
 
-const MINI_ROWS: Record<string, { n: number; height: string }> = { comfortable: { n: 3, height: "h-3.5" }, compact: { n: 4, height: "h-2.5" }, tight: { n: 6, height: "h-1.75" } };
+const MINI_ROWS: Record<string, { n: number; height: string }> = { compact: { n: 4, height: "h-2.5" }, tight: { n: 6, height: "h-1.75" } };
 const MiniRows = ({ density }: { density: string }) => (
   <span aria-hidden="true" className="flex h-12 flex-col justify-center">
     {Array.from({ length: MINI_ROWS[density]?.n ?? 3 }, (_, row) => (

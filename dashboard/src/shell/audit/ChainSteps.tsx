@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import type { AuditChain, ChainSignal, DecisionRow, FillRow, LotRow, OrderRow, PredictionRow } from "../../api/types";
 import { formatPct, formatPrice, formatQuantity, formatStamp, humanize } from "../../lib/format";
-import { Icon, MoneyText, StatusDot, Untrusted } from "../../ui";
+import { Disclosure, Icon, MoneyText, StatusDot, Untrusted } from "../../ui";
 import { InjectionFlag } from "../../pages/news/marks";
 import { outOf100 } from "../../pages/news/words";
 import { RiskChecks } from "../../pages/shared/RiskChecks";
@@ -107,6 +107,11 @@ function Decision({ row }: { row: DecisionRow }) {
         <span className="uppercase">{row.action}</span> <SymbolLink symbol={row.symbol} exchange={row.exchange} /> {row.status} by {humanize(row.decided_by)}
       </p>
       {row.reason && <p className="m-0 text-ui break-words text-muted">{row.reason}</p>}
+      {row.recorded_reason && row.recorded_reason !== row.reason && (
+        <Disclosure summary="As the strategy recorded it">
+          <p className="m-0 font-data text-data break-words text-muted">{row.recorded_reason}</p>
+        </Disclosure>
+      )}
       <Facts>
         <StrategyLink strategy={row.strategy} />, {qty(row.quantity)}, notional <MoneyText value={row.notional} />, {formatStamp(row.created_at)}
       </Facts>

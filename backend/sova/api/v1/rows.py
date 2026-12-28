@@ -21,6 +21,7 @@ from typing import Any
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
+from sova.api.v1 import wording
 from sova.api.v1.access import Principal, free_text, money, price, qty
 from sova.api.v1.schemas import (
     DecisionPage,
@@ -332,7 +333,8 @@ def _decision_rows(session: Session, p: Principal, rows: list) -> list[DecisionR
                 status=d.status,
                 quantity=qty(p, d.quantity),
                 notional=money(p, d.notional, inst.currency),
-                reason=free_text(p, d.reason),
+                reason=free_text(p, wording.reason(d.reason)),
+                recorded_reason=free_text(p, d.reason),
                 risk_checks=[
                     RiskCheckOut(
                         check=str(c.get("check", "?")),

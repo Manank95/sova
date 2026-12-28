@@ -2,7 +2,7 @@ import {
   ArrowDown, ArrowUp, ArrowUpRight, Bell, Bot, BookOpen, Briefcase, Calendar, CandlestickChart, Check, ChevronDown, ChevronLeft,
   ChevronRight, ChevronsUpDown, CircleAlert, CircleHelp, CirclePause, Clock, Coins, Crosshair, Ellipsis, Expand, ExternalLink, Eye, FileText,
   Filter, Flag, Flame, Gauge, Globe, History, Inbox, Info, LayoutDashboard, Link2, List, Lock, LocateFixed, LogOut, MessageSquare, Minus, Moon, Newspaper,
-  OctagonX, Palette, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Printer, Radar, RotateCcw, Scale, Search, Send, Settings, ShieldCheck,
+  OctagonX, Palette, PanelLeftClose, PanelLeftOpen, Pause, Play, Plus, Printer, RotateCcw, Scale, Search, Send, Settings, ShieldCheck,
   SlidersHorizontal, Sparkles, Sun, Table2, Target, TrendingUp, TriangleAlert, User, Users, Waypoints, Workflow, X, Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -13,7 +13,7 @@ const ICONS = {
   desk: LayoutDashboard,
   strategies: Workflow,
   portfolio: Briefcase,
-  intelligence: Radar,
+  intelligence: Sparkles,
   calls: Target,
   themes: Flame,
   news: Newspaper,

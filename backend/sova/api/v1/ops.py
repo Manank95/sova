@@ -25,7 +25,7 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 import sova
-from sova.api.v1 import activity, rows
+from sova.api.v1 import activity, rows, wording
 from sova.api.v1.schemas import (
     AuditLogPage,
     AuditLogRow,
@@ -639,7 +639,7 @@ def data_quality(
                 n=int(r.get("n") or 0),
                 target=r.get("target"),
                 via=r.get("via"),
-                reason=_text(r.get("reason")),
+                reason=_text(wording.coverage(r.get("reason"))),
             )
             for r in cf.expression_coverage(session, days=COVERAGE_DAYS, now=now)[:QUALITY_ROWS]
         ]

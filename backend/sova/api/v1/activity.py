@@ -31,6 +31,7 @@ from decimal import Decimal
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from sova.api.v1 import wording
 from sova.api.v1.access import Principal, intelligence_delay
 from sova.api.v1.schemas import ActivityItem, ActivityPage, RunningJob
 from sova.models import (
@@ -176,15 +177,15 @@ def _predictions(
 ) -> list[ActivityItem]:
     """`cutoff` is the caller's plan delay as an instant: a score written after it is
     not visible, so a registered call's status reads as it stood then."""
-    from sova.api.v1.calls import seen_status
+    from sova.api.v1.calls import listed, seen_status
 
     out: list[ActivityItem] = []
     base = (
-        select(Prediction, Agent.key, Instrument.symbol, Strategy.key)
+        select(Prediction, Agent.name, Agent.key, Instrument.symbol, Strategy.key)
         .outerjoin(Agent, Agent.id == Prediction.agent_id)
         .outerjoin(Instrument, Instrument.id == Prediction.instrument_id)
         .outerjoin(Strategy, Strategy.id == Prediction.strategy_id)
-        .where(Prediction.mode == "live")
+        .where(Prediction.mode == "live", listed())
     )
     registered = base.where(Prediction.registered_at > since)
     scored = base.where(Prediction.scored_at > since)
@@ -195,7 +196,7 @@ def _predictions(
     # (call_follower) acts on other agents' calls; which one it will follow is decided at
     # its next run, so that link is not knowable here and its page refetches on its own
     # decision items instead.
-    for pred, agent, symbol, strategy in session.execute(
+    for pred, name, agent, symbol, strategy in session.execute(
         _ordered(registered, Prediction.registered_at, newest)
     ):
         out.append(
@@ -204,9 +205,9 @@ def _predictions(
                 shift,
                 id=f"prediction.registered:{pred.id}",
                 kind="prediction.registered",
-                title=f"{agent or 'unknown'} called {symbol or pred.market or '—'} "
-                f"{pred.direction} at {float(pred.confidence):.2f}",
-                detail=_clip(pred.claim),
+                title=f"{wording.title_of(name, agent)}: {symbol or pred.market or '—'} "
+                f"{pred.direction}, {wording.chance(str(pred.confidence))}",
+                detail=_clip(wording.claim(pred.claim)),
                 status=seen_status(pred, cutoff),
                 symbol=symbol,
                 market=pred.market,
@@ -215,21 +216,21 @@ def _predictions(
                 topics=["calls"] + ([f"strategy:{strategy}"] if strategy else []),
             )
         )
-    for pred, agent, symbol, strategy in session.execute(
+    for pred, name, agent, symbol, strategy in session.execute(
         _ordered(scored, Prediction.scored_at, newest)
     ):
         hit = (pred.outcome or {}).get("hit")
         verdict = "hit" if hit else ("unscorable" if pred.status != "scored" else "miss")
-        brier = f", Brier {float(pred.brier):.3f}" if pred.brier is not None else ""
+        said = {"hit": "was right", "miss": "was wrong"}.get(verdict, "could not be checked")
         out.append(
             _item(
                 pred.scored_at,
                 shift,
                 id=f"prediction.scored:{pred.id}",
                 kind="prediction.scored",
-                title=f"{agent or 'unknown'} {symbol or pred.market or '—'} "
-                f"{pred.direction}: {verdict}{brier}",
-                detail=_clip(pred.claim),
+                title=f"{wording.title_of(name, agent)} {said}: {symbol or pred.market or '—'} "
+                f"{pred.direction}",
+                detail=_clip(wording.claim(pred.claim)),
                 status=verdict,
                 symbol=symbol,
                 market=pred.market,
@@ -251,7 +252,7 @@ def _decisions(
     hide_amounts: bool,
 ) -> list[ActivityItem]:
     stmt = (
-        select(Decision, Instrument.symbol, Strategy.key)
+        select(Decision, Instrument.symbol, Strategy.key, Strategy.name)
         .join(Instrument, Instrument.id == Decision.instrument_id)
         .outerjoin(Signal, Signal.id == Decision.signal_id)
         .outerjoin(Strategy, Strategy.id == Signal.strategy_id)
@@ -264,12 +265,12 @@ def _decisions(
     if until is not None:
         stmt = stmt.where(Decision.created_at <= until)
     out: list[ActivityItem] = []
-    for d, symbol, strategy in session.execute(_ordered(stmt, Decision.created_at, newest)):
+    for d, symbol, strategy, name in session.execute(_ordered(stmt, Decision.created_at, newest)):
         failed = [c.get("check", "?") for c in (d.risk_checks or []) if not c.get("passed", True)]
-        verdict = "rejected" if d.status == "rejected" else "approved"
-        title = f"{strategy or 'manual'}: {d.action.upper()} {symbol} {verdict}"
+        verdict = "refused" if d.status == "rejected" else "approved"
+        title = f"{wording.title_of(name, strategy)}: {d.action} {symbol}, {verdict}"
         if failed:
-            title += f" ({', '.join(failed)})"
+            title += f" because {wording.refusals(failed)}"
         out.append(
             _item(
                 d.created_at,
@@ -277,7 +278,7 @@ def _decisions(
                 kind="decision.rejected" if d.status == "rejected" else "decision.approved",
                 title=title,
                 # The reason quotes notional and sizing; a hide-amounts viewer gets none of it.
-                detail="" if hide_amounts else _clip(d.reason),
+                detail="" if hide_amounts else _clip(wording.reason(d.reason)),
                 status=d.status,
                 strategy=strategy,
                 symbol=symbol,
@@ -298,13 +299,13 @@ def _orders_and_fills(
 ) -> list[ActivityItem]:
     out: list[ActivityItem] = []
     orders = (
-        select(Order, Instrument.symbol, Strategy.key)
+        select(Order, Instrument.symbol, Strategy.key, Strategy.name)
         .join(Instrument, Instrument.id == Order.instrument_id)
         .outerjoin(Strategy, Strategy.id == Order.strategy_id)
         .where(Order.placed_at > since, Order.portfolio_id.in_(portfolio_ids))
     )
     fills = (
-        select(Fill, Order, Instrument.symbol, Instrument.currency, Strategy.key)
+        select(Fill, Order, Instrument.symbol, Instrument.currency, Strategy.key, Strategy.name)
         .join(Order, Order.id == Fill.order_id)
         .join(Instrument, Instrument.id == Order.instrument_id)
         .outerjoin(Strategy, Strategy.id == Order.strategy_id)
@@ -313,15 +314,15 @@ def _orders_and_fills(
     if until is not None:
         orders = orders.where(Order.placed_at <= until)
         fills = fills.where(Fill.filled_at <= until)
-    for o, symbol, strategy in session.execute(_ordered(orders, Order.placed_at, newest)):
+    for o, symbol, strategy, name in session.execute(_ordered(orders, Order.placed_at, newest)):
         size = "" if hide_amounts else f" {_qty(o.quantity)}"
         out.append(
             _item(
                 o.placed_at,
                 id=f"order:{o.id}",
                 kind="order.placed",
-                title=f"{strategy or 'manual'}: {o.side.upper()}{size} {symbol} order placed",
-                detail=o.order_type,
+                title=f"{wording.title_of(name, strategy)}: order to {o.side}{size} {symbol} sent",
+                detail="" if o.order_type == "market" else f"{o.order_type} order",
                 status=o.status,
                 strategy=strategy,
                 symbol=symbol,
@@ -329,7 +330,7 @@ def _orders_and_fills(
                 topics=["portfolio"] + ([f"strategy:{strategy}"] if strategy else []),
             )
         )
-    for f, o, symbol, currency, strategy in session.execute(
+    for f, o, symbol, currency, strategy, name in session.execute(
         _ordered(fills, Fill.filled_at, newest)
     ):
         size = "" if hide_amounts else f" {_qty(f.quantity)}"
@@ -338,8 +339,9 @@ def _orders_and_fills(
                 f.filled_at,
                 id=f"fill:{f.id}",
                 kind="fill",
-                title=f"{strategy or 'manual'}: {o.side.upper()}{size} {symbol} "
-                f"filled at {_qty(f.price)} {currency}",
+                title=f"{wording.title_of(name, strategy)}: "
+                f"{'bought' if o.side == 'buy' else 'sold'}{size} {symbol} "
+                f"at {wording.number(str(f.price))} {currency}",
                 status="filled",
                 strategy=strategy,
                 symbol=symbol,
@@ -518,7 +520,7 @@ def _events(
                 shift,
                 id=f"event.triaged:{e.id}",
                 kind="event.triaged",
-                title=f"News triaged at {float(e.importance):.2f} ({e.event_type})"
+                title=f"News scored {float(e.importance) * 100:.0f} of 100"
                 + (" - flagged for review" if flagged else ""),
                 detail=_clip(e.title),
                 status="needs_human_review" if flagged else "triaged",
@@ -572,13 +574,12 @@ def _themes(
     rows = session.execute(stmt).all()
     titles = theme_titles(session, [(t.id, t.title, t.last_analysed_at) for t in rows], cutoff)
     for t in rows:
-        ref = f"T-{str(t.id)[:8]}"
         attrs = t.attrs or {}
         into = attrs.get("merged_into")
         for what, at, title, status in (
-            ("analysed", t.last_analysed_at, f"Theme {ref} analysed: {t.stage or 'unrated'}", None),
-            ("reactivated", _stamp(attrs.get("reactivated_at")), f"Theme {ref} re-activated", None),
-            ("merged", _stamp(attrs.get("merged_at")), f"Theme {ref} merged into {into}", "merged"),
+            ("analysed", t.last_analysed_at, f"Theme reviewed: {t.stage or 'not rated'}", None),
+            ("reactivated", _stamp(attrs.get("reactivated_at")), "Theme is active again", None),
+            ("merged", _stamp(attrs.get("merged_at")), f"Theme merged into {into}", "merged"),
         ):
             if at is None or at <= since or (until is not None and at > until):
                 continue

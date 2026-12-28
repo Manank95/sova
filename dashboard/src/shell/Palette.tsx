@@ -47,7 +47,7 @@ const KIND_ICON: Partial<Record<SearchKind, IconName>> = {
 const DISPLAY_AXES = [
   { axis: "palette", word: "Palette", keywords: ["colour", "color", "theme", "display"] },
   { axis: "font", word: "Fonts", keywords: ["font", "typeface", "type", "display"] },
-  { axis: "density", word: "Density", keywords: ["rows", "spacing", "compact", "comfortable", "display"] },
+  { axis: "density", word: "Density", keywords: ["rows", "spacing", "compact", "tight", "display"] },
 ] as const satisfies readonly { axis: keyof Theme; word: string; keywords: string[] }[];
 
 const INTEL_WORDS: Record<IntelPage["id"], string[]> = {

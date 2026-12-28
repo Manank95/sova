@@ -62,7 +62,7 @@ function Versions({ skill }: { skill: SkillRow }) {
     { id: "status", header: "Status", cell: (row) => <Badge tone={STATUS_TONE[row.status]}>{STATUS_WORD[row.status]}</Badge> },
     { id: "origin", header: "Origin", cell: (row) => originWords(row.origin) },
     { id: "scored", header: "Scored calls", align: "right", cell: (row) => row.scored },
-    { id: "brier", header: "Accuracy", help: GLOSSARY.accuracy.text, width: "w-48", cell: (row) => <Accuracy brier={row.brier} subject={`${skill.key} v${row.version}`} /> },
+    { id: "brier", header: "Edge over guessing", help: GLOSSARY.accuracy.text, width: "w-48", cell: (row) => <Accuracy brier={row.brier} subject={`${skill.key} v${row.version}`} /> },
     { id: "when", header: "Made", cell: (row) => formatStamp(row.created_at) },
   ];
   return <DataTable label={`Versions of ${skill.key}`} columns={columns} rows={data.items} rowKey={(row) => row.id} />;

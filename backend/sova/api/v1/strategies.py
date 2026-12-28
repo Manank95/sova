@@ -50,8 +50,10 @@ from sova.models import (
     Agent,
     AuditLog,
     Backtest,
+    Decision,
     Fill,
     Instrument,
+    Lot,
     Order,
     Portfolio,
     Prediction,
@@ -439,6 +441,45 @@ def prediction_rows(
     ]
 
 
+def _calls_and_trades(session: Session, s: Strategy, cutoff: datetime | None):
+    """The strategy's own scored calls against the closed positions bought on them."""
+    from sova.api.v1.schemas import CallsAndTrades
+
+    scored = select(Prediction.id, Prediction.outcome["hit"].astext == "true").where(
+        Prediction.strategy_id == s.id, Prediction.mode == "live", Prediction.status == "scored"
+    )
+    if cutoff is not None:
+        scored = scored.where(Prediction.scored_at <= cutoff)
+    came_true = {ident: bool(hit) for ident, hit in session.execute(scored)}
+    results = dict(
+        session.execute(
+            select(Signal.prediction_id, func.sum(Lot.realized_pnl))
+            .join(Decision, Decision.signal_id == Signal.id)
+            .join(Order, Order.decision_id == Decision.id)
+            .join(Fill, Fill.order_id == Order.id)
+            .join(Lot, Lot.open_fill_id == Fill.id)
+            .where(Signal.strategy_id == s.id, Lot.closed_at.is_not(None))
+            .group_by(Signal.prediction_id)
+        ).all()
+    )
+    traded = [ident for ident in came_true if ident in results]
+    if not traded:
+        return None
+    return CallsAndTrades(
+        traded=len(traded),
+        traded_came_true=sum(came_true[i] for i in traded),
+        made_money=sum(results[i] > 0 for i in traded),
+        not_traded=len(came_true) - len(traded),
+        not_traded_came_true=sum(hit for i, hit in came_true.items() if i not in results),
+    )
+
+
+def _call_stats(key: str, row: dict | None) -> CallStats | None:
+    if row is None:
+        return None
+    return CallStats(agent=key, scored=row["n"], hit_rate=row["hit_rate"], brier=row["mean_brier"])
+
+
 def calls(
     session: Session,
     key: str,
@@ -479,12 +520,20 @@ def calls(
         ),
         None,
     )
+    whole = next(
+        (
+            r
+            for r in calibration_table(session, group_by="agent", as_of=cutoff)
+            if stats and r["agent"] == s.key and r["n"] > stats["n"]
+        ),
+        None,
+    )
     return StrategyCalls(
         key=s.key,
-        stats=CallStats(
-            agent=s.key, scored=stats["n"], hit_rate=stats["hit_rate"], brier=stats["mean_brier"]
-        )
-        if stats
+        stats=_call_stats(s.key, stats),
+        agent_stats=_call_stats(s.key, whole),
+        trades=_calls_and_trades(session, s, cutoff)
+        if p is None or p.can_see("positions")
         else None,
         mean_confidence=stats["mean_confidence"] if stats else None,
         calibration=[CalibrationBin(**b) for b in stats["reliability"]] if stats else [],

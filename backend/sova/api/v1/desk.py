@@ -5,12 +5,14 @@ engine and the allocator already share (sova.execution.portfolio), never recompu
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from sova.api.v1 import wording
 from sova.api.v1.access import Principal, free_text, ledger_text, money, visible_before
 from sova.api.v1.schemas import (
     AttentionItem,
@@ -436,6 +438,16 @@ def _past_horizon(session: Session, p: Principal, now: datetime) -> list[Attenti
     ]
 
 
+def _holidays_title(detail: str) -> str:
+    """The doctor's "XBOM (NSE) holidays are recorded only through 2026-12-31 (3 days left)"."""
+    known = r"\w+ \((\w+)\) holidays are recorded only through (\S+?)(?: \((-?\d+) days|:)"
+    m = re.match(known, detail)
+    if m is None:
+        return detail[:200]
+    left = f" ({m[3]} {'day' if m[3] == '1' else 'days'} left)" if m[3] else ""
+    return f"{m[1]} holidays are known only until {wording.day(m[2])}{left}"
+
+
 def _calendar_coverage(settings: Settings, now: datetime) -> list[AttentionItem]:
     """The doctor's `calendar` row: a precomputed exchange calendar that ends soon, after
     which every weekday counts as a session (lessons/0024)."""
@@ -447,7 +459,11 @@ def _calendar_coverage(settings: Settings, now: datetime) -> list[AttentionItem]
         return []
     return [
         AttentionItem(
-            severity="warn", kind="calendar.coverage", title=c.detail[:200], detail=c.hint
+            severity="warn",
+            kind="calendar.coverage",
+            title=_holidays_title(c.detail),
+            detail="After that a holiday would count as a trading day. Add the new year's list "
+            "to holidays.yaml (the steps are in the file).",
         )
         for c in checks
         if c.status == doctor.WARN
@@ -508,8 +524,8 @@ def _spend_and_keys(session: Session, settings: Settings, now: datetime) -> list
                     kind="llm.key_expiry",
                     title="Anthropic API key has expired"
                     if days < 0
-                    else f"Anthropic API key expires in {days} day(s)",
-                    detail="Chat falls back to the Bedrock backup after that (ledger B66).",
+                    else f"Anthropic API key expires in {days} {'day' if days == 1 else 'days'}",
+                    detail="Chat uses its backup model after that. Renew it in the Claude Console.",
                 )
             )
     return out

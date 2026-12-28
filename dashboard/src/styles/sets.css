@@ -27,15 +27,6 @@
 
 /* Density */
 :root,
-[data-density="comfortable"] {
-  --sv-row-h: 40px;
-  --sv-control-h: 36px;
-  --sv-pad: calc(16px + var(--sv-corner-pad));
-  --sv-gap: 16px;
-  --sv-item: 12px;
-  --sv-cell: 8px;
-  --sv-head: 12px;
-}
 [data-density="compact"] {
   --sv-row-h: 32px;
   --sv-control-h: 32px;
@@ -45,7 +36,6 @@
   --sv-cell: 8px;
   --sv-head: 12px;
 }
-/* On trial beside compact (ledger B83): the owner compares the two and one of them goes. */
 [data-density="tight"] {
   --sv-row-h: 28px;
   --sv-control-h: 30px;

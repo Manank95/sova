@@ -87,6 +87,7 @@ function Tiles({ detail }: { detail: StrategyDetail }) {
         sub={
           <>
             <Pct value={pnl.return_on_bucket_pct} signed /> on its money
+            {detail.positions_open === 0 && (evidence.closed_lots ?? 0) > 0 && `, all from ${plural(evidence.closed_lots!, "closed trade", "closed trades")}`}
             {detail.day_pnl && (
               <>
                 , today <MoneyText value={detail.day_pnl} signed />
@@ -125,7 +126,7 @@ function Tiles({ detail }: { detail: StrategyDetail }) {
         </StatTile>
       )}
       {evidence.brier !== null && (
-        <StatTile label="Accuracy of its calls" term="accuracy" sub={`${plural(evidence.scored_calls ?? 0, "call", "calls")} scored`}>
+        <StatTile label="Edge over guessing" term="accuracy" sub={`from ${plural(evidence.scored_calls ?? 0, "scored call", "scored calls")}`}>
           <span className="block text-ui font-normal tracking-normal">
             <Accuracy brier={evidence.brier} subject={name} />
           </span>

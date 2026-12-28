@@ -225,8 +225,8 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
               {filters.by === "agent" ? "Forecaster" : filters.by === "strategy" ? "Strategy" : "Skill version"}
             </th>
             <th scope="col" className={cx(th, "w-56 text-left")}>
-              Accuracy
-              <Help about="Accuracy">{GLOSSARY.accuracy.text} The middle line of the bar is the coin flip; a white mark is a simple rule on the same calls.</Help>
+              Edge over guessing
+              <Help about="Edge over guessing">{GLOSSARY.accuracy.text} The middle line of the bar is the coin flip; a white mark is a simple rule on the same calls.</Help>
             </th>
             {!versions && (
               <th scope="col" className={cx(th, RULE_ONLY, "text-left")}>
