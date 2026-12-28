@@ -4,6 +4,11 @@ instruments:
   # US index ETFs + their 3x leveraged versions
   - {symbol: SPY,  exchange: ARCA,   asset_class: etf, currency: USD, name: SPDR S&P 500}
   - {symbol: QQQ,  exchange: NASDAQ, asset_class: etf, currency: USD, name: Invesco QQQ}
+  # Held by core_index and otherwise near-copies of SPY: kept out of the models' prompts.
+  - {symbol: VTI,  exchange: ARCA,   asset_class: etf, currency: USD, name: Vanguard Total Stock Market,
+     constraints: {display_only: true}}
+  - {symbol: VOO,  exchange: ARCA,   asset_class: etf, currency: USD, name: Vanguard S&P 500,
+     constraints: {display_only: true}}
   - {symbol: IWM,  exchange: ARCA,   asset_class: etf, currency: USD, name: iShares Russell 2000}
   - {symbol: TNA,  exchange: ARCA,   asset_class: etf, currency: USD, name: Direxion Small Cap Bull 3X,
      constraints: {leveraged: 3, direction: bull, underlying: IWM, max_holding_days: 1}}
@@ -271,6 +276,11 @@ instruments:
   - {symbol: ASTS, exchange: NASDAQ, asset_class: equity, currency: USD, name: AST SpaceMobile}
   - {symbol: RIVN, exchange: NASDAQ, asset_class: equity, currency: USD, name: Rivian Automotive}
   - {symbol: IONQ, exchange: NYSE,   asset_class: equity, currency: USD, name: IonQ}
+  # Quantum computing (owner, 2026-12-28): the fund and the two other listed pure plays. News
+  # and calls can name them, and the call follower trades a call on any of them.
+  - {symbol: QTUM, exchange: NASDAQ, asset_class: etf,    currency: USD, name: Defiance Quantum ETF}
+  - {symbol: RGTI, exchange: NASDAQ, asset_class: equity, currency: USD, name: Rigetti Computing}
+  - {symbol: QBTS, exchange: NYSE,   asset_class: equity, currency: USD, name: D-Wave Quantum}
   - {symbol: TEM,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Tempus AI}
   - {symbol: ALAB, exchange: NASDAQ, asset_class: equity, currency: USD, name: Astera Labs}
   # Unleveraged (-1x, daily reset) inverse ETFs: how the long-only book expresses a `down`

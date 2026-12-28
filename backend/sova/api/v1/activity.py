@@ -62,6 +62,7 @@ AUDIT_PREFIXES = (
     "strategy.flattened",
     "strategy.created",
     "allocation.",
+    "portfolio.reserve_changed",
     "risk_limit.",
     "user.",
     "order.cancelled",

@@ -138,7 +138,7 @@ def _section(title: str, lines: list[str]) -> list[str]:
 # through index, rates, FX and commodity proxies that are never entity-linked to a
 # headline (the first live swarms abstained with "no instruments in scope" on a Fed hike).
 PROXY_ASSET_CLASSES = ("etf", "index", "future", "forex", "crypto")
-MAX_SCOPE_INSTRUMENTS = 60
+MAX_SCOPE_INSTRUMENTS = 70
 CLOCK_MARKETS = ("US", "NSE", "CME_ENERGY", "FX", "CRYPTO")
 
 

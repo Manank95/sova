@@ -2,14 +2,14 @@
  * sentence from here, so a term means the same thing wherever it appears. */
 export const GLOSSARY = {
   accuracy: {
-    name: "Edge over guessing",
-    text: "How much better than a coin flip the stated chances were. 0 is no better than always saying 50%, +100 is always certain and always right, below 0 is worse than guessing. It is not the share that came true: a call that says 55% and comes true adds little. It is calculated from the Brier score, the average squared gap between the probability given and what happened.",
+    name: "Compared with guessing",
+    text: "Whether its stated chances were worth more than tossing a coin. The middle of the bar is a coin toss, further right is better, left is worse. Being right often is not enough: it also has to be sure when it is right and unsure when it is wrong. With fewer than 20 checked calls it is mostly luck, so no verdict is given.",
   },
   brier: {
     name: "Brier score",
     text: "The average squared gap between the probability given and what happened. 0 is perfect and 0.25 is what always saying 50% scores. Lower is better.",
   },
-  hitRate: { name: "Came true", text: "The share of scored calls where the predicted thing happened. A call given a 20% chance is expected to come true one time in five, so a low share is not a fault on its own." },
+  hitRate: { name: "Came true", text: "How many of the calls whose time is up turned out right. A call given a 20% chance should come true one time in five, so a low count is not a fault on its own." },
   baseline: { name: "Simple rule to beat", text: "A rule with no intelligence in it, such as \"tomorrow repeats today\". An agent is worth its cost only if it beats this." },
   target: { name: "Target", text: "The share of the whole book this strategy may invest, set by the owner." },
   effective: { name: "Adjusted target", text: "The target after the allocator moved it a little toward strategies that have done better, inside the owner's limits." },
@@ -19,7 +19,7 @@ export const GLOSSARY = {
   watchHitRate: { name: "Watch list hits", text: "Each theme lists things that should happen next if it is right. This is the share that did, of those whose time is up." },
   drawdown: { name: "Drawdown", text: "How far the value is below its own highest point so far." },
   sharpe: { name: "Sharpe ratio", text: "Return for the risk taken: average daily return over its variability, scaled to a year. Above 1 is good; below 0 lost money." },
-  turnover: { name: "Turnover", text: "Total value traded against the money it was measured on: the whole book, or one strategy's share. 100% means that money was traded once. It says how busy the trading was, not how good." },
+  turnover: { name: "Bought and sold", text: "Everything bought and sold in this period, added up. The same money can be traded many times, so this is often more than the strategy has. It says how busy the trading was, not how good." },
 } as const satisfies Record<string, { name: string; text: string }>;
 
 export type GlossaryKey = keyof typeof GLOSSARY;

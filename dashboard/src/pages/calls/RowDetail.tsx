@@ -3,7 +3,7 @@ import { explainError } from "../../api/errors";
 import { calibrationQuery, type ScoreboardFilters } from "../../api/intel";
 import type { ScoreboardRow } from "../../api/types";
 import { formatPct } from "../../lib/format";
-import { EmptyState, ErrorState, ReliabilityDiagram, SkeletonRows, Stat, Term } from "../../ui";
+import { countOf, EmptyState, ErrorState, ReliabilityDiagram, SkeletonRows, Stat, Term } from "../../ui";
 import { DelayNote } from "../intel/IntelFrame";
 import { Ledger } from "./Ledger";
 import { AGENT_LEDGER_COLUMNS } from "./ledgerColumns";
@@ -26,8 +26,7 @@ export function RowDetail({ filters, row, name }: { filters: ScoreboardFilters; 
         <>
           <DelayNote until={data.delayed_until} />
           <dl className="m-0 flex flex-wrap gap-x-10 gap-y-3">
-            <Stat label="Scored calls">{data.scored}</Stat>
-            <Stat label="Came true">{data.hit_rate === null ? none : formatPct(data.hit_rate * 100, 0)}</Stat>
+            <Stat label="Came true">{data.hit_rate === null ? none : countOf(data.hit_rate, data.scored)}</Stat>
             <Stat label="Average stated chance">{data.mean_confidence === null ? none : formatPct(data.mean_confidence * 100, 0)}</Stat>
             <Stat label="Brier score" sub={`0 is perfect, ${data.reference_brier.toFixed(2)} is always saying 50%`}>
               {data.brier === null ? none : data.brier.toFixed(3)}

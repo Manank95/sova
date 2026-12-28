@@ -74,6 +74,8 @@ class StrategyContext:
     is_open: Callable[[str], bool]  # market key -> open at `now`
     llm: LLMProvider | None
     session: Session
+    # the money this strategy may use at `now`: what `size_pct_of_bucket` is a share of
+    bucket: Callable[[], Decimal] = lambda: Decimal(0)
 
     def config(self, key: str, default: Any = None) -> Any:
         return self.strategy.config.get(key, default)

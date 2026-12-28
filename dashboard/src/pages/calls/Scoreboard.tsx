@@ -1,10 +1,9 @@
 import { Fragment, useState, type ReactNode } from "react";
 import type { ScoreboardFilters } from "../../api/intel";
 import type { BaselineStat, ScoreboardOut, ScoreboardRow } from "../../api/types";
-import { formatPct } from "../../lib/format";
 import { PHONE, useMediaQuery } from "../../lib/useMediaQuery";
 import { useMe } from "../../shell/MeContext";
-import { Accuracy, Badge, cx, GLOSSARY, Help, Icon, MoneyText, Tooltip } from "../../ui";
+import { Accuracy, Badge, countOf, cx, GLOSSARY, Help, Icon, MoneyText, Tooltip } from "../../ui";
 import { ruleName, useRowNames } from "./names";
 import { RowDetail } from "./RowDetail";
 import { againstText, followedWithheld, notFollowedText, pairedText } from "./scoreWords";
@@ -13,8 +12,6 @@ import { againstText, followedWithheld, notFollowedText, pairedText } from "./sc
  * tick and the opened row still have them. */
 const RULE_ONLY = "hidden @min-[72rem]:table-cell";
 const PAPER_ONLY = "hidden @min-[56rem]:table-cell";
-
-const none = <span className="text-muted">none</span>;
 
 const VERSION_WORD = { staged: "staged", active: "in force", retired: "retired", rejected: "rejected" } as const;
 
@@ -36,11 +33,11 @@ function Name({ row, name }: { row: ScoreboardRow; name: string }) {
 
 function Skill({ row, name, reference }: { row: ScoreboardRow; name: string; reference: number }) {
   const rules = (row.baselines ?? []).filter((rule): rule is typeof rule & { brier: number } => typeof rule.brier === "number");
-  return <Accuracy brier={row.brier} reference={reference} baselines={rules.map((rule) => ({ label: ruleName(rule.label), brier: rule.brier }))} subject={name} />;
+  return <Accuracy brier={row.brier} scored={row.scored} reference={reference} baselines={rules.map((rule) => ({ label: ruleName(rule.label), brier: rule.brier }))} subject={name} />;
 }
 
 /** The rule it does worst against; the others are in the row's detail. */
-function Against({ row, reference }: { row: ScoreboardRow; reference: number }) {
+function Against({ row }: { row: ScoreboardRow }) {
   const rules = row.baselines ?? [];
   if (rules.length === 0) return <span className="text-muted">{row.is_baseline ? "it is one" : "no rule set"}</span>;
   const gap = (rule: BaselineStat) => (rule.comparison === "paired" ? (rule.paired?.mean_diff ?? -Infinity) : -Infinity);
@@ -48,7 +45,7 @@ function Against({ row, reference }: { row: ScoreboardRow; reference: number }) 
   return (
     <Tooltip content={rules.map((rule) => <span key={rule.key} className="block">{`${ruleName(rule.label)}: ${pairedText(rule)}`}</span>)}>
       <span tabIndex={0} className="block max-w-72 min-w-44">
-        <span className="block">{againstText(hardest, reference)}</span>
+        <span className="block">{againstText(hardest)}</span>
         <span className="block truncate text-muted">
           {rules.length > 1 && `1 of ${rules.length}: `}
           {ruleName(hardest.label)}
@@ -72,13 +69,14 @@ function Followed({ row, by, delayed }: { row: ScoreboardRow; by: ScoreboardFilt
   );
 }
 
-/** How many calls were scored and are waiting, and how many of the scored ones were made with
+/** "21 of 30" came true, how many are waiting, and how many of the scored ones were made with
  * owner notes in the prompt (M4): a score that rests on notes is not the agent's own record. */
-function Scored({ row }: { row: ScoreboardRow }) {
+function CameTrue({ row }: { row: ScoreboardRow }) {
   const steered = row.steered_n ?? 0;
   return (
     <span className="flex flex-col whitespace-nowrap">
-      <span>{row.scored}</span>
+      <span>{row.hit_rate === null ? <span className="text-muted">none yet</span> : countOf(row.hit_rate, row.scored)}</span>
+      {row.hit_rate !== null && row.mean_confidence !== null && <span className="text-muted">expected {Math.round(row.mean_confidence * row.scored)}</span>}
       {row.open > 0 && <span className="text-muted">{row.open} open</span>}
       {steered > 0 && (
         <span className="text-muted" title={`${steered} of the scored calls of ${row.key} were made with owner notes in the prompt`}>
@@ -147,7 +145,6 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
         {children}
       </button>
     );
-  const hit = (row: ScoreboardRow) => (row.hit_rate === null ? none : formatPct(row.hit_rate * 100, 0));
   const withheld = followedWithheld(data.notes);
   const detail = (row: ScoreboardRow) => <RowDetail filters={filters} row={row} name={nameOf(row)} />;
   // The versions of one skill sit together, newest first, so a version on trial is read beside
@@ -193,9 +190,8 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
                     <Name row={row} name={nameOf(row)} />
                     <Skill row={row} name={nameOf(row)} reference={data.reference_brier} />
                     <dl className="m-0 flex flex-col gap-1">
-                      {!versions && row.baselines && row.baselines.length > 0 && field("Simple rule to beat", <Against row={row} reference={data.reference_brier} />)}
-                      {field("Came true", hit(row))}
-                      {field("Scored calls", <Scored row={row} />)}
+                      {!versions && row.baselines && row.baselines.length > 0 && field("Simple rule to beat", <Against row={row} />)}
+                      {field("Came true", <CameTrue row={row} />)}
                       {!versions && field("Paper result", <Followed row={row} by={filters.by} delayed={withheld} />)}
                     </dl>
                     {opener(row, <span className="text-accent underline underline-offset-2">Details and calls</span>)}
@@ -212,7 +208,7 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
 
   const th = "h-row border-b border-line px-3 text-data font-normal whitespace-nowrap text-muted last:pr-pad";
   const td = "px-3 py-cell align-top last:pr-pad";
-  const columns = versions ? 5 : 7;
+  const columns = versions ? 4 : 6;
   return (
     <div className="sv-scroll @container relative overflow-x-auto">
       <table aria-label="Scoreboard" className="w-full border-collapse font-data text-data [&>tbody:last-child>tr:last-child]:border-b-0">
@@ -225,21 +221,18 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
               {filters.by === "agent" ? "Forecaster" : filters.by === "strategy" ? "Strategy" : "Skill version"}
             </th>
             <th scope="col" className={cx(th, "w-56 text-left")}>
-              Edge over guessing
-              <Help about="Edge over guessing">{GLOSSARY.accuracy.text} The middle line of the bar is the coin flip; a white mark is a simple rule on the same calls.</Help>
+              {GLOSSARY.accuracy.name}
+              <Help about={GLOSSARY.accuracy.name}>{GLOSSARY.accuracy.text} A white mark is a simple rule.</Help>
             </th>
             {!versions && (
               <th scope="col" className={cx(th, RULE_ONLY, "text-left")}>
                 Simple rule to beat
-                <Help about="Simple rule to beat">{GLOSSARY.baseline.text} Points are points of accuracy. A range means the calls so far fit anything inside it.</Help>
+                <Help about="Simple rule to beat">{GLOSSARY.baseline.text} "Too close to call" means the calls so far fit either being better.</Help>
               </th>
             )}
             <th scope="col" className={cx(th, "text-right")}>
               Came true
-              <Help about="Came true">{GLOSSARY.hitRate.text}</Help>
-            </th>
-            <th scope="col" className={cx(th, "text-right")}>
-              Scored calls
+              <Help about="Came true">{GLOSSARY.hitRate.text} &quot;Expected&quot; is how many should have, going by the chances it gave.</Help>
             </th>
             {!versions && (
               <th scope="col" className={cx(th, PAPER_ONLY, "text-left")}>
@@ -271,12 +264,11 @@ export function Scoreboard({ data, filters, open, onOpen }: ScoreboardProps) {
                     </td>
                     {!versions && (
                       <td className={cx(td, RULE_ONLY)}>
-                        <Against row={row} reference={data.reference_brier} />
+                        <Against row={row} />
                       </td>
                     )}
-                    <td className={cx(td, "text-right")}>{hit(row)}</td>
                     <td className={cx(td, "text-right")}>
-                      <Scored row={row} />
+                      <CameTrue row={row} />
                     </td>
                     {!versions && (
                       <td className={cx(td, PAPER_ONLY)}>

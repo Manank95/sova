@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import and_, func, not_, select
+from sqlalchemy import and_, func, not_, or_, select, true
 from sqlalchemy.orm import Session, defer
 
 from sova.knowledge import calendar as mcal
@@ -79,10 +79,79 @@ def realized_direction(ret_pct: float, neutral_band: float) -> str:
     return "neutral"
 
 
+def _score_window(session: Session, pred: Prediction, window: dict, chain=None) -> dict | None:
+    """A call about hours inside one session (`attrs.score_window`: {timeframe, from, to}):
+    the move between the closes at its two edges. A price counts only when its bar closed at
+    the edge or in the two bars before it, so a feed gap leaves the call unscored instead of
+    measuring other hours. No neutral band: any move is up or down, and none is a miss."""
+    from sova.execution.intraday import timeframe_span
+
+    tf = str(window["timeframe"])
+    start, end = (datetime.fromisoformat(window[k]) for k in ("from", "to"))
+    span = timeframe_span(tf)
+
+    def bars() -> list[Bar]:
+        return list(
+            session.execute(
+                select(Bar)
+                .where(
+                    Bar.instrument_id == pred.instrument_id,
+                    Bar.timeframe == tf,
+                    Bar.ts >= start - 3 * span,
+                    Bar.ts <= end - span,
+                )
+                .order_by(Bar.ts)
+            ).scalars()
+        )
+
+    def at(rows: list[Bar], edge: datetime) -> Decimal | None:
+        near = [b for b in rows if edge - 3 * span <= b.ts <= edge - span]
+        return near[-1].close if near else None
+
+    rows = bars()
+    if (at(rows, start) is None or at(rows, end) is None) and chain is not None:
+        try:
+            from sova.ingestion.marketdata.service import upsert_bars
+
+            inst = session.get(Instrument, pred.instrument_id)
+            fetched = chain.get_bars(
+                inst.symbol, tf, start - 3 * span, end, asset_class=inst.asset_class
+            )
+            upsert_bars(session, inst, tf, fetched, chain.last_source or "?")
+            rows = bars()
+        except Exception as exc:
+            log.info("could not backfill %s bars: %s", tf, exc)
+    p0, p1 = at(rows, start), at(rows, end)
+    if not p0 or p1 is None:
+        return None
+    inside = [b for b in rows if b.ts >= start]
+    ret_pct = float((p1 - p0) / p0 * 100)
+    realized = realized_direction(ret_pct, 0.0)
+    hit = realized == pred.direction
+    top = float(pred.magnitude_max_pct) if pred.magnitude_max_pct is not None else None
+    return {
+        "p_start": float(p0),
+        "p_end": float(p1),
+        "return_pct": round(ret_pct, 4),
+        "range_pct": round(
+            float((max(b.high for b in inside) - min(b.low for b in inside)) / p0 * 100), 4
+        )
+        if inside
+        else None,
+        "realized_direction": realized,
+        "hit": hit,
+        "magnitude_in_band": abs(ret_pct) <= top if top is not None else None,
+        "brier": round((float(pred.confidence) - (1.0 if hit else 0.0)) ** 2, 5),
+        "scored_with": f"{tf} bars, {start.isoformat()} to {end.isoformat()}",
+    }
+
+
 def score_prediction(session: Session, pred: Prediction, chain=None) -> dict | None:
     """Compute the outcome dict for one matured prediction, or None if unscorable."""
     if pred.instrument_id is None:
         return None  # entity-level predictions are scored via linked instruments in P3
+    if window := (pred.attrs or {}).get("score_window"):
+        return _score_window(session, pred, window, chain)
     start_ts = pred.horizon_start or pred.as_of or pred.registered_at
     end_ts = pred.horizon_end
     inst = session.get(Instrument, pred.instrument_id)
@@ -238,6 +307,28 @@ def steered_clause(steered: str | None):
     return has if steered == "only" else not_(has)
 
 
+def record_clause(session: Session):
+    """Calls that count toward a record. An agent whose question changed names the kind of
+    call its record is about (`agents.config.record_kind`, matched with `attrs.claim_kind`):
+    its older calls stay stored and scored, and are not averaged with the new ones. True for
+    every call when no agent has one."""
+    kinds = session.execute(
+        select(Agent.id, Agent.config["record_kind"].astext).where(
+            Agent.config.has_key("record_kind")
+        )
+    ).all()
+    return and_(
+        true(),
+        *(
+            or_(
+                Prediction.agent_id.is_distinct_from(ident),
+                func.coalesce(Prediction.attrs["claim_kind"].astext, "") == kind,
+            )
+            for ident, kind in kinds
+        ),
+    )
+
+
 def is_steered(attrs: dict | None) -> bool:
     return bool((attrs or {}).get(STEERED_KEY))
 
@@ -293,7 +384,7 @@ def calibration_table(
     # (forecast quantile paths, rationales) are large and not needed, so they stay unread.
     stmt = (
         select(Prediction)
-        .where(Prediction.status == "scored")
+        .where(Prediction.status == "scored", record_clause(session))
         .options(defer(Prediction.attrs), defer(Prediction.rationale), defer(Prediction.claim))
     )
     if mode:

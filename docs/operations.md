@@ -37,7 +37,7 @@ Why three passes a day and not forty-eight (owner question: "at $3–10/day, onc
 or multiple times?"):
 
 - **The passes sit where the consumers are.** 02:05 is before India opens (03:45 UTC);
-  11:05 is before the US pre-market, so the **`etf.brief` at 12:30 UTC consumes the
+  11:05 is before the US open, so the **`etf.brief` at 13:46 / 14:46 UTC consumes the
   11:05 triage and the 11:20 embeddings**; 22:05 is after the US close, so overnight
   headlines are scored and swarmed before Asia trades. The :05 offset keeps a pass off
   the :00 ingest's `events` rows (lessons/0013).

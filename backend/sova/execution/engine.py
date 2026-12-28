@@ -437,7 +437,12 @@ class ExecutionEngine:
         def is_open(market: str) -> bool:
             return mcal.is_open(market, now)
 
+        def bucket() -> Decimal:
+            val = pf.valuation(session, portfolio, now, price_fn=self.mark)
+            return self.bucket_notional(strategy_row, now, val.equity)[0]
+
         return StrategyContext(
+            bucket=bucket,
             now=now,
             portfolio=portfolio,
             strategy=strategy_row,

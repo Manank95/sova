@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { explainError } from "../../api/errors";
 import { scoreboardQuery } from "../../api/intel";
-import { Accuracy, EmptyState, ErrorState, Panel, SkeletonRows, Term } from "../../ui";
+import { Accuracy, countOf, EmptyState, ErrorState, Panel, SkeletonRows, Term } from "../../ui";
 import { useRowNames } from "../calls/names";
 import { DelayNote } from "../intel/IntelFrame";
 
@@ -19,7 +19,7 @@ export function ForecastAccuracy() {
   return (
     <Panel
       title={<Term id="accuracy">Forecast accuracy</Term>}
-      hint="Middle: a coin flip. Tick: a simple rule."
+      hint="Middle of the bar: a coin toss. White mark: a simple rule."
       actions={
         <Link to="/calls" search={{}} className="text-data text-accent hover:underline hover:underline-offset-4">
           All forecasters
@@ -45,11 +45,11 @@ export function ForecastAccuracy() {
             <li key={row.key} className="grid grid-cols-[minmax(0,1fr)_minmax(7rem,1fr)] items-end gap-4">
               <span className="min-w-0 text-data">
                 <span className="block truncate">{nameOf(row)}</span>
-                <span className="block text-meta text-muted">{row.scored} scored</span>
+                <span className="block text-meta text-muted">{row.hit_rate === null ? `${row.scored} checked` : `${countOf(row.hit_rate, row.scored)} came true${row.mean_confidence === null ? "" : `, expected ${Math.round(row.mean_confidence * row.scored)}`}`}</span>
               </span>
               <span className="text-data">
                 <Accuracy
-                  compact
+                  scored={row.scored}
                   subject={nameOf(row)}
                   brier={row.brier}
                   reference={data?.reference_brier}

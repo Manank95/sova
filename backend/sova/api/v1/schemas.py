@@ -791,7 +791,12 @@ class CallsAndTrades(BaseModel):
 class StrategyCalls(BaseModel):
     key: str
     stats: CallStats | None
+    # Every scored call of the agent of the same name, when it makes more than the strategy
+    # takes as its own.
     agent_stats: CallStats | None = None
+    # Scored calls that answered an earlier question: in `items`, not in the figures above
+    # (`scorer.record_clause`).
+    earlier: int = 0
     trades: CallsAndTrades | None = None  # None: no call of its own was traded, or no access
     mean_confidence: float | None
     calibration: list[CalibrationBin]

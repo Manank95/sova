@@ -2,8 +2,8 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useMemo, type ReactNode } from "react";
 import { explainError } from "../../api/errors";
 import type { Performance, RangeKey } from "../../api/types";
-import { formatDate, formatPct } from "../../lib/format";
-import { Disclosure, EmptyState, ErrorState, Icon, MoneyText, Pct, Segmented, Skeleton, Term, type GlossaryKey } from "../../ui";
+import { formatDate } from "../../lib/format";
+import { countOf, Disclosure, EmptyState, ErrorState, Icon, MoneyText, Pct, Segmented, Skeleton, Term, type GlossaryKey } from "../../ui";
 import { TimeChart } from "../../ui/lazy";
 import { isPlotted, RANGE_OPTIONS, SeriesKey, seriesOf } from "./performanceSeries";
 
@@ -30,11 +30,11 @@ function Figures({ data }: { data: Performance }) {
       <Figure label="Sharpe ratio" term="sharpe" sub={`from ${stats.sharpe_n} daily returns`}>
         {stats.sharpe === null ? <span className="text-muted">too few days</span> : stats.sharpe.toFixed(2)}
       </Figure>
-      <Figure label="Closed at a profit" sub={`of ${stats.closed_lots} closed, all time`}>
-        {stats.hit_rate === null ? <span className="text-muted">none closed</span> : formatPct(stats.hit_rate * 100, 0)}
+      <Figure label="Closed at a profit" sub="all time">
+        {stats.hit_rate === null ? <span className="text-muted">none closed</span> : countOf(stats.hit_rate, stats.closed_lots)}
       </Figure>
-      <Figure label="Turnover" term="turnover" sub={<><MoneyText value={stats.traded} /> in {stats.trades} trades</>}>
-        <Pct value={stats.turnover_pct} digits={0} />
+      <Figure label="Bought and sold" term="turnover" sub={`in ${stats.trades} trades`}>
+        <MoneyText value={stats.traded} />
       </Figure>
       <Figure label="Fees">
         <MoneyText value={stats.fees} digits={2} />

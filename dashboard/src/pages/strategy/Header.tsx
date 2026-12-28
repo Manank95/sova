@@ -5,7 +5,7 @@ import { useNow } from "../../lib/useNow";
 import { AskButton } from "../../shell/chat/ChatUi";
 import { canControl, useStrategyAction } from "../../shell/controls";
 import { useMe } from "../../shell/MeContext";
-import { Accuracy, accuracyOf, accuracyWords, AllocationBar, AllocationMeter, Badge, Button, Disclosure, MoneyText, PageHeader, Pct, StatTile, StatusDot, Term, TileRow, type GlossaryKey } from "../../ui";
+import { Accuracy, accuracyOf, accuracyWords, AllocationBar, AllocationMeter, Badge, Button, countOf, Disclosure, FEW, MoneyText, PageHeader, Pct, StatTile, StatusDot, Term, TileRow, type GlossaryKey } from "../../ui";
 import { strategyMethod, strategyTitle } from "../strategies/strategyName";
 import { statusLook } from "../strategies/strategyStatus";
 
@@ -23,9 +23,8 @@ function evidenceLine(evidence: StrategyEvidence): string {
   }
   if (evidence.closed_lots !== null) parts.push(`${plural(evidence.closed_lots, "position", "positions")} closed`);
   if (evidence.scored_calls !== null) {
-    let calls = `${plural(evidence.scored_calls, "call", "calls")} scored`;
-    if (evidence.hit_rate !== null) calls += `, ${formatPct(evidence.hit_rate * 100, 0)} came true`;
-    if (evidence.brier !== null) calls += `, ${accuracyWords(accuracyOf(evidence.brier))}`;
+    let calls = evidence.hit_rate === null ? `${plural(evidence.scored_calls, "call", "calls")} checked` : `${countOf(evidence.hit_rate, evidence.scored_calls)} calls came true`;
+    if (evidence.brier !== null && evidence.scored_calls >= FEW) calls += `, ${accuracyWords(accuracyOf(evidence.brier))}`;
     parts.push(calls);
   }
   if (evidence.open_calls !== null) parts.push(`${plural(evidence.open_calls, "call", "calls")} open`);
@@ -126,9 +125,9 @@ function Tiles({ detail }: { detail: StrategyDetail }) {
         </StatTile>
       )}
       {evidence.brier !== null && (
-        <StatTile label="Edge over guessing" term="accuracy" sub={`from ${plural(evidence.scored_calls ?? 0, "scored call", "scored calls")}`}>
+        <StatTile label="Its calls" term="accuracy" sub={evidence.hit_rate === null ? undefined : `${countOf(evidence.hit_rate, evidence.scored_calls ?? 0)} came true`}>
           <span className="block text-ui font-normal tracking-normal">
-            <Accuracy brier={evidence.brier} subject={name} />
+            <Accuracy brier={evidence.brier} scored={evidence.scored_calls ?? 0} subject={name} />
           </span>
         </StatTile>
       )}

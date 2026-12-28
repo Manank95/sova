@@ -698,6 +698,8 @@ def _paired(
     same horizon end), summarised by `forecast_eval.paired_summary`. The rows are the
     ones `calibration_table` counts under the same filters; `steered` narrows the
     subject's calls only (a code baseline is never shown notes)."""
+    from sova.intelligence.scorer import record_clause
+
     clause = _steered(steered)
     who = Prediction.agent_id.in_((subject, baseline))
     if clause is not None:
@@ -709,6 +711,7 @@ def _paired(
             Prediction.status == "scored",
             Prediction.brier.is_not(None),
             Prediction.instrument_id.is_not(None),
+            record_clause(session),
             who,
         )
         .options(*_LEAN)
@@ -760,8 +763,13 @@ def _scored_sessions(
 ) -> int:
     """Distinct sessions (`attrs.session_date`) on which the agent has a scored call,
     counting calls registered from `since` only."""
+    from sova.intelligence.scorer import record_clause
+
     stmt = select(func.count(func.distinct(Prediction.attrs["session_date"].astext))).where(
-        *visible(cutoff), Prediction.agent_id == agent_id, Prediction.status == "scored"
+        *visible(cutoff),
+        Prediction.agent_id == agent_id,
+        Prediction.status == "scored",
+        record_clause(session),
     )
     if since is not None:
         stmt = stmt.where(Prediction.registered_at >= since)

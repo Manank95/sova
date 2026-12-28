@@ -444,9 +444,13 @@ def prediction_rows(
 def _calls_and_trades(session: Session, s: Strategy, cutoff: datetime | None):
     """The strategy's own scored calls against the closed positions bought on them."""
     from sova.api.v1.schemas import CallsAndTrades
+    from sova.intelligence.scorer import record_clause
 
     scored = select(Prediction.id, Prediction.outcome["hit"].astext == "true").where(
-        Prediction.strategy_id == s.id, Prediction.mode == "live", Prediction.status == "scored"
+        Prediction.strategy_id == s.id,
+        Prediction.mode == "live",
+        Prediction.status == "scored",
+        record_clause(session),
     )
     if cutoff is not None:
         scored = scored.where(Prediction.scored_at <= cutoff)
@@ -472,6 +476,20 @@ def _calls_and_trades(session: Session, s: Strategy, cutoff: datetime | None):
         not_traded=len(came_true) - len(traded),
         not_traded_came_true=sum(hit for i, hit in came_true.items() if i not in results),
     )
+
+
+def _earlier_calls(session: Session, s: Strategy, cutoff: datetime | None) -> int:
+    from sova.intelligence.scorer import record_clause
+
+    stmt = select(func.count()).where(
+        Prediction.strategy_id == s.id,
+        Prediction.mode == "live",
+        Prediction.status == "scored",
+        ~record_clause(session),
+    )
+    if cutoff is not None:
+        stmt = stmt.where(Prediction.scored_at <= cutoff)
+    return session.execute(stmt).scalar_one()
 
 
 def _call_stats(key: str, row: dict | None) -> CallStats | None:
@@ -532,6 +550,7 @@ def calls(
         key=s.key,
         stats=_call_stats(s.key, stats),
         agent_stats=_call_stats(s.key, whole),
+        earlier=_earlier_calls(session, s, cutoff),
         trades=_calls_and_trades(session, s, cutoff)
         if p is None or p.can_see("positions")
         else None,

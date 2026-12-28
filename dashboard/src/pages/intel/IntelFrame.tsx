@@ -44,10 +44,11 @@ export function IntelFrame({ page, title, lead, actions, bare = false, children 
               to={entry.to}
               aria-current={entry.id === page ? "page" : undefined}
               className={cx(
-                "inline-flex h-10 shrink-0 items-center border-b-2 px-3 text-ui whitespace-nowrap",
+                "inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-3 text-ui whitespace-nowrap",
                 entry.id === page ? "border-text font-semibold text-text" : "border-transparent text-muted hover:text-text",
               )}
             >
+              <Icon name={entry.id} size={16} />
               {entry.label}
             </Link>
           ))}

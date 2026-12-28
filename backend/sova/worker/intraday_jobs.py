@@ -1,10 +1,11 @@
 """Scheduled intraday paper execution for hour-scale strategies (weekdays, UTC):
 
-- `etf.brief`    12:30 and 13:30 UTC — the 08:30 ET pre-market brief. Both slots are
-  registered because 08:30 ET is 12:30 UTC in summer and 13:30 UTC in winter; a
-  guard runs the brief only when the local New York hour is 08 (the other slot is a
-  no-op), and the strategy itself is idempotent per session. Futures 1h bars for the
-  brief are refreshed first. It is an LLM call, so it consults
+- `etf.brief`    13:46 and 14:46 UTC — the morning brief, once the open has settled;
+  Both slots are registered because the same New York time is
+  13:46 UTC in summer and 14:46 UTC in winter; a guard runs the brief only when the local
+  New York time is 09:45 to 10:15 (the other slot is a no-op), and the strategy itself is
+  idempotent per session. The day's 5m bars and the futures 1h bars are refreshed first.
+  It is an LLM call, so it consults
   `sova.intelligence.cost.budget_guard` (skipped, audited once a day, when the daily
   LLM budget is spent; `force=True` bypasses the guard for manual runs). It consumes
   the 11:05 UTC triage pass and the 11:20 embeddings (docs/operations.md).
@@ -151,12 +152,12 @@ def run_intraday_tick(session, broker_name: str = "sim", now: datetime | None = 
 
 
 def run_briefs(session, now: datetime | None = None, force: bool = False) -> dict:
-    """The morning step (`on_schedule`) for LLM-operated intraday
-    strategies. Guarded to the 08:xx New York hour unless `force`."""
+    """The morning step (`on_schedule`) for LLM-operated intraday strategies: the call for
+    the rest of the day. Guarded to 09:45-10:15 New York time unless `force`."""
     now = now or datetime.now(UTC)
     local = now.astimezone(US_TZ)
-    if not force and local.hour != 8:
-        return {"skipped": f"not the 08:xx ET slot (local {local.strftime('%H:%M %Z')})"}
+    if not force and not 585 <= local.hour * 60 + local.minute <= 615:
+        return {"skipped": f"not the morning slot (local {local.strftime('%H:%M %Z')})"}
     if not force and intraday.current_session("US", now) is None:
         return {"skipped": f"US has no session on {local.date()}"}
     if not force:
@@ -183,7 +184,11 @@ def run_briefs(session, now: datetime | None = None, force: bool = False) -> dic
                 ftf = (row.config or {}).get("futures_timeframe", "1h")
                 if futures:
                     fetch_intraday_bars(session, chain, futures, ftf, now=now, sessions=2)
-                engine = _engine(session, "sim", _timeframe(row, impl), llm=llm)
+                tf = _timeframe(row, impl)
+                engine = _engine(session, "sim", tf, llm=llm)
+                watched = list((row.config or {}).get("underlyings") or [])
+                if watched:  # the first minutes of today, which the brief is built on
+                    fetch_intraday_bars(session, chain, watched, tf, now=now)
                 rep = engine.process(row, impl.on_schedule(engine.build_context(row, now=now)))
             summary[row.key] = {k: rep.as_dict()[k] for k in ("signals", "notes")}
         except Exception as exc:
@@ -227,6 +232,6 @@ def run_flatten(session, broker_name: str = "sim", now: datetime | None = None) 
 
 
 def register_intraday_jobs(scheduler: SchedulerPort) -> None:
-    scheduler.add_cron_job("etf.brief", "30 12,13 * * 1-5", job_etf_brief)
+    scheduler.add_cron_job("etf.brief", "46 13,14 * * 1-5", job_etf_brief)
     scheduler.add_cron_job("etf.intraday", "*/5 13-20 * * 1-5", job_etf_intraday)
     scheduler.add_cron_job("etf.flatten", "45 19,20 * * 1-5", job_etf_flatten)

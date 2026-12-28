@@ -12,21 +12,13 @@ export function verdictOf(baseline: BaselineStat): Verdict {
   return range[1]! < 0 ? "ahead" : range[0]! > 0 ? "behind" : null;
 }
 
-/**
- * The row against one simple rule in a few words, in points of the accuracy scale (a Brier
- * difference as a share of the coin flip's score; up is good). Without a clear winner the
- * range is stated and nothing is concluded from it.
- */
-export function againstText(baseline: BaselineStat, reference: number): string {
-  const paired = baseline.paired;
-  if (baseline.comparison === "too_few") return `only ${paired?.n ?? 0} shared calls so far`;
-  if (baseline.comparison !== "paired" || !paired || paired.mean_diff === null) return "scored on other calls";
-  const points = (diff: number) => Math.round((-diff / reference) * 100);
-  const place = (value: number) => `${Math.abs(value)} ${value < 0 ? "behind" : "ahead"}`;
+/** The row against one simple rule in a few words. No winner is named that the calls so far do
+ * not show; the figures are in the tooltip and the opened row. */
+export function againstText(baseline: BaselineStat): string {
+  if (baseline.comparison === "too_few") return `only ${baseline.paired?.n ?? 0} shared calls so far`;
+  if (baseline.comparison !== "paired" || typeof baseline.paired?.mean_diff !== "number") return "scored on other calls";
   const verdict = verdictOf(baseline);
-  if (verdict) return `${Math.abs(points(paired.mean_diff))} points ${verdict}`;
-  if (!paired.ci90 || paired.ci90.length !== 2) return `${place(points(paired.mean_diff))} on average`;
-  return `from ${place(points(paired.ci90[1]!))} to ${place(points(paired.ci90[0]!))}`;
+  return verdict ? `clearly ${verdict === "ahead" ? "better" : "worse"}` : "too close to call";
 }
 
 /**
@@ -45,6 +37,7 @@ export function pairedText(baseline: BaselineStat): string {
   return `difference ${signed(paired.mean_diff)}${interval} over ${paired.n} shared calls${verdict ? `, ${verdict === "ahead" ? "better" : "worse"} than the rule` : ""}`;
 }
 
+/** The API's evidence line without the project's own ledger number ("ledger B52"). */
 export const evidenceText = (text: string): string => text.replace(/\s*\(ledger [A-Z]\d+\)/, "").replace(/\(ledger [A-Z]\d+; /, "(");
 
 /** The API's own note that followed-call P&L is withheld from this viewer under a plan delay. */

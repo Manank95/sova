@@ -56,6 +56,9 @@ entities:
   - {kind: company, name: Apple, canonical: {ticker: AAPL}, tags: [tech]}
   - {kind: company, name: Microsoft, canonical: {ticker: MSFT}, tags: [tech]}
   - {kind: company, name: NVIDIA, canonical: {ticker: NVDA}, tags: [tech, semiconductors]}
+  - {kind: company, name: IonQ, canonical: {ticker: IONQ}, tags: [tech, quantum]}
+  - {kind: company, name: Rigetti Computing, canonical: {ticker: RGTI}, tags: [tech, quantum]}
+  - {kind: company, name: D-Wave Quantum, canonical: {ticker: QBTS}, tags: [tech, quantum]}
   - {kind: company, name: Exxon Mobil, canonical: {ticker: XOM}, tags: [energy]}
   - {kind: company, name: Tesla, canonical: {ticker: TSLA}, tags: [ev, autos]}
   - {kind: company, name: Reliance Industries, canonical: {ticker: RELIANCE.NS}, tags: [india, energy, conglomerate]}

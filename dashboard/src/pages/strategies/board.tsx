@@ -3,7 +3,7 @@ import type { StrategyRow } from "../../api/types";
 import { formatPct, formatRelative, formatShortStamp, formatStamp, humanize } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
 import type { ReactNode } from "react";
-import { Accuracy, AllocationMeter, Badge, DataTable, EmptyState, GLOSSARY, MoneyText, Pct, Sparkline, StatusDot, type Column } from "../../ui";
+import { Accuracy, AllocationMeter, Badge, countOf, DataTable, EmptyState, GLOSSARY, MoneyText, Pct, Sparkline, StatusDot, type Column } from "../../ui";
 import { strategyMethod, strategyTitle } from "./strategyName";
 import { statusLook } from "./strategyStatus";
 
@@ -147,10 +147,10 @@ function Details({ row }: { row: StrategyRow }) {
         <Fact label="Last decision">
           <LastDecision row={row} />
         </Fact>
-        <Fact label="Calls">{calls ? `${calls.scored} scored${calls.hit_rate !== null ? `, ${formatPct(calls.hit_rate * 100, 0)} came true` : ""}` : "none scored"}</Fact>
+        <Fact label="Calls">{calls && calls.hit_rate !== null ? `${countOf(calls.hit_rate, calls.scored)} came true` : "none checked yet"}</Fact>
         {calls && (
-          <Fact label="Edge over guessing">
-            <Accuracy brier={calls.brier} subject={strategyTitle(row.name, row.key)} />
+          <Fact label={GLOSSARY.accuracy.name}>
+            <Accuracy brier={calls.brier} scored={calls.scored} subject={strategyTitle(row.name, row.key)} />
           </Fact>
         )}
       </dl>

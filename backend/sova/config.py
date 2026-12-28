@@ -199,6 +199,9 @@ class Settings(BaseSettings):
     # 2026-10-11). The old rhythm is one .env change away: SOVA_CRON_NEWS_INGEST="*/15 * * * *",
     # SOVA_CRON_TRIAGE="10,40 * * * *".
     cron_news_ingest: str = "0 */2 * * *"
+    # :05 so a pass never overlaps the :00 ingest on the same `events` rows (lessons/0013).
+    # One sequential `intelligence.pass` (triage -> embed -> swarms -> decision shadow) at
+    # each of these times: pre-India, pre-US (feeds the intraday brief), post-US close.
     cron_triage: str = "5 2,11,22 * * *"
     cron_score: str = "0 23 * * *"
     cron_bars_us: str = "15 21 * * 1-5"

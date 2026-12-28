@@ -988,8 +988,33 @@ def set_owner_allocation(
     return before, alloc
 
 
+def set_owner_reserve(session, portfolio, amount: Decimal | None) -> Decimal:
+    """The owner's reserve: cash no strategy may use. Audited; returns the old amount."""
+    from sova.risk.allocation import Allocator
+    from sova.services import audit
+
+    equity, note = Allocator(session).equity(portfolio)
+    if amount is None or amount < 0:
+        raise ValueError("usage: sova allocate reserve --amount N (0 or more)")
+    if equity is None or amount > equity:
+        raise ValueError(f"the reserve cannot be more than the book is worth ({equity or note})")
+    before = Decimal(portfolio.reserved_capital)
+    portfolio.reserved_capital = amount
+    audit.record(
+        session,
+        actor_kind="user",
+        actor_id="owner",
+        action="portfolio.reserve_changed",
+        object_type="portfolio",
+        object_id=str(portfolio.id),
+        before={"reserved_capital": str(before)},
+        after={"reserved_capital": str(amount)},
+    )
+    return before
+
+
 def cmd_allocate(args: argparse.Namespace) -> int:
-    """`sova allocate show|review [--portfolio NAME] [--apply]`: deterministic allocator
+    """`sova allocate show|review|set|reserve [--portfolio NAME]`: deterministic allocator
     (design §5/§9). `show` prints base/tilt/effective targets per strategy; `review`
     proposes system-set allocation rows (dry run unless --apply)."""
     from sqlalchemy import select
@@ -1012,6 +1037,14 @@ def cmd_allocate(args: argparse.Namespace) -> int:
                 else "no active portfolio; run `sova paper init` first"
             )
             return 1
+        if args.action == "reserve":
+            try:
+                before = set_owner_reserve(session, portfolio, args.amount)
+            except ValueError as exc:
+                print(f"error: {exc}")
+                return 2
+            print(f"{portfolio.name}: reserve {before} -> {portfolio.reserved_capital}")
+            return 0
         if args.action == "set":
             from sqlalchemy import func
 
@@ -2424,9 +2457,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-backfill", action="store_true", help="use stored bars only (no network)")
     p.set_defaults(fn=cmd_backtest)
 
-    p = sub.add_parser("allocate", help="allocator targets: show, or review [--apply] a rebalance")
-    p.add_argument("action", choices=["show", "review", "set"])
+    p = sub.add_parser(
+        "allocate", help="allocator targets: show, set, reserve, or review [--apply]"
+    )
+    p.add_argument("action", choices=["show", "review", "set", "reserve"])
     p.add_argument("strategy", nargs="?", default="", help="set: strategy key")
+    p.add_argument("--amount", type=Decimal, default=None, help="reserve: cash to keep back")
     p.add_argument("--target-pct", type=float, default=None, help="set: owner base target, %%")
     p.add_argument("--portfolio", default="", help="portfolio name (default: oldest active)")
     p.add_argument("--apply", action="store_true", help="review: write system allocation rows")

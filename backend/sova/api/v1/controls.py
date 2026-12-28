@@ -114,7 +114,7 @@ LIMIT_SPECS: dict[str, tuple[str, str, str, float, float]] = {
 NOT_EDITABLE = [
     "paper_mode: the paper-only gate (ADR-0005) is not a limit",
     "orders.mode: the database accepts only 'paper' orders (ADR-0005)",
-    "reserved_capital: the owner reserve is set at `sova paper init`, never here",
+    "reserved_capital: the owner reserve is set with `sova allocate reserve`, never here",
     "strategy_status, instrument_constraints, strategy_bucket: structural checks, no number",
 ]
 

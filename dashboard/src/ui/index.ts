@@ -4,7 +4,7 @@
 // serif), `ui/CommandPalette` (opened on demand), `ui/lazy` (the time-series chart and the
 // Markdown viewer, each its own chunk) and `ui/Treemap` (d3-hierarchy, portfolio only).
 export { AllocationBar } from "./AllocationBar";
-export { Accuracy, accuracyOf, accuracyWords, BETTER, COIN_FLIP } from "./Accuracy";
+export { Accuracy, accuracyOf, accuracyWords, BETTER, COIN_FLIP, countOf, FEW } from "./Accuracy";
 export { AllocationMeter } from "./AllocationMeter";
 export { Badge, Count, StatusDot, type DotShape, type Tone } from "./Badge";
 export { Button, IconButton } from "./Button";

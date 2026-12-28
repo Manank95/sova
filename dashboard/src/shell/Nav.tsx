@@ -71,7 +71,7 @@ export function Rail() {
           return (
             <Fragment key={group.label ?? "main"}>
               {group.label &&
-                (open ? <p className="m-0 mt-4 mb-1 px-3.5 text-meta text-muted">{group.label}</p> : <hr aria-hidden="true" className="mx-3 my-2 border-0 border-t border-line" />)}
+                (open ? <p className="m-0 mt-4 mb-1 flex items-center gap-1.5 px-3.5 text-meta text-muted">{group.icon && <Icon name={group.icon} size={14} />}{group.label}</p> : <hr aria-hidden="true" className="mx-3 my-2 border-0 border-t border-line" />)}
               {members.map((destination) =>
                 destination.id === "intelligence" ? (
                   intelPagesFor(me).map((page) => <RailLink key={page.id} to={page.to} icon={page.id} label={page.label} current={path === page.to || path.startsWith(`${page.to}/`)} open={open} />)
@@ -138,6 +138,7 @@ export function TopNav() {
             aria-label={waitingLabel(destination, waiting(destination))}
             className={cx(ITEM, "h-control shrink-0 px-2.5", current && CURRENT)}
           >
+            <Icon name={destination.icon} size={16} />
             {destination.label}
             {waiting(destination) > 0 && <Count value={waiting(destination)} signal />}
           </Link>
