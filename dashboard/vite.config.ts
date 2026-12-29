@@ -11,6 +11,9 @@ const apiProxy = process.env.VITE_API_PROXY ?? "http://127.0.0.1:8000";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // The first page's own code is about 580 kB (190 kB sent); every screen is its own chunk already.
+  // Warn when it grows, not on every build.
+  build: { chunkSizeWarningLimit: 650 },
   server: {
     host: "127.0.0.1",
     proxy: {

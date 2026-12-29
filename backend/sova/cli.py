@@ -536,7 +536,7 @@ def _paper_engine(session, portfolio, broker_name, now, allow_closed, intraday=F
     return engine
 
 
-def _ensure_base_allocation(session, portfolio, strategy, target_pct):
+def _ensure_base_allocation(session, portfolio, strategy, target_pct, advisory=False):
     """Owner base target (design §5 layer 3) for a strategy that has none in force.
     Bootstrapped by `sova paper init` because the risk engine's `strategy_bucket`
     check fails closed without one; edit later via the allocation view / CLI."""
@@ -563,7 +563,8 @@ def _ensure_base_allocation(session, portfolio, strategy, target_pct):
     current = [r for r in rows if r.effective_to is None or r.effective_to > now]
     if current:
         return sorted(current, key=lambda r: r.effective_from)[-1]
-    target = Decimal(str(target_pct))
+    # An advisory strategy never trades: a share for it would be taken from the ones that do.
+    target = Decimal(0 if advisory else str(target_pct))
     alloc = Allocation(
         portfolio_id=portfolio.id,
         strategy_id=strategy.id,
@@ -623,7 +624,14 @@ def cmd_paper(args: argparse.Namespace) -> int:
             )
             for key, cls in sorted(available().items()):
                 row = ensure_strategy_row(session, cls)
-                alloc = _ensure_base_allocation(session, portfolio, row, args.target_pct)
+                alloc = _ensure_base_allocation(
+                    session,
+                    portfolio,
+                    row,
+                    args.target_pct,
+                    advisory=getattr(cls, "advisory", False)
+                    and not (row.config or {}).get("auto_paper_trade"),
+                )
                 print(
                     f"strategy {key:<22} status={row.status:<9} family={row.family} "
                     f"target={alloc.target_pct}% [{alloc.min_pct}-{alloc.max_pct}] id={row.id}"

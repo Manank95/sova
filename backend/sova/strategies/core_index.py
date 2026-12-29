@@ -50,7 +50,7 @@ class CoreIndex(CodeStrategy):
                     symbol=symbol,
                     action=action,
                     strength=1.0,
-                    horizon="years",
+                    horizon="months",
                     rationale=why,
                     size_pct_of_bucket=share,
                 )

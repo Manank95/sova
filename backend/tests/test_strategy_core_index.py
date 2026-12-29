@@ -9,9 +9,9 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from sova.cli import set_owner_reserve
+from sova.cli import _ensure_base_allocation, set_owner_reserve
 from sova.execution import portfolio as pf
-from sova.models import AuditLog
+from sova.models import AuditLog, Strategy
 from sova.strategies.core_index import CoreIndex
 from tests.conftest import requires_db
 
@@ -35,7 +35,10 @@ class Ctx:
 
 
 def _signals(ctx):
-    return [(s.symbol, s.action) for s in CoreIndex().on_schedule(ctx)]
+    out = CoreIndex().on_schedule(ctx)
+    for signal in out:
+        signal.validate()  # what the engine asks of it before anything else
+    return [(s.symbol, s.action) for s in out]
 
 
 def test_buys_each_fund_once_in_equal_shares_then_holds():
@@ -82,3 +85,14 @@ def test_the_owner_can_lower_the_reserve_and_it_is_audited(db_session):
     for bad in (None, Decimal(-1), Decimal(10**9)):
         with pytest.raises(ValueError):
             set_owner_reserve(db_session, portfolio, bad)
+
+
+@requires_db
+def test_a_strategy_that_cannot_trade_gets_no_share_of_the_money(db_session):
+    portfolio = pf.ensure_default_portfolio(
+        db_session, name=f"test:{uuid.uuid4().hex[:6]}", owner_email=f"{uuid.uuid4().hex}@t.local"
+    )
+    row = Strategy(key=f"t_{uuid.uuid4().hex[:6]}", name="Advises", family="ai", status="paper")
+    db_session.add(row)
+    db_session.flush()
+    assert _ensure_base_allocation(db_session, portfolio, row, 10, advisory=True).target_pct == 0
