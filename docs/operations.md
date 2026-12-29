@@ -36,6 +36,11 @@ computation from Saturday 2026-10-31 in `tests/test_scheduler_cron.py`.
 Why three passes a day and not forty-eight (owner question: "at $3–10/day, once a day
 or multiple times?"):
 
+- **News strategies are latency-tolerant by design.** Swarm predictions carry horizons
+  of hours to months; `call_follower` acts on a 15-minute
+  dispatcher; the momentum strategies never read news. A headline triaged four hours
+  late changes nothing they would do, and a big event is caught at the longer interval
+  anyway — it is still the most important item in the pass.
 - **The passes sit where the consumers are.** 02:05 is before India opens (03:45 UTC);
   11:05 is before the US open, so the **`etf.brief` at 13:46 / 14:46 UTC consumes the
   11:05 triage and the 11:20 embeddings**; 22:05 is after the US close, so overnight

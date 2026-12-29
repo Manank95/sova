@@ -1,8 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import type { Money, PositionGroup, PositionRow, PositionsOut } from "../../api/types";
-import { currencySymbol, formatExchangeTime, formatPrice, formatQuantity, formatShortStamp24 } from "../../lib/format";
+import { currencySymbol, formatDate, formatExchangeTime, formatPrice, formatQuantity, formatShortStamp24 } from "../../lib/format";
+import { useNow } from "../../lib/useNow";
 import { useChainParam } from "../../shell/audit/chainRef";
 import { EmptyState, Icon, MoneyText, Pct, Stat, type Column } from "../../ui";
+import { horizonText } from "../calls/horizon";
 import { ExpandableGroups } from "./ExpandableGroups";
 
 /** A per-unit price in the instrument currency. Prices are market data: never hidden. */
@@ -47,6 +49,22 @@ function Instrument({ row }: { row: PositionRow }) {
   );
 }
 
+/** When the call behind the position ends; with several, the next one to end and the last. */
+function CallEnds({ row }: { row: PositionRow }) {
+  const now = useNow();
+  if (!row.call_ends_at) return <span className="text-muted">no call</span>;
+  const more = row.calls > 1 && row.last_call_ends_at ? `, last of ${row.calls} on ${formatDate(row.last_call_ends_at)}` : "";
+  return (
+    <span className="flex flex-col whitespace-nowrap">
+      <time dateTime={row.call_ends_at}>{formatDate(row.call_ends_at)}</time>
+      <span className="text-muted">
+        {horizonText(row.call_ends_at, now)}
+        {more}
+      </span>
+    </span>
+  );
+}
+
 /** What the columns leave out: how much is held, what it cost, and how it was converted. */
 function Detail({ row, base }: { row: PositionRow; base: string }) {
   return (
@@ -69,7 +87,7 @@ function Detail({ row, base }: { row: PositionRow; base: string }) {
   );
 }
 
-function columns(base: string, withStrategy: boolean, nameOf: (key: string) => string): Column<PositionRow>[] {
+function columns(base: string, withStrategy: boolean, withCalls: boolean, nameOf: (key: string) => string): Column<PositionRow>[] {
   const out: Column<PositionRow>[] = [
     { id: "instrument", header: "Position", primary: true, cell: (row) => <Instrument row={row} /> },
     {
@@ -101,6 +119,7 @@ function columns(base: string, withStrategy: boolean, nameOf: (key: string) => s
     { id: "pnl", header: "Profit or loss", help: "Not yet realised: what closing the position at the last price would add or take away.", align: "right", cell: (row) => <Both native={row.unrealized} base={row.unrealized_base} signed /> },
     { id: "weight", header: "Share of book", align: "right", cell: (row) => <Pct value={row.weight_pct} digits={2} /> },
   ];
+  if (withCalls) out.splice(3, 0, { id: "call_ends", header: "Call ends", help: "The date the prediction it was bought on runs out. Call follower sells then at the latest: sooner if the target or the stop is reached, or after 10 trading days.", primary: true, blank: (row) => row.calls === 0, cell: (row) => <CallEnds row={row} /> });
   if (withStrategy) out.splice(1, 0, { id: "strategy", header: "Strategy", cell: (row) => (row.strategy ? <span title={row.strategy}>{nameOf(row.strategy)}</span> : <span className="text-muted">manual</span>) });
   return out;
 }
@@ -162,7 +181,7 @@ export function PositionsGrid({ data, withStrategy, nameOf = same }: PositionsGr
     <>
       <ExpandableGroups
         label="Positions"
-        columns={columns(data.base_currency, withStrategy, nameOf)}
+        columns={columns(data.base_currency, withStrategy, data.groups.some((group) => group.rows.some((row) => row.calls > 0)), nameOf)}
         groups={data.groups.map((group) => ({ key: group.key, header: <GroupHeader group={group} base={data.base_currency} name={data.group === "strategy" && group.label === group.key ? nameOf(group.key) : group.key === "all" ? "All positions" : group.label} />, rows: group.rows }))}
         expand={(row) => <Detail row={row} base={data.base_currency} />}
         expandLabel="quantity, fees and first purchase"

@@ -207,6 +207,25 @@ class MarketIndex(BaseModel):
     session: date  # the exchange's own day the close belongs to
 
 
+class WatchRow(BaseModel):
+    symbol: str
+    exchange: str
+    name: str | None
+    currency: str
+    close: float | None  # last stored daily close; None before the first one
+    session: date | None  # the exchange's own day it belongs to
+    change_pct: float | None  # against the session before
+    month_pct: float | None  # against 21 sessions before
+    closes: list[float]  # up to 22 daily closes, oldest first
+    held_by: list[str] | None  # titles of the strategies holding it; None: not this caller's
+    open_calls: int | None  # None: not this caller's
+
+
+class WatchGroup(BaseModel):
+    name: str
+    rows: list[WatchRow]
+
+
 class Benchmark(BaseModel):
     symbol: str
     return_pct: float | None
@@ -562,6 +581,10 @@ class PositionRow(BaseModel):
     fx_rate: str | None  # base per unit of the instrument currency; None when missing
     fx_note: str
     opened_at: datetime | None  # first fill of the lots still open
+    # The calls the open lots were bought on: how many, when the next one ends and the last.
+    calls: int = 0
+    call_ends_at: datetime | None = None
+    last_call_ends_at: datetime | None = None
     fees: Money  # buy fees on the units still held, instrument currency
 
 

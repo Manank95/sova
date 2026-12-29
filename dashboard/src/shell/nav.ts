@@ -47,9 +47,9 @@ export const DESTINATIONS: readonly Destination[] = [
 
 /** How the rail groups its destinations; a group's name is shown when the rail is open.
  * Settings and the account are at the foot of the rail, outside the groups. */
-export const RAIL_GROUPS: readonly { label: string | null; icon?: IconName; ids: readonly string[] }[] = [
+export const RAIL_GROUPS: readonly { label: string | null; ids: readonly string[] }[] = [
   { label: null, ids: ["desk", "strategies", "portfolio"] },
-  { label: "Intelligence", icon: "intelligence", ids: ["intelligence"] },
+  { label: "Intelligence", ids: ["intelligence"] },
   { label: "Records", ids: ["reports", "review", "operations"] },
 ];
 

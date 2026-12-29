@@ -17,6 +17,7 @@ import type {
   InstrumentDetail,
   LotPage,
   MarketIndex,
+  WatchGroup,
   MarketSession,
   MemoriesOut,
   MemoryCounts,
@@ -52,6 +53,7 @@ export const keys = {
   deskSummary: ["desk", "summary"] as const,
   deskAttention: ["desk", "attention"] as const,
   deskTimeline: ["desk", "timeline"] as const,
+  watchlist: ["desk", "watchlist"] as const,
   strategies: ["strategies"] as const,
   opsHealth: ["ops", "health"] as const,
   users: ["users"] as const,
@@ -98,6 +100,13 @@ export const indexesQuery = queryOptions({
   queryKey: keys.indexes,
   queryFn: ({ signal }) => getJson<MarketIndex[]>(v1("/markets/indexes"), signal),
   staleTime: 10 * MINUTE,
+  refetchInterval: 15 * MINUTE,
+});
+
+export const watchlistQuery = queryOptions({
+  queryKey: keys.watchlist,
+  queryFn: ({ signal }) => getJson<WatchGroup[]>(v1("/desk/watchlist"), signal),
+  staleTime: 5 * MINUTE,
   refetchInterval: 15 * MINUTE,
 });
 

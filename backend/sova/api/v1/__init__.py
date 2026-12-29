@@ -33,6 +33,7 @@ from sova.api.v1 import (
     search,
     theme_views,
     users,
+    watchlist,
 )
 from sova.api.v1 import calls as call_views
 from sova.api.v1 import portfolio as views
@@ -108,6 +109,7 @@ from sova.api.v1.schemas import (
     TreemapNode,
     UserCreate,
     UserWithAccess,
+    WatchGroup,
 )
 from sova.api.v1.schemas import (
     Performance as PerformanceOut,
@@ -193,6 +195,12 @@ def strategy_board(p: Performance) -> list[StrategyRow]:
             raise HTTPException(
                 status_code=503, detail=f"the book cannot be valued: {access.ledger_text(p, exc)}"
             ) from exc
+
+
+@router.get("/desk/watchlist", response_model=list[WatchGroup])
+def desk_watchlist(p: Performance) -> list[WatchGroup]:
+    with session_scope() as session:
+        return watchlist.watchlist(session, p, access.portfolio_for(session, p))
 
 
 @router.get("/desk/attention", response_model=list[AttentionItem])

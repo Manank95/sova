@@ -12,6 +12,7 @@ import { Book } from "./desk/Book";
 import { NowRunning } from "./desk/NowRunning";
 import { StrategyBoard } from "./desk/StrategyBoard";
 import { Timeline } from "./desk/Timeline";
+import { Watchlist } from "./desk/Watchlist";
 
 // The panels of the engine load after the first paint, so the book and the attention list are
 // not held up by them.
@@ -94,6 +95,7 @@ export default function Desk() {
         )}
       </div>
       <StrategyBoard />
+      <Watchlist />
       <div className="grid gap-gap @min-[60rem]:grid-flow-col @min-[60rem]:auto-cols-fr">
         {me.sections.includes("themes") && (
           <div className="min-w-0">

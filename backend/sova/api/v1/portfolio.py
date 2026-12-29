@@ -62,6 +62,7 @@ from sova.knowledge import calendar
 from sova.models import (
     Allocation,
     Bar,
+    Decision,
     Entity,
     Fill,
     Instrument,
@@ -69,6 +70,7 @@ from sova.models import (
     Order,
     Portfolio,
     Prediction,
+    Signal,
     Strategy,
 )
 from sova.risk.allocation import Allocator, TargetRow
@@ -196,10 +198,33 @@ def _open_lot_facts(session: Session, portfolio: Portfolio) -> dict[tuple, tuple
     return out
 
 
+def _open_calls(session: Session, portfolio: Portfolio) -> dict[tuple, tuple]:
+    """(strategy id, instrument id) -> (calls behind the open lots, the next one's end, the
+    last one's end). Rows of a strategy that buys without calls are absent."""
+    rows = session.execute(
+        select(
+            Lot.strategy_id,
+            Lot.instrument_id,
+            func.count(func.distinct(Prediction.id)),
+            func.min(Prediction.horizon_end),
+            func.max(Prediction.horizon_end),
+        )
+        .join(Fill, Fill.id == Lot.open_fill_id)
+        .join(Order, Order.id == Fill.order_id)
+        .join(Decision, Decision.id == Order.decision_id)
+        .join(Signal, Signal.id == Decision.signal_id)
+        .join(Prediction, Prediction.id == Signal.prediction_id)
+        .where(Lot.portfolio_id == portfolio.id, Lot.quantity_remaining > 0)
+        .group_by(Lot.strategy_id, Lot.instrument_id)
+    ).all()
+    return {(sid, iid): tuple(rest) for sid, iid, *rest in rows}
+
+
 def position_row(
-    p: Principal, m: ledger.PositionMark, equity: Decimal, base: str, facts: dict
+    p: Principal, m: ledger.PositionMark, equity: Decimal, base: str, facts: dict, calls: dict
 ) -> PositionRow:
     inst = m.instrument
+    n, ends, last = calls.get((m.position.strategy_id, inst.id), (0, None, None))
     opened, fees = facts.get((m.position.strategy_id, inst.id), (None, ZERO))
     return PositionRow(
         id=str(m.position.id),
@@ -224,6 +249,9 @@ def position_row(
         fx_rate=format(m.fx.quantize(FX_Q).normalize(), "f") if m.fx is not None else None,
         fx_note=m.fx_note,
         opened_at=opened,
+        calls=n,
+        call_ends_at=ends,
+        last_call_ends_at=last,
         fees=money(p, fees, m.currency),
     )
 
@@ -250,6 +278,7 @@ def positions(
     base = b.base
     marks = [m for m in b.marks if strategy_id is None or m.position.strategy_id == strategy_id]
     facts = _open_lot_facts(session, portfolio)
+    calls = _open_calls(session, portfolio) if p.can_see("calls") else {}
     grouped: dict[str, list[ledger.PositionMark]] = {}
     for m in marks:
         grouped.setdefault(GROUP_KEYS[group](m), []).append(m)
@@ -273,7 +302,7 @@ def positions(
                 if one
                 else None,
                 rows=[
-                    position_row(p, m, b.equity, base, facts)
+                    position_row(p, m, b.equity, base, facts, calls)
                     for m in sorted(rows, key=lambda m: -(m.value_base or ZERO))
                 ],
             )

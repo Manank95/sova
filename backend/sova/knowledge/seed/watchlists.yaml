@@ -1,0 +1,6 @@
+# Groups of instruments the owner wants on the Desk (Watchlist). Read on every request, so an
+# edit shows on the next refresh; a symbol must be in instruments.yaml (and seeded).
+- name: Quantum
+  symbols: [QTUM, IONQ, RGTI, QBTS]
+- name: Index funds
+  symbols: [QQQ, VTI, VOO]
