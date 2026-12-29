@@ -136,10 +136,13 @@ export SOVA_GID ?= $(shell id -g)
 # data/worker.paused tells the cron watchdog (scripts/worker-watchdog.sh) to start/restart
 # nothing. worker-down creates it (a stop is deliberate); worker-up removes it.
 WORKER_PAUSE_FILE := data/worker.paused
+# Two terminals running worker-up or dash-build take turns instead of writing over each other.
+ONE_AT_A_TIME := flock data/build.lock
 
 worker-up:      ## build + start the worker container as $$(id -u):$$(id -g) (restart: unless-stopped; .env + ~/.aws:ro mounted); clears the pause sentinel
 	@rm -f $(WORKER_PAUSE_FILE)
-	docker compose up -d --build worker
+	@mkdir -p data
+	$(ONE_AT_A_TIME) docker compose up -d --build worker
 
 worker-down:    ## stop the worker container (stays stopped across reboots until worker-up) and pause the watchdog
 	docker compose stop worker
@@ -201,7 +204,8 @@ install-cli:    ## symlink scripts/sova into ~/.local/bin so `sova <cmd>` works 
 	  *) echo "NOTE: $(HOME)/.local/bin is not on PATH. Add to your shell rc:  export PATH=\"\$$HOME/.local/bin:\$$PATH\"" ;; esac
 
 dash-build:     ## build the dashboard bundle (dashboard/dist) that `sova gateway` serves on its port
-	cd dashboard && pnpm install --frozen-lockfile && pnpm build
+	@mkdir -p data
+	$(ONE_AT_A_TIME) sh -c "cd dashboard && pnpm install --frozen-lockfile && pnpm build"
 
 gateway:        ## API + built dashboard on http://127.0.0.1:8000 in this terminal (Ctrl-C stops it; the compose worker runs the schedule)
 	cd backend && uv run sova gateway $(if $(PORT),--port $(PORT),) $(if $(DEV),--dev,)

@@ -76,6 +76,7 @@ strategy sits in `backtest`):
 
 | UTC | Job | Manual equivalent |
 |---|---|---|
+| every 15 min | `predictions.dispatch`: new registered predictions → `on_event` of subscribed strategies (call_follower) | `sova paper run call_follower` |
 | :20 past every 4 h | `crypto_momentum.tick` (after the 24x7 bars pull) | `sova paper run crypto_momentum` |
 | 19:45 / 20:45 Mon–Fri | `etf.flatten` (15:45 ET): flat-by + leveraged max-holding enforcement | `sova intraday flatten` |
 
