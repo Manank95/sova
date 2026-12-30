@@ -1,12 +1,17 @@
-"""Extra cron jobs for the P4 event + crypto cohort (UTC):
+"""Jobs of the strategies (UTC):
 
-- `crypto_momentum.tick`  every 4h at :20, after the :05 `bars.24x7` ingestion — one
-  `on_schedule` tick for crypto_momentum (24/7 market, fills immediately in the sim).
+- `predictions.dispatch`  every 15 min — claim `prediction.registered` bus messages and
+  call `on_event(ctx, evidence_event)` on every strategy in status 'paper' that
+  declares `subscribes_to = ("prediction.registered",)`. Messages are only claimed when at
+  least one such strategy is in paper; otherwise the queue is left untouched so promoting a
+  strategy later still sees them.
+- every job a strategy folder asks for (`schedule:` in its strategy.yaml): its own function, or
+  `run: tick`, one `on_schedule` pass like the evening's `paper.run` at another time. Orders
+  for a closed market wait for its next open.
 
 Every tick runs only while the strategy row is in status 'paper' (the risk engine's
 `strategy_status` check would reject anything else anyway); each strategy runs inside
-a SAVEPOINT so one failure cannot poison the others. Nothing here edits jobs.py or
-execution_jobs.py; it reuses their helpers.
+a SAVEPOINT so one failure cannot poison the others.
 """
 
 from __future__ import annotations
@@ -17,6 +22,8 @@ from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 
+from sova.execution import manifest
+from sova.execution.manifest import Fault
 from sova.execution.registry import available
 from sova.models import AgentMessage, Event, Prediction, PredictionEvidence, Strategy
 from sova.providers.base import SchedulerPort
@@ -26,7 +33,6 @@ from sova.worker.jobs import _record_run
 log = logging.getLogger("sova.jobs.strategy")
 
 PREDICTION_TOPIC = "prediction.registered"
-CRYPTO_STRATEGY_KEY = "crypto_momentum"
 
 
 def _paper_row(session, key: str) -> Strategy | None:
@@ -170,10 +176,28 @@ def job_strategy_tick(key: str) -> None:
     _record_run(f"strategy.{key}", f"Strategy tick {key}", lambda s: run_strategy_tick(s, key))
 
 
-def job_crypto_momentum_tick() -> None:
-    job_strategy_tick(CRYPTO_STRATEGY_KEY)
+def strategy_faults(session) -> dict[str, Fault]:
+    """What is wrong with the strategies in this process: a folder that could not be loaded, a
+    job that could not be set up, or a strategy in paper with no folder here (a private folder
+    that is not where this process looks)."""
+    classes = available()
+    out = manifest.faults()
+    for key in session.execute(
+        select(Strategy.key).where(Strategy.status.in_(("paper", "live"))).order_by(Strategy.key)
+    ).scalars():
+        if key not in classes:
+            out.setdefault(key, Fault(True, "it is trading on paper but has no folder here"))
+    return out
 
 
 def register_strategy_jobs(scheduler: SchedulerPort) -> None:
+    """The dispatcher, then every job the strategy folders ask for (`schedule:` in their
+    strategy.yaml). A job that cannot be set up is reported and the rest still run."""
     scheduler.add_cron_job("predictions.dispatch", "*/15 * * * *", job_dispatch_predictions)
-    scheduler.add_cron_job("crypto_momentum.tick", "20 */4 * * *", job_crypto_momentum_tick)
+    classes = available()  # imports every strategy: a broken one has no jobs
+    for m in manifest.manifests().values():
+        for job in m.schedule if m.key in classes else ():
+            try:
+                scheduler.add_cron_job(job.job, job.when, manifest.runner(m, job))
+            except (Exception, SystemExit) as exc:  # noqa: BLE001
+                manifest.fault(m.key, f"its job {job.job} is not running: {exc}", out=False)

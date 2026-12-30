@@ -38,12 +38,12 @@ from sova.execution import portfolio as pf
 from sova.execution.engine import ExecutionEngine
 from sova.execution.registry import ensure_strategy_row, load_strategy
 from sova.execution.strategy import SignalSpec
+from sova.execution.yardsticks import random_direction_series
 from sova.ingestion.marketdata.service import resolve_instrument, upsert_bars
 from sova.knowledge import calendar as mcal
 from sova.models import Backtest, Bar, Fill, Instrument, Lot, Order, Portfolio
 from sova.providers.broker.sim import SimulatedPaperBroker
 from sova.services import audit
-from sova.strategies.null_baselines import random_direction_series
 
 log = logging.getLogger("sova.backtest")
 

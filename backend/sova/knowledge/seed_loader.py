@@ -30,6 +30,7 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from sova.execution import manifest
 from sova.models import Entity, Instrument, Skill, SkillVersion, Source
 
 SEED_DIR = Path(__file__).parent / "seed"
@@ -186,8 +187,9 @@ def seed_universes(session: Session, report: SeedReport) -> None:
 
 
 def seed_skill_files() -> list[tuple[str, Path]]:
-    """(skill key, file) of every seed skill: domain skills (`seed.<stem>`) and agent role
-    skills (`agent.<stem>` from skills/agents/). README.md files are documentation."""
+    """(skill key, file) of every seed skill: domain skills (`seed.<stem>`), agent role
+    skills (`agent.<stem>` from skills/agents/) and the strategies' prompts (`prompts:` in
+    their strategy.yaml). README.md files are documentation."""
     skills_dir = SEED_DIR / "skills"
     if not skills_dir.exists():
         return []
@@ -199,7 +201,16 @@ def seed_skill_files() -> list[tuple[str, Path]]:
         for p in sorted((skills_dir / "agents").glob("*.md"))
         if p.name != "README.md"
     ]
+    files += [(p.key, m.path(p.file)) for m in manifest.manifests().values() for p in m.prompts]
     return files
+
+
+def _source_name(path: Path) -> str:
+    """..."""
+    skills_dir = SEED_DIR / "skills"
+    if path.is_relative_to(skills_dir):
+        return str(path.relative_to(skills_dir))
+    return f"{path.parent.name}/{path.name}"
 
 
 def owner_chosen(version: SkillVersion | None) -> bool:
@@ -302,7 +313,7 @@ def seed_skills(session: Session, report: SeedReport, force: bool = False) -> No
             skill_id=skill.id,
             version=next_version,
             content=content,
-            params={"sha256": digest, "source_file": str(path.relative_to(skills_dir))},
+            params={"sha256": digest, "source_file": _source_name(path)},
             status="staged" if held else "active",
             parent_version_id=versions[0].id if versions else None,
             promoted_at=None if held else now,

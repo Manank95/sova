@@ -70,7 +70,7 @@ MIN_SCORED_PREDICTIONS = 10  # Brier needs this many scored predictions to count
 MIN_CLOSED_TRADES = 10  # hit rate / drawdown need this many closed lots
 MIN_SHARPE_DAYS = 20  # realized-P&L Sharpe needs this many days with a close
 SHARPE_WINDOW_DAYS = 90
-NULL_SHARPE = 0.0  # cash null baseline until the execution stream's null_baselines land
+NULL_SHARPE = 0.0  # cash null baseline (execution/yardsticks.py has the traded ones)
 PCT_Q = Decimal("0.001")  # allocations.*_pct are Numeric(6, 3)
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
@@ -671,6 +671,7 @@ class Allocator:
                 continue
             accepted[sid] = pct
 
+        # Budget: accepted changes + untouched deployable rows must fit 100 − reserve.
         deployed = ZERO
         for sid, cur in current.items():
             if cur.is_user_reserved:

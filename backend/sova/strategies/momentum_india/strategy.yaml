@@ -1,0 +1,9 @@
+key: momentum_india
+spec: ../momentum_us/spec.md
+tuning:
+  params:
+    lookback_days: {kind: int, lo: 126, hi: 252, source: "momentum-us-india.md §2: 126 / 189 / 252"}
+    skip_days: {kind: int, lo: 0, hi: 21, source: "momentum-us-india.md §2: 0 or 21"}
+    rebalance_band_pct: {kind: float, lo: 0, hi: 30, source: "momentum-us-india.md §2: 0-30"}
+    regime_sma_days: {kind: int, lo: 100, hi: 200, source: "momentum-us-india.md §2: 100-200"}
+  below: [[skip_days, lookback_days]]

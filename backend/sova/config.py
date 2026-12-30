@@ -320,6 +320,12 @@ class Settings(BaseSettings):
     worker_db_wait_s: int = 300
     worker_heartbeat_interval_s: int = 60
 
+    # --- Strategy folders (sova.execution.manifest; docs/strategy-folders.md) ---
+    # Folders of private strategies besides <repo>/private/strategies, separated by ":".
+    strategy_dirs: str = ""
+    # Built-in or private strategies to leave out altogether, by key, separated by commas.
+    strategies_off: str = ""
+
 
     # --- Gateway / hosted readiness (sova.gateway, sova.api.auth;
     # docs/design/deployment-shapes.md) ---
@@ -420,6 +426,19 @@ def _export_aws_env() -> None:
                 # ANTHROPIC_API_KEY: the anthropic SDK has the same blind spot as boto3.
                 if (key.startswith("AWS_") or key == "ANTHROPIC_API_KEY") and value:
                     os.environ.setdefault(key, value)
+
+
+def env_value(name: str) -> str:
+    """One `SOVA_*` variable that has no field above because its name is made at run time
+    (`SOVA_CRON_<JOB>`): from the environment, else the .env files Settings reads."""
+    from dotenv import dotenv_values
+
+    if name in os.environ:
+        return os.environ[name].strip()
+    for path in (Path(".env"), REPO_ROOT / ".env"):
+        if path.is_file() and (value := dotenv_values(path).get(name)):
+            return value.strip()
+    return ""
 
 
 @lru_cache

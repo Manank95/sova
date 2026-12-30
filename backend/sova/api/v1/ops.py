@@ -49,6 +49,7 @@ from sova.api.v1.schemas import (
     WorkerHealth,
 )
 from sova.config import Settings
+from sova.execution import manifest
 from sova.models import Agent, AgentRun, AuditLog, Event, User
 
 TEXT_MAX = 500  # an error or a check detail on the wire
@@ -123,8 +124,14 @@ JOB_AGENTS: dict[str, tuple[str, ...]] = {
     "score": ("scorer.job",),
     "paper.fill.nse": ("paper.fill",),
     "paper.fill.us": ("paper.fill",),
-    "crypto_momentum.tick": ("strategy.crypto_momentum",),
     "review.weekly.retry": ("review.weekly",),
+    # A strategy's own jobs say it in its folder (`recorded_as:` in strategy.yaml).
+    **{
+        job.job: manifest.recorded_as(m, job)
+        for m in manifest.manifests().values()
+        for job in m.schedule
+        if manifest.recorded_as(m, job) != (job.job,)
+    },
 }
 
 _REGISTERED: list[tuple[str, str]] | None = None

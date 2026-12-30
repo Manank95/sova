@@ -8,11 +8,9 @@ immediately). Code only, family 'quant' (design §3 "Quant momentum US").
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from decimal import Decimal
-
 from sova.execution.registry import register
 from sova.execution.strategy import CodeStrategy, SignalSpec, StrategyContext
+from sova.strategies._momentum_common import momentum_scores, rank_symbols
 
 DEFAULTS = {
     "universe": ["SPY", "QQQ", "IWM", "XLE", "GLD", "TLT", "EFA", "EEM", "VNQ", "DBC"],
@@ -25,29 +23,6 @@ DEFAULTS = {
     "benchmark": "SPY",
     "asset_class": "etf",
 }
-
-
-def momentum_scores(
-    closes_by_symbol: dict[str, Sequence[Decimal | float]], lookback: int = 252, skip: int = 21
-) -> dict[str, float]:
-    """12-1 momentum per symbol; symbols without `lookback + 1` closes are omitted."""
-    scores: dict[str, float] = {}
-    for symbol, closes in closes_by_symbol.items():
-        if len(closes) <= lookback or skip >= lookback:
-            continue
-        end = float(closes[-1 - skip])
-        start = float(closes[-1 - lookback])
-        if start <= 0:
-            continue
-        scores[symbol] = end / start - 1.0
-    return scores
-
-
-def rank_symbols(scores: dict[str, float], top_n: int, positive_only: bool) -> list[str]:
-    ranked = sorted(scores, key=lambda s: (scores[s], s), reverse=True)
-    if positive_only:
-        ranked = [s for s in ranked if scores[s] > 0]
-    return ranked[:top_n]
 
 
 @register

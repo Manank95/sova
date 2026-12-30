@@ -1,0 +1,6 @@
+# Learning mode: one small paper position per scored call. Runs with the evening strategies
+# (`paper.run`) and whenever a call is registered (`predictions.dispatch`).
+key: call_follower
+not_tunable: >-
+  it measures the calls; every scored call paper-trades (owner principle), so what it follows
+  is not a parameter to tune

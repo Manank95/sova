@@ -1,8 +1,8 @@
 """Strategy registry: code classes by key, and the matching `strategies` rows.
 
-Strategies register with `@register`; `sova.strategies` imports every module so
-`load_strategy()` sees them. A new strategy row always starts at status
-`'backtest'` (design §3 incubation) — promotion is an owner action.
+Strategies register with `@register`; `sova.strategies` imports every strategy folder
+(sova/execution/manifest.py) so `load_strategy()` sees them. A new strategy row always starts
+at status `'backtest'` (design §3 incubation) — promotion is an owner action.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from sova.execution import manifest
 from sova.execution.strategy import StrategyProtocol, validate_strategy_class
 from sova.models import Strategy
 from sova.services import audit
@@ -22,7 +23,16 @@ _DISCOVERED = False
 
 
 def register(cls: type) -> type:
+    """Class decorator. A class in a strategy folder registers under that folder's name only
+    (a copied folder keeps the key it was copied from), and not at all when the folder is
+    switched off or was refused and its code is only imported by another strategy."""
     validate_strategy_class(cls)
+    if cls.__module__.startswith("sova.strategies."):
+        folder = cls.__module__.split(".")[2]
+        if cls.key != folder:
+            raise ValueError(f'the class in the folder {folder} says key = "{cls.key}"')
+        if folder not in manifest.manifests():
+            return cls
     existing = STRATEGIES.get(cls.key)
     if existing is not None and existing is not cls:
         raise ValueError(f"strategy key {cls.key!r} already registered by {existing.__name__}")
@@ -33,6 +43,7 @@ def register(cls: type) -> type:
 def _discover() -> None:
     global _DISCOVERED
     if not _DISCOVERED:
+        importlib.import_module("sova.execution.yardsticks")
         importlib.import_module("sova.strategies")
         _DISCOVERED = True
 

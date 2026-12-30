@@ -58,6 +58,9 @@ services:
       # Reports (data/reports/*) and worker-heartbeat.json persist on the host; the repo
       # root inside the image is /app (backend/Dockerfile), so this is <repo>/data there.
       - ./data:/app/data
+      # Private strategy folders (private/strategies/<key>/), read-only. Not in the image, so a
+      # change needs `make worker-restart`, not a rebuild (docs/strategy-folders.md).
+      - ./private:/app/private:ro
     # No `ports:` on purpose - the worker serves nothing.
     healthcheck:  # fresh heartbeat (< 3 min) AND health=ok (scheduler ticking, no job running > 3 h)
       test: ["CMD", "python", "-m", "sova.worker.heartbeat"]

@@ -2515,14 +2515,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-backfill", action="store_true", help="backtest: stored bars only")
     p.set_defaults(fn=cmd_intraday)
 
-
     p = sub.add_parser(
         "cost", help="LLM spend from agent_runs: today | month [--by agent|model|day]"
     )
     p.add_argument("period", choices=["today", "month"])
     p.add_argument("--by", choices=["agent", "model", "day"], default="agent")
     p.set_defaults(fn=cmd_cost)
-
 
     p = sub.add_parser(
         "decision",
@@ -2736,8 +2734,24 @@ def main(argv: list[str] | None = None) -> int:
     _register_review(sub)  # P5 M5
     _register_m7(sub)  # P5 M7: users, service, gateway --no-db-start
 
+    _strategy_commands(sub, sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     return args.fn(args)
+
+
+def _strategy_commands(sub, argv: list[str]) -> None:
+    """The commands strategies bring (`commands:` in strategy.yaml). Each is listed in the
+    help; the strategy's code is imported only for the one that is being run."""
+    from sova.execution import manifest
+
+    for m in manifest.manifests().values():
+        for name, command in m.commands.items():
+            if name in sub.choices:
+                print(f"{m.key}: `sova {name}` is a command of Sova's own", file=sys.stderr)
+                continue
+            p = sub.add_parser(name, help=command.help)
+            if argv[:1] == [name]:
+                manifest.extension(m, command.run)(p)
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:

@@ -10,7 +10,7 @@ raw input for an elicitation pass that produces a reviewable spec.
 
 2. **You answer the ambiguity list** (edit the spec in place or reply in chat). Where
    you say "I don't know", the default stands and becomes a backtest parameter sweep.
-3. **Code** — the strategy lands in `backend/sova/strategies/<key>.py` implementing the
+3. **Code** — the strategy gets a folder (docs/strategy-folders.md) whose class implements the
    StrategyProtocol (code-only where possible; an LLM step only where the rule is
    genuinely qualitative, e.g. "management quality", and then the LLM output is
    scored like any prediction).

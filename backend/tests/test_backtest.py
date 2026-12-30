@@ -495,8 +495,8 @@ def test_paper_promote_refuses_a_degraded_row_unless_forced(
     import contextlib
 
     import sova.cli as cli
+    from sova.execution.yardsticks import RandomDirection
     from sova.models import AuditLog, Strategy
-    from sova.strategies.null_baselines import RandomDirection
 
     sym, _ = _make_instrument(db_session, lambda i: 100 + 0.5 * i)
     cls = _silent(sym)

@@ -51,6 +51,7 @@ from sova.api.v1.schemas import (
     SkillVersionRef,
     ThemeRef,
 )
+from sova.execution import manifest
 from sova.intelligence.scorer import SCORING_GRACE, STEERED_KEY, is_steered, steered_clause
 from sova.models import (
     Agent,
@@ -81,7 +82,12 @@ DIRECTIONS = ("up", "down", "neutral", "volatile")
 ORDERS = ("registered_desc", "horizon_asc")
 HORIZON_CURSOR = "h."  # marks a cursor issued under order=horizon_asc
 
+# The rules without a model that belong beside an agent: they answer the same question on the
+# same instrument and horizon (`yardsticks:` in a strategy's strategy.yaml).
 BASELINES: dict[str, tuple[str, ...]] = {
+    m.key: tuple(y.agent for y in m.yardsticks)
+    for m in manifest.manifests().values()
+    if m.yardsticks
 }
 
 
@@ -95,12 +101,18 @@ class EvidenceRule:
     since: datetime | None = None  # count calls registered from here only
 
 
-# The only place these thresholds live in code; each row quotes the ledger entry.
+# The core's own thresholds; each row quotes the ledger entry.
 EVIDENCE: dict[str, EvidenceRule] = {
     # B50: "re-measure on predictions registered from 2026-11-22 ... after >= 60 scored"
     "research.synthesizer": EvidenceRule(
         "B50", 60, "scored calls", datetime(2026, 11, 22, tzinfo=UTC)
     ),
+    # A strategy's own threshold is in its folder (`evidence:` in strategy.yaml).
+    **{
+        m.key: EvidenceRule(e.ledger, e.needed, e.unit, e.since)
+        for m in manifest.manifests().values()
+        if (e := m.evidence) is not None
+    },
 }
 
 

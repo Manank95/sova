@@ -1,0 +1,4 @@
+# Buys three broad US funds and holds them: the yardstick with real paper fills. The shortest
+# example of a strategy: this file, the code and a write-up. Runs with the evening strategies.
+key: core_index
+not_tunable: a yardstick, bought and held

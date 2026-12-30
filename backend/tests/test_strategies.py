@@ -7,13 +7,13 @@ from types import SimpleNamespace
 
 from sova.execution.registry import available
 from sova.execution.strategy import SignalSpec, StrategyProtocol
+from sova.execution.yardsticks import BuyAndHold, RandomDirection, random_direction_series
 from sova.strategies.baseline_momentum import (
     DEFAULTS,
     BaselineMomentum,
     momentum_scores,
     rank_symbols,
 )
-from sova.strategies.null_baselines import BuyAndHold, RandomDirection, random_direction_series
 
 
 def _linear(start: float, step: float, n: int) -> list[Decimal]:

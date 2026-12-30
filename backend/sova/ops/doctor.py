@@ -716,6 +716,32 @@ def check_strategies(ctx: DoctorContext) -> list[Check]:
     return [Check("strategies", OK, f"{sum(counts.values())} total: {detail}")]
 
 
+def check_strategy_folders(ctx: DoctorContext) -> list[Check]:
+    """Every strategy folder read and imported (sova/execution/manifest.py), here and in the
+    worker. One left out is a FAIL: whatever that strategy holds is not being managed."""
+    from sova.execution import manifest
+    from sova.execution.registry import available
+    from sova.worker import heartbeat as hb
+
+    available()
+    here = {key: (f.out, f.why) for key, f in manifest.faults().items()}
+    beat = hb.read_heartbeat(hb.heartbeat_path(ctx.settings))
+    faults = {**here, **hb.strategy_faults(beat)}
+    if faults:
+        return [
+            Check(
+                "folders",
+                FAIL if out else WARN,
+                f"{key} {'is left out' if out else 'has a fault'}: {why}",
+                "docs/strategy-folders.md",
+            )
+            for key, (out, why) in sorted(faults.items())
+        ]
+    found = manifest.manifests().values()
+    private = sum(1 for m in found if m.private)
+    return [Check("folders", OK, f"{len(found)} strategy folders read, {private} private")]
+
+
 def check_skills(ctx: DoctorContext) -> list[Check]:
     """Seed drift: a seed skill file whose text differs from the active version in the
     database (sha256 of the file against `skill_versions.params.sha256`). Agents read the
@@ -998,6 +1024,7 @@ PROBES: list[Callable[[DoctorContext], list[Check]]] = [
     check_jobs,
     check_budget,
     check_strategies,
+    check_strategy_folders,
     check_decisions,
     check_follower,
     check_calendars,

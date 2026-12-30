@@ -7,6 +7,12 @@ rates, dollar, gold, region and defense ETFs plus the 3x legs TNA/TZA and SOXL/S
 Advisory: it registers predictions (ADR-0003, immutable, scored like every other
 prediction) and writes a report; it never sizes or places an order.
 
+Why it exists (2026-11-06): the research swarm is capped and was FIFO, the daily-picks
+universe had no inverse legs, and the macro playbook had no election section — so the
+midterm sweep of 2026-11-04 was recorded, triaged and never turned into a call. The owner
+now runs this when they catch news (`--event "..."`), with the stored events that match,
+the open predictions by other Sova agents and the latest 1d features as the pack.
+
 Pack sources are existing stores only (events, predictions, bars); no live fetch. Headlines
 are quoted verbatim as untrusted data (lessons/0002); the owner's `--event` note is the
 only trusted text in the pack. Cost: one Haiku-tier call, about $0.03.
@@ -26,7 +32,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 
 from sova.config import REPO_ROOT
-from sova.execution import intraday
+from sova.execution import intraday, manifest
 from sova.execution.intraday import horizon_end_for
 from sova.intelligence.agents import ensure_agent, finish_run, start_run
 from sova.intelligence.bar_features import bar_stats
@@ -177,6 +183,11 @@ def derive_terms(text: str, extra: list[str] | None = None) -> list[str]:
     return out[:12]
 
 
+def _strategy_events() -> list[str]:
+    """Event types the strategies store for themselves (`own_events:` in strategy.yaml)."""
+    return [kind for m in manifest.manifests().values() for kind in m.own_events]
+
+
 def find_events(
     session, terms: list[str], since: datetime, limit: int, now: datetime
 ) -> list[Event]:
@@ -189,6 +200,15 @@ def find_events(
     like = [or_(Event.title.op("~*")(pat), Event.summary.op("~*")(pat)) for pat in pats]
     rows = (
         session.execute(
+            select(Event)
+            .where(
+                or_(Event.occurred_at >= since, Event.discovered_at >= since),
+                Event.discovered_at <= now,
+                ~Event.event_type.in_([PACK_EVENT_TYPE, *_strategy_events()]),
+                or_(*like),
+            )
+            .order_by(Event.importance.desc().nulls_last(), Event.occurred_at.desc())
+            .limit(limit * 2)
         )
         .scalars()
         .all()
@@ -446,6 +466,9 @@ def render_report(run: MacroEventRun) -> str:
         f"{u.get('cache_write', 0)}), output {u.get('output', 0)}",
         f"- agent run: {run.agent_run_id}",
         f"- pack event: {run.pack_event_id}",
+        "- scoring: a call is a HIT only when the close-to-close move from the last stored "
+        "close reaches `expected_move_pct` in the called direction by the horizon close "
+        "(same strict rule as daily picks); Brier = (confidence - hit)^2.",
     ]
     return "\n".join(out) + "\n"
 

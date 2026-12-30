@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -156,9 +156,29 @@ def wait_for_db(
         return True
 
 
+class _OneOfEach(SchedulerPort):
+    """The scheduler, refusing a job key it already has: APScheduler would replace the first."""
+
+    def __init__(self, inner: SchedulerPort):
+        self._inner, self._keys = inner, set()
+
+    def add_cron_job(self, key: str, cron: str, fn: Callable[[], None]) -> None:
+        if key in self._keys:
+            raise ValueError(f"there is already a job {key}")
+        self._inner.add_cron_job(key, cron, fn)
+        self._keys.add(key)
+
+    def start(self) -> None:
+        self._inner.start()
+
+    def shutdown(self) -> None:
+        self._inner.shutdown()
+
+
 def register_jobs(scheduler: SchedulerPort) -> None:
     """Every scheduled job, in one place (imports stay lazy: each module pulls in its
     strategy / provider code)."""
+    scheduler = _OneOfEach(scheduler)
     scheduler.add_cron_job("heartbeat", "*/5 * * * *", db_heartbeat)
     from sova.worker.jobs import register_ingestion_jobs, register_intelligence_jobs
 
@@ -167,16 +187,9 @@ def register_jobs(scheduler: SchedulerPort) -> None:
     from sova.worker.execution_jobs import register_execution_jobs
 
     register_execution_jobs(scheduler)
-    from sova.worker.strategy_jobs import register_strategy_jobs
-
-    register_strategy_jobs(scheduler)
     from sova.worker.intraday_jobs import register_intraday_jobs
 
     register_intraday_jobs(scheduler)
-
-    register_long_term_jobs(scheduler)
-
-
     # P5 M5. Only a worker rebuilt from this code has it: the compose image is baked.
     from sova.worker.review_jobs import register_review_jobs
 
@@ -184,6 +197,10 @@ def register_jobs(scheduler: SchedulerPort) -> None:
     from sova.worker.manual_jobs import register_manual_jobs
 
     register_manual_jobs(scheduler)
+    # Last: a job of a strategy may not take the name of one of the core's.
+    from sova.worker.strategy_jobs import register_strategy_jobs
+
+    register_strategy_jobs(scheduler)
 
 
 def stuck_runs(session, now: datetime, max_age_s: int = STUCK_RUN_S) -> list[tuple[str, datetime]]:
@@ -203,6 +220,13 @@ def stuck_runs(session, now: datetime, max_age_s: int = STUCK_RUN_S) -> list[tup
 def stuck_runs_db(now: datetime) -> list[tuple[str, datetime]]:
     with session_scope() as session:
         return stuck_runs(session, now)
+
+
+def strategy_faults_db() -> dict[str, dict]:
+    from sova.worker.strategy_jobs import strategy_faults
+
+    with session_scope() as session:
+        return {key: asdict(fault) for key, fault in strategy_faults(session).items()}
 
 
 def health_problems(
@@ -251,6 +275,7 @@ def beat(
     *,
     ping=ping_db,
     stuck=stuck_runs_db,
+    faults=strategy_faults_db,
     now: datetime | None = None,
 ) -> dict | None:
     """Write one heartbeat with the worker's own health verdict (never raises: a full disk
@@ -258,6 +283,7 @@ def beat(
     skipped (the beat already says `db: down`); the stall check needs no database."""
     now = now or datetime.now(UTC)
     stuck_rows: list[tuple[str, datetime]] = []
+    found: dict[str, dict] = {}
     try:
         ping()
         db_status = "up"
@@ -265,6 +291,10 @@ def beat(
             stuck_rows = stuck(now)
         except Exception as exc:
             log.warning("heartbeat: wedged-job check skipped: %s", _one_line(exc))
+        try:
+            found = faults()
+        except Exception as exc:
+            log.warning("heartbeat: strategy check skipped: %s", _one_line(exc))
     except Exception as exc:
         db_status = f"down: {_one_line(exc, 120)}"
         log.warning("heartbeat: database unreachable: %s", _one_line(exc))
@@ -281,6 +311,7 @@ def beat(
             next_runs=next_runs,
             scheduler_running=scheduler.running,
             problems=problems,
+            strategy_faults=found,
         )
     except Exception as exc:
         log.error("heartbeat file %s not written: %s", path, _one_line(exc))

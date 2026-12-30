@@ -10,7 +10,7 @@ The classic recipe, made explicit and configurable:
    `expected_currency` are dropped too, so an unseeded NSE name can never be
    sized as if it were USD.
 2. Score: close[t - skip] / close[t - lookback] - 1 (twelve months of return
-   skipping the most recent month; `baseline_momentum.momentum_scores`).
+   skipping the most recent month; `momentum_scores`).
 3. Select: top-N by score, optionally positive-only (absolute momentum per name).
 4. Regime: no new buys while the regime symbol (SPY / ^NSEI) closes below its
    200-day SMA; positions are kept unless `regime_exit_positions`. Insufficient
@@ -57,7 +57,6 @@ from sqlalchemy import select
 from sova.execution.strategy import CodeStrategy, SignalSpec, StrategyContext
 from sova.knowledge import calendar as mcal
 from sova.models import Instrument
-from sova.strategies.baseline_momentum import momentum_scores, rank_symbols
 
 UNIVERSES_PATH = Path(__file__).resolve().parents[1] / "knowledge" / "seed" / "universes.yaml"
 TRADING_DAYS = 252
@@ -94,6 +93,29 @@ def load_universes() -> dict[str, dict[str, Any]]:
         return {}
     data = yaml.safe_load(UNIVERSES_PATH.read_text()) or {}
     return dict(data.get("universes", {}) or {})
+
+
+def momentum_scores(
+    closes_by_symbol: dict[str, Sequence[Decimal | float]], lookback: int = 252, skip: int = 21
+) -> dict[str, float]:
+    """12-1 momentum per symbol; symbols without `lookback + 1` closes are omitted."""
+    scores: dict[str, float] = {}
+    for symbol, closes in closes_by_symbol.items():
+        if len(closes) <= lookback or skip >= lookback:
+            continue
+        end = float(closes[-1 - skip])
+        start = float(closes[-1 - lookback])
+        if start <= 0:
+            continue
+        scores[symbol] = end / start - 1.0
+    return scores
+
+
+def rank_symbols(scores: dict[str, float], top_n: int, positive_only: bool) -> list[str]:
+    ranked = sorted(scores, key=lambda s: (scores[s], s), reverse=True)
+    if positive_only:
+        ranked = [s for s in ranked if scores[s] > 0]
+    return ranked[:top_n]
 
 
 def universe_symbols(key: str) -> list[str]:

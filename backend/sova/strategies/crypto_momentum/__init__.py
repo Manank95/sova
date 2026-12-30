@@ -22,7 +22,7 @@ roughly 10-20% of the bucket per week -> 0.3-0.7%/month of fee drag, so the mome
 premium has to clear ~4-8%/year before the strategy is worth its costs. Membership
 changes (entering/exiting on the 84/28-day signals) are the other cost centre: a
 choppy range (2019, 2022 style) that flips eligibility every few weeks roughly
-doubles the drag. See docs/strategies/crypto-momentum.md.
+doubles the drag. See spec.md.
 """
 
 from __future__ import annotations

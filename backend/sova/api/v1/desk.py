@@ -23,6 +23,7 @@ from sova.api.v1.schemas import (
     StrategyRow,
 )
 from sova.config import Settings
+from sova.execution import manifest, yardsticks
 from sova.execution import portfolio as ledger
 from sova.models import (
     Agent,
@@ -42,9 +43,6 @@ from sova.models import (
 BENCHMARK_SYMBOL = "SPY"
 TRADING_STATUSES = ("paper", "live")
 HIDDEN_STATUSES = ("retired", "draft")
-# The yardsticks of every backtest: never funded, never traded. Their figures are in each
-# strategy's Backtests tab; as rows of the board they only read as two idle strategies.
-BASELINE_KEYS = ("null_buy_hold", "null_random")
 OPEN_ORDER_STATUSES = ("new", "submitted", "partially_filled")
 SPARK_WINDOW = timedelta(days=60)  # ~30 stored days: a snapshot exists only on fill days
 GUARDED_ACTIONS = ("risk_limit.changed", "allocation.bounds_changed")
@@ -197,7 +195,9 @@ def strategy_board(
     strategies = list(
         session.execute(
             select(Strategy)
-            .where(Strategy.status.notin_(HIDDEN_STATUSES), Strategy.key.notin_(BASELINE_KEYS))
+            # The yardsticks of every backtest are in each strategy's Backtests tab; as rows
+            # here they only read as two idle strategies.
+            .where(Strategy.status.notin_(HIDDEN_STATUSES), Strategy.key.notin_(yardsticks.KEYS))
             .order_by(Strategy.key)
         ).scalars()
     )
@@ -382,6 +382,19 @@ def attention(
                 detail=(f"last beat {int(age.total_seconds() // 60)} min ago. " if age else "")
                 + "Start it with `make worker-up`.",
                 since=hb.heartbeat_time(beat),
+            ),
+        )
+    here = {key: (f.out, f.why) for key, f in manifest.faults().items()}
+    for key, (out, why) in {**here, **hb.strategy_faults(beat)}.items():
+        items.insert(
+            0,
+            AttentionItem(
+                severity="fault" if out else "warn",
+                kind="strategy.left_out" if out else "strategy.fault",
+                title=f"{key} is not running, and what it holds is not being managed"
+                if out
+                else f"Part of {key} is not running",
+                detail=why,
             ),
         )
     for problem in hb.problems_of(beat):

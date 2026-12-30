@@ -15,8 +15,8 @@ partner and lead engineer. This file is the entry point; everything else is in `
 5. `lessons/` — numbered lessons; read 0002 (untrusted content), 0007 (parallel-agent file
    discipline), 0008 (verifier), 0013–0016 before touching the worker, scheduler or Bedrock,
    0021–0022 before touching the intelligence pass or anything that writes predictions.
-6. `docs/architecture.md`, `docs/decisions/` (ADRs), `docs/design/*`, `docs/data-model.md` for the why; `docs/strategies/*.md`
-   for each strategy's spec and implementation notes.
+6. `docs/architecture.md`, `docs/decisions/` (ADRs), `docs/design/*`, `docs/data-model.md` for the why; `spec.md` in each
+   strategy's folder (`backend/sova/strategies/<key>/`; the format: `docs/strategy-folders.md`).
 Session memory (auto-loaded) summarises decisions; the docs above are the source of truth.
 
 ## Hard rules

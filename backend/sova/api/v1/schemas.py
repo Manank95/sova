@@ -858,7 +858,7 @@ class BacktestRow(BaseModel):
 
 class StrategySpec(BaseModel):
     key: str
-    path: str  # relative to the repository, e.g. docs/strategies/call-follower.md
+    path: str  # relative to the repository, e.g. backend/sova/strategies/call_follower/spec.md
     markdown: str  # our own document; still rendered through the sanitising viewer
 
 

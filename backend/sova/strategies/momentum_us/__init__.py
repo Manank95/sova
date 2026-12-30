@@ -5,7 +5,7 @@ family 'quant' (design §3 "Quant momentum US"). Sizing in USD is the engine's j
 this module only says what to hold and at what share of the bucket.
 
 Shared rules and every parameter live in `_momentum_common.CrossSectionalMomentum`;
-see docs/strategies/momentum-us-india.md for defaults, sweep ranges and limitations.
+see spec.md for defaults, sweep ranges and limitations.
 """
 
 from __future__ import annotations

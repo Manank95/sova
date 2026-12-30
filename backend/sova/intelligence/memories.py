@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from sova.execution import manifest
 from sova.models import Memory, User
 from sova.models.memory import MEMORY_KINDS, SCOPE_FORBIDDEN, SCOPE_PATTERN
 
@@ -63,6 +64,12 @@ READERS: dict[str, tuple[str, str, str]] = {
         "agent",
         "Writes each theme's analysis and its calls (not the map step that files stories).",
     ),
+    # Strategies whose agent reads the notes (`notes:` in strategy.yaml).
+    **{
+        m.key: (m.notes.label, "strategy", m.notes.about)
+        for m in manifest.manifests().values()
+        if m.notes is not None
+    },
 }
 
 BLOCK_HEADER = (

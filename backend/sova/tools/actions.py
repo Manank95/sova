@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from sova.api.v1 import proposals, research
 from sova.api.v1.access import Principal
 from sova.config import get_settings
+from sova.intelligence.memories import READERS
 from sova.tools.base import ORIGIN, Need, Tool, ToolArgs, ToolError, ToolResult, ref
 
 
@@ -130,6 +131,9 @@ class ProposeMemoryArgs(ToolArgs):
         default="chat",
         min_length=1,
         max_length=100,
+        description="who it is for: chat (the default), or one scored agent "
+        f"({', '.join(k for k in READERS if k not in ('all', 'chat'))}), or all; only name a "
+        "scored agent or all when the user asks for it",
     )
     reason: str = Field(default="", max_length=400, description="why the user wants it remembered")
     evidence: list[EvidenceRef] = Field(

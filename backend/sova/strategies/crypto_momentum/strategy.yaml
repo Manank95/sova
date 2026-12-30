@@ -1,0 +1,12 @@
+key: crypto_momentum
+schedule:
+  # Every four hours, after the bars of the 24/7 markets (:05).
+  - {job: crypto_momentum.tick, cron: "20 */4 * * *", run: tick}
+tuning:
+  params:
+    long_lookback_days: {kind: int, lo: 63, hi: 90, source: "crypto-momentum.md §2: 63 / 84 / 90"}
+    short_lookback_days: {kind: int, lo: 21, hi: 30, source: "crypto-momentum.md §2: 21 / 28 / 30"}
+    rebalance_band_pct: {kind: float, lo: 3, hi: 10, source: "crypto-momentum.md §2 sweep: 3-10"}
+    momentum_buffer_pct: {kind: float, lo: 2, hi: 6, source: "crypto-momentum.md sweep: 2-6"}
+    regime_sma_days: {kind: int, lo: 100, hi: 200, source: "crypto-momentum.md §3: 100-200"}
+  below: [[short_lookback_days, long_lookback_days]]

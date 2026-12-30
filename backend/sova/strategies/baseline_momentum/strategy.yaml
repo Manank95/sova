@@ -1,0 +1,3 @@
+key: baseline_momentum
+spec: ../momentum_us/spec.md
+not_tunable: a yardstick

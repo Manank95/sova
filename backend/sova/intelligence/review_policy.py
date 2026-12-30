@@ -6,6 +6,15 @@ decides what a proposal may touch, and the owner's accept checks it again
 changes behaviour: a staged skill version is never loaded (`load_skills` reads the ACTIVE
 version) and a proposal waits for the owner.
 
+Skills (`SKILL_AGENTS`): only the role skills of the agents whose scored calls record the
+version that made them (`predictions.skill_version_id`), so a new version can be judged
+against the old one on the scoreboard, AND whose seed file carries a reviewer region. Never
+the domain seed pack, never chat, never the owner's own SOP or intake, never a role whose
+version is not on any scored call. The rule is structural (`apply_edits`, `check_content`):
+the reviewer edits only between the region markers, everything outside must be the seed
+file's text byte for byte, and the region's text is plain ASCII calibration prose with no
+tags, fences, headings, links, override words or forbidden subjects (`region_problems`).
+
 Parameters (`PARAMS`): per strategy, a short list of keys with numeric bounds taken from
 each strategy's own spec (docs/strategies/*.md, the "sweep" columns) around its current
 default. Never sizing, capital, allocation, risk limits, bounds, status, universes,
@@ -26,12 +35,18 @@ from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any
 
+from sova.execution import manifest, yardsticks
+
+_FOLDERS = tuple(manifest.manifests().values())
+
 # ------------------------------------------------------------------------------ skills
 # skill key -> the agent key its version is recorded under on scored calls.
 SKILL_AGENTS: dict[str, str] = {
     "agent.research.synthesizer": "research.synthesizer",
     "agent.theme_analyst": "theme.analyst",
     "agent.macro_event": "agent.macro_event",
+    # A strategy's prompts say it in its folder (`reviewed_as:` in strategy.yaml).
+    **{p.key: p.reviewed_as for m in _FOLDERS for p in m.prompts if p.reviewed_as},
 }
 # Why every other skill is out of reach, for the screen and the tests.
 NOT_REVIEWABLE: dict[str, str] = {
@@ -42,6 +57,7 @@ NOT_REVIEWABLE: dict[str, str] = {
     "agent.strategy_elicitor": "owner intake of a new strategy",
     "agent.research.*": "analyst roles other than the synthesizer: their version is not on "
     "the scored calls, so a change could not be judged",
+    **{p.key: p.why_not for m in _FOLDERS for p in m.prompts if p.why_not},
 }
 MAX_EDITS = 3
 MAX_FIND_CHARS = 600
@@ -382,37 +398,20 @@ class StrategyParams:
     operator: str | None = None  # the agent whose calls the strategy acts on, if any
 
 
-_MOMENTUM = StrategyParams(
-    params={
-        "lookback_days": ParamSpec("int", 126, 252, "momentum-us-india.md §2: 126 / 189 / 252"),
-        "skip_days": ParamSpec("int", 0, 21, "momentum-us-india.md §2: 0 or 21"),
-        "rebalance_band_pct": ParamSpec("float", 0, 30, "momentum-us-india.md §2: 0-30"),
-        "regime_sma_days": ParamSpec("int", 100, 200, "momentum-us-india.md §2: 100-200"),
-    },
-    backtest=True,
-    below=(("skip_days", "lookback_days"),),
-)
 PARAMS: dict[str, StrategyParams] = {
-    "momentum_us": _MOMENTUM,
-    "momentum_india": _MOMENTUM,
-    "crypto_momentum": StrategyParams(
-        params={
-            "long_lookback_days": ParamSpec("int", 63, 90, "crypto-momentum.md §2: 63 / 84 / 90"),
-            "short_lookback_days": ParamSpec("int", 21, 30, "crypto-momentum.md §2: 21 / 28 / 30"),
-            "rebalance_band_pct": ParamSpec("float", 3, 10, "crypto-momentum.md §2 sweep: 3-10"),
-            "momentum_buffer_pct": ParamSpec("float", 2, 6, "crypto-momentum.md sweep: 2-6"),
-            "regime_sma_days": ParamSpec("int", 100, 200, "crypto-momentum.md §3: 100-200"),
-        },
-        backtest=True,
-        below=(("short_lookback_days", "long_lookback_days"),),
-    ),
+    m.key: StrategyParams(
+        params={k: ParamSpec(b.kind, b.lo, b.hi, b.source) for k, b in t.params.items()},
+        backtest=t.backtest,
+        no_backtest=t.no_backtest,
+        below=tuple(t.below),
+        operator=t.operator,
+    )
+    for m in _FOLDERS
+    if (t := m.tuning) is not None
 }
 NOT_TUNABLE: dict[str, str] = {
-    "call_follower": "it measures the calls; every scored call paper-trades (owner principle), "
-    "so what it follows is not a parameter to tune",
-    "baseline_momentum": "a yardstick",
-    "null_buy_hold": "a yardstick",
-    "null_random": "a yardstick",
+    **{m.key: m.not_tunable for m in _FOLDERS if m.not_tunable},
+    **{key: "a yardstick" for key in yardsticks.KEYS},
     "custom_*": "owner custom strategies are an owner pause point",
 }
 

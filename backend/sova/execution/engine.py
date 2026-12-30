@@ -55,6 +55,7 @@ from sova.models import (
     Portfolio,
     Prediction,
     Signal,
+    Strategy,
 )
 from sova.models.trading import ORDER_STATUSES
 from sova.providers.base import (
@@ -910,11 +911,14 @@ class ExecutionEngine:
         pinned to `now`. The risk engine is not consulted (a close only reduces
         exposure; see `_process_one`) and every order gets an `order.flatten` audit
         row carrying the reason."""
-        row = (
-            ensure_strategy_row(self.session, type(load_strategy(strategy)))
-            if isinstance(strategy, str)
-            else strategy
-        )
+        # By its stored row, so what a strategy holds can be closed even when its folder is gone.
+        row = strategy
+        if isinstance(strategy, str):
+            row = self.session.execute(
+                select(Strategy).where(Strategy.key == strategy)
+            ).scalar_one_or_none() or ensure_strategy_row(
+                self.session, type(load_strategy(strategy))
+            )
         at = now or self.now()
         held = pf.positions_by_symbol(self.session, self.portfolio, row.id)
         targets = [s for s, q in held.items() if q > 0 and (symbols is None or s in symbols)]

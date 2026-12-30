@@ -3,6 +3,7 @@
 .PHONY: up down db-up migrate api worker dash test lint ollama-up ollama-pull check-sources check-llm seed ingest triage-smoke
 
 up:            ## build and start db + api + worker
+	@mkdir -p data private/strategies  # docker would make a missing mount root's own
 	docker compose up -d --build db api worker
 
 down:
@@ -141,7 +142,7 @@ ONE_AT_A_TIME := flock data/build.lock
 
 worker-up:      ## build + start the worker container as $$(id -u):$$(id -g) (restart: unless-stopped; .env + ~/.aws:ro mounted); clears the pause sentinel
 	@rm -f $(WORKER_PAUSE_FILE)
-	@mkdir -p data
+	@mkdir -p data private/strategies  # docker would make a missing mount root's own
 	$(ONE_AT_A_TIME) docker compose up -d --build worker
 
 worker-down:    ## stop the worker container (stays stopped across reboots until worker-up) and pause the watchdog
@@ -155,6 +156,7 @@ worker-resume:  ## remove data/worker.paused so the cron watchdog supervises aga
 	@rm -f $(WORKER_PAUSE_FILE) && echo "watchdog resumed"
 
 worker-restart: ## pick up .env changes (cadence, budget, model id) without a rebuild
+	@mkdir -p data private/strategies
 	docker compose up -d --force-recreate worker
 
 worker-logs:    ## follow the worker container log (json-file, 5 x 20 MB rotation)

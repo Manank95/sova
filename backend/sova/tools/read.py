@@ -136,7 +136,7 @@ def strategies_board(session: Session, p: Principal, args: NoArgs) -> ToolResult
 
 
 class StrategyKey(ToolArgs):
-    strategy: str = Field(max_length=100, description="strategy key, e.g. momentum_us")
+    strategy: str = Field(max_length=100, description="strategy key, as strategies_board lists it")
 
 
 def strategy_detail(session: Session, p: Principal, args: StrategyKey) -> ToolResult:

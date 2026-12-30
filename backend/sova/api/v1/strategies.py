@@ -45,6 +45,7 @@ from sova.api.v1.schemas import (
     StrategySpec,
 )
 from sova.config import REPO_ROOT, Settings
+from sova.execution import manifest
 from sova.execution import portfolio as ledger
 from sova.models import (
     Agent,
@@ -62,17 +63,6 @@ from sova.models import (
 )
 
 SPEC_DIR = REPO_ROOT / "docs" / "strategies"
-# Documents whose file name is not the key with dashes.
-SPEC_NAMES = {
-    "momentum_us": "momentum-us-india",
-    "momentum_india": "momentum-us-india",
-    "baseline_momentum": "momentum-us-india",
-}
-# Worker jobs that run one strategy, by job-key prefix. Strategies ticked by the generic
-# `paper.run` are found with the worker's own `owns_its_jobs`.
-JOB_PREFIXES = {
-    "crypto_momentum": ("crypto_momentum.",),
-}
 CONFIG_ACTIONS = (
     "strategy.config_changed",
     "strategy.status_changed",
@@ -133,11 +123,9 @@ def next_run(strategy: Strategy, jobs: dict[str, datetime]) -> datetime | None:
     """The earliest scheduled job that runs this strategy, if any maps to it."""
     if not jobs or strategy.status not in ("paper", "live"):
         return None
-    times = [
-        at
-        for job, at in jobs.items()
-        if any(job.startswith(prefix) for prefix in JOB_PREFIXES.get(strategy.key, ()))
-    ]
+    folder = manifest.manifests().get(strategy.key)
+    own = {*(job.job for job in folder.schedule), *folder.runs_in} if folder else set()
+    times = [at for job, at in jobs.items() if job in own]
     if "paper.run" in jobs:
         from sova.execution.registry import available
         from sova.worker.execution_jobs import owns_its_jobs
@@ -221,14 +209,18 @@ def controls_for(
 
 # -------------------------------------------------------------------------- detail
 def _spec_file(strategy: Strategy) -> Path | None:
-    """The strategy's document, chosen from a listing of docs/strategies by name."""
+    """The strategy's document: the one in its folder, else (a draft that has no folder yet)
+    one from a listing of docs/strategies by name."""
+    folder = manifest.manifests().get(strategy.key)
+    if folder is not None:
+        own = folder.path(folder.spec)
+        return own if own.is_file() else None
     try:
         files = {f.stem: f for f in SPEC_DIR.iterdir() if f.is_file() and f.suffix == ".md"}
     except OSError:
         return None
     stored = Path(str((strategy.config or {}).get("spec_path") or "")).stem
     for stem in (
-        SPEC_NAMES.get(strategy.key),
         strategy.key.replace("_", "-"),
         f"{strategy.key}-spec",
         stored,
@@ -682,6 +674,13 @@ def backtests(session: Session, p: Principal, key: str, limit: int = 50) -> list
     ]
 
 
+def _shown(key: str, path: Path) -> str:
+    """The document's place without the machine's own path (a private folder may be anywhere)."""
+    if path.is_relative_to(REPO_ROOT):
+        return str(path.relative_to(REPO_ROOT))
+    return f"{key}/{path.name}"
+
+
 def spec(session: Session, key: str) -> StrategySpec:
     s = get_strategy(session, key)
     path = _spec_file(s)
@@ -689,7 +688,7 @@ def spec(session: Session, key: str) -> StrategySpec:
         raise HTTPException(status_code=404, detail="this strategy has no written spec")
     return StrategySpec(
         key=s.key,
-        path=str(path.relative_to(REPO_ROOT)),
+        path=_shown(s.key, path),
         markdown=path.read_text(encoding="utf-8", errors="replace"),
     )
 

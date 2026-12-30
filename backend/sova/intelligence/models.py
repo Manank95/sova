@@ -28,6 +28,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from sova.config import Settings, get_settings
+from sova.execution import manifest
 from sova.models import Agent, AgentRun
 from sova.providers.llm.model_ids import is_claude_model, to_anthropic_model_id, to_bedrock_model_id
 from sova.services import audit
@@ -39,6 +40,13 @@ DEFAULT_SENTINELS = ("default", "none", "-", "")
 
 # agent key -> (display name, agents.kind) for every agent that calls a chat model.
 AGENT_REGISTRY: dict[str, tuple[str, str]] = {
+    # The strategies' own agents (`agents:` in strategy.yaml). First, so that one with the name
+    # of an agent of the core does not change it.
+    **{
+        key: (agent.name, agent.kind)
+        for m in manifest.manifests().values()
+        for key, agent in m.agents.items()
+    },
     "triage": ("Triage analyst", "research"),
     "research.geopolitics_macro": ("Geopolitics & macro analyst", "research"),
     "research.sector_company": ("Sector & company analyst", "research"),

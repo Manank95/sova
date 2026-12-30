@@ -56,6 +56,7 @@ def write_heartbeat(
     next_runs=(),
     scheduler_running: bool | None = None,
     problems: list[str] | tuple[str, ...] = (),
+    strategy_faults: dict[str, dict] | None = None,
 ) -> dict:
     """Atomically write the liveness document and return it. `problems` is the worker's
     own verdict on itself (stalled scheduler, wedged job); non-empty -> `health: unhealthy`."""
@@ -70,6 +71,9 @@ def write_heartbeat(
         "scheduler_running": scheduler_running,
         "health": "unhealthy" if problems else "ok",
         "problems": [str(p) for p in problems],
+        # What is wrong with strategies in this worker ({key: {out, why}}). Not a health problem:
+        # a restart does not mend a folder.
+        "strategy_faults": dict(strategy_faults or {}),
         "next_runs": [
             {"job": key, "at": at.isoformat(timespec="seconds") if at else None}
             for key, at in next_runs
@@ -123,6 +127,16 @@ def problems_of(beat: dict | None) -> list[str]:
     if beat.get("health") == "unhealthy" and not listed:
         listed = ["worker reported unhealthy without detail"]
     return [str(p) for p in listed]
+
+
+def strategy_faults(beat: dict | None) -> dict[str, tuple[bool, str]]:
+    """{strategy: (it does not run at all, why)} as the worker last reported it."""
+    listed = (beat or {}).get("strategy_faults")
+    return {
+        str(key): (bool(f.get("out", True)), str(f.get("why", "")))
+        for key, f in (listed if isinstance(listed, dict) else {}).items()
+        if isinstance(f, dict)
+    }
 
 
 def check(path: Path | None = None, max_age_s: int = DEFAULT_MAX_AGE_S) -> int:

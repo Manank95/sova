@@ -94,7 +94,7 @@ from sova.models import (
     Strategy,
 )
 from sova.services import audit
-from sova.strategies.event_crude import clock_is_live, horizon_label
+from sova.strategies._calls_common import clock_is_live, horizon_label
 
 KEY = "call_follower"
 ACTOR = "strategy.call_follower"

@@ -12,8 +12,11 @@ import random
 from collections.abc import Sequence
 from datetime import date
 
+from sova.execution import manifest
 from sova.execution.registry import register
 from sova.execution.strategy import CodeStrategy, SignalSpec, StrategyContext
+
+KEYS = manifest.YARDSTICKS
 
 
 def random_direction_series(days: Sequence[date], seed: int, p_long: float = 0.5) -> list[int]:
