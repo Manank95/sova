@@ -1,4 +1,4 @@
-# Theme layer (2026-11-21, ledger B56)
+# Theme layer (2026-11-21)
 
 **Problem.** Research was one swarm per event. Nothing said that "gold's worst week", "Nasdaq in
 correction" and "bitcoin under $60k" were one move, and nothing connected this week's move to
@@ -37,6 +37,10 @@ The analyst may cite a precedent only by an id from those lists; cited ones are 
 for `SOVA_THEMES_DORMANT_DAYS` (7) a theme goes dormant, never deleted; a later storyline that
 continues it re-activates the same row with its history and its previous "watch next" list in
 front of the analyst. That list is how a theme's foresight can be checked later.
+
+**Who reads themes.** Live only (under retrodiction the table is the future): the swarm pack
+(`## Active market themes`) and in strategy briefs. `sova themes [show|update]
+[--all]` prints them with chain, outliers, watch list and history links.
 
 **Cost.** ≤ 4 calls a pass (a reply that fails validation is retried once, so up to 8 in the
 worst case), ≈ 6–10k input and ≈ 2k output tokens each (reply cap 4,000): ≈ $0.02–0.04 a call
@@ -200,11 +204,24 @@ files' `raw.tone` on every GDELT document (27,011 rows, average -2.62), and Mass
 per-ticker `raw.insights[].sentiment` label with a reason on all 7,770 Massive news rows of
 the last 30 days. Marketaux rows have a `sentiment` key that is null on all 337.
 
+**What keeps themes and calls from multiplying** (review of 2026-11-21: a scripted run produced
+ten identical open calls in four passes before these rules). A storyline with at least half
+its events already in a theme is marked `already in T-…` and stays there — a draft without a
+ref made of such storylines updates that theme instead of creating a second one; a `theme_ref`
+that names no tracked theme is rejected, never turned into a new theme; a theme is analysed
+once per pass however many drafts touched it; the analyst is shown its open calls on the
+theme and code refuses a call on an (instrument, direction) it already has open, with at most
+`SOVA_THEMES_MAX_CALLS` open per theme. Events triage flagged as carrying instructions are
+never candidates. Out-of-range numbers and unknown stage labels are clamped, not rejected.
+Theme calls are followed on paper by `call_follower`; other strategies ignore them, and a
+strategy brief shows themes once (as themes), not again as predictions.
+
 **Known limits.** Only the top 45 storylines by summed importance reach the map; the run output
 reports `storylines_total` and `events_not_shown`. Events arrive in the theme layer only after
 triage scored them ≥ 0.4, so a story triage under-scores is invisible here too. Theme titles,
 readings and watch lists are model text derived from untrusted news and are shown to later
 prompts labelled as such.
+
 
 ## Addendum 2026-11-23 (after the fresh-context review)
 

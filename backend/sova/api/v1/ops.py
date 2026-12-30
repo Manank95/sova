@@ -139,8 +139,10 @@ _REGISTERED_LOCK = threading.Lock()
 
 
 def registered_jobs() -> list[tuple[str, str]]:
-    """...
-..."""
+    """(job key, crontab) of every job this code registers, in registration order. Read
+    by handing the worker's own `register_jobs` a recorder: no scheduler is built or
+    started, nothing runs, no database is touched. Kept for the life of the process (the
+    cron strings come from Settings, which a process reads once)."""
     global _REGISTERED
     with _REGISTERED_LOCK:
         if _REGISTERED is None:
@@ -265,6 +267,7 @@ def jobs(session: Session, settings: Settings, now: datetime | None = None) -> O
     for key, _ in registered:
         for agent in job_agents(key):
             users_of.setdefault(agent, []).append(key)
+    titles = {j.job: j.title for m in manifest.manifests().values() for j in m.schedule}
     out: list[OpsJob] = []
     for key, cron in registered:
         agents = job_agents(key)
@@ -273,6 +276,7 @@ def jobs(session: Session, settings: Settings, now: datetime | None = None) -> O
         out.append(
             OpsJob(
                 key=key,
+                title=titles.get(key, ""),
                 schedule=cron,
                 agents=list(agents),
                 registered=key in next_runs,
@@ -500,6 +504,26 @@ def budget(session: Session, p, settings: Settings, now: datetime | None = None)
     )
 
 
+# What a spent daily budget does, clause by clause from the code (2026-12-20):
+# - `cost.budget_guard` is called by the worker's triage, themes, research-swarm,
+#   decision-shadow and weekly-review jobs and by the strategies that ask a model: each
+#   records a skipped run, or runs without its model step.
+#   Embeddings (`embeddings.job`) are not guarded.
+# - chat: `chat.loop.begin_turn` answers 429, and a reply in progress stops between model
+#   calls (`_over_budget`).
+# - research launches: `research.queue_swarm` answers 409 (dashboard, chat tool, MCP).
+# - owner-run CLI commands call the model functions directly, without the guard, and
+#   their spend counts (`budget_guard` docstring). `sova decision shadow` is the one
+#   exception: `shadow_score` keeps its guard.
+BUDGET_EFFECT_HARD = (
+    "Once today's spend reaches the budget, the worker skips its model-calling jobs until "
+    "midnight UTC (triage, themes, research swarms, the strategies that ask a model, the "
+    "decision shadow and the weekly review; a strategy's code-only steps still run, and "
+    "embeddings are not stopped), chat refuses new "
+    "messages and stops a reply in progress at its next model call, research launches are "
+    "refused, and commands run in a terminal are not stopped (except `sova decision "
+    "shadow`) and their spend counts."
+)
 BUDGET_EFFECT_SOFT = (
     "The hard stop is off: once today's spend reaches the budget each model-calling worker "
     "job records one `llm.budget_exceeded` audit row a day and keeps running, and chat and "
@@ -609,6 +633,8 @@ def data_quality(
             notes.append(f"bar gaps: the newest {QUALITY_ROWS} of {len(found)} are listed")
         if gaps:
             notes.append(
+                "volatility indices and 3x ETFs can move this much for real; for a stock or "
+                "ETF that split, re-pull: sova bars <symbol> --days 400"
             )
     except Exception as exc:
         session.rollback()

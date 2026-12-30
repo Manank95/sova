@@ -2,7 +2,7 @@
 
     sova gateway [--port 8000] [--no-dashboard] [--dev] [--db-wait S] [--no-db-start]
 
-The scheduler is NOT in this process. Since 2026-11-08 (docs/simplification-candidates.md S8)
+The scheduler is NOT in this process. Since 2026-11-08 (S8)
 the compose `worker` service (`make worker-up`) is the only thing that runs the schedule;
 the gateway is the viewer. There is nothing to guard against any more: two gateways are two
 read-mostly API servers, not two schedulers doubling every LLM job (lessons/0013).

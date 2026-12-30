@@ -66,10 +66,10 @@ function jobColumns(now: number): Column<OpsJob>[] {
       header: "Job",
       primary: true,
       width: "min-w-56",
-      sortValue: (row) => jobName(row.key),
+      sortValue: (row) => jobName(row),
       cell: (row) => (
         <span className="flex min-w-0 flex-col">
-          <span className="font-ui text-ui font-semibold [overflow-wrap:anywhere]">{jobName(row.key)}</span>
+          <span className="font-ui text-ui font-semibold [overflow-wrap:anywhere]">{jobName(row)}</span>
           <span className="text-muted [overflow-wrap:anywhere]">{row.key}</span>
         </span>
       ),
@@ -243,13 +243,13 @@ function Health({ data, now, onOpen }: { data: OpsJobsOut; now: number; onOpen: 
             {missing.length > 0 && (
               <li className="flex flex-col gap-1 px-pad py-item">
                 <span className="text-ui font-semibold">{missing.length === 1 ? "1 job is" : `${missing.length} jobs are`} not in the running worker</span>
-                <span className="text-data text-muted">{missing.map((job) => jobName(job.key)).join(", ")}. The worker may be older than this code; restart it to pick them up.</span>
+                <span className="text-data text-muted">{missing.map((job) => jobName(job)).join(", ")}. The worker may be older than this code; restart it to pick them up.</span>
               </li>
             )}
             {failed.map((job) => (
               <li key={job.key} data-failed-job={job.key} className="flex flex-wrap items-start gap-x-6 gap-y-2 px-pad py-item">
                 <span className="flex min-w-0 flex-1 basis-64 flex-col gap-1">
-                  <span className="text-ui font-semibold">{jobName(job.key)} failed{job.pass_started_at && ` ${formatRelative(job.pass_started_at, now)}`}</span>
+                  <span className="text-ui font-semibold">{jobName(job)} failed{job.pass_started_at && ` ${formatRelative(job.pass_started_at, now)}`}</span>
                   <RunText run={job.last_run!} />
                 </span>
                 <Button onClick={() => onOpen(job.key)}>Show its runs</Button>
@@ -267,7 +267,7 @@ function Health({ data, now, onOpen }: { data: OpsJobsOut; now: number; onOpen: 
         <StatTile label="Last runs" sub={`${failed.length === 0 ? "none" : failed.length} failed${other > 0 ? `, ${other} skipped or still running` : ""}`}>
           {fine} of {ran} fine
         </StatTile>
-        <StatTile label="Next job" sub={next ? `${jobName(next.key)}, at ${formatClock(next.next_fire!)}` : "the worker has not said"}>
+        <StatTile label="Next job" sub={next ? `${jobName(next)}, at ${formatClock(next.next_fire!)}` : "the worker has not said"}>
           {next ? formatRelative(next.next_fire!, now) : "Not known"}
         </StatTile>
         <StatTile label="Jobs" sub="on the schedule">

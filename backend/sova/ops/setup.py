@@ -29,6 +29,11 @@ from sova.ops.shell import Shell
 
 # (what the keys unlock, keys, how many of them are needed: "any" = at least one, "all")
 ENV_GROUPS: list[tuple[str, list[str], str]] = [
+    (
+        "LLM via Bedrock - triage, research swarms, the strategies that ask a model",
+        ["AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
+        "any",
+    ),
     ("Bedrock model + region", ["SOVA_BEDROCK_MODEL_ID", "SOVA_AWS_REGION"], "all"),
     ("macro / official data (FRED, EIA)", ["SOVA_FRED_API_KEY", "SOVA_EIA_API_KEY"], "all"),
     (

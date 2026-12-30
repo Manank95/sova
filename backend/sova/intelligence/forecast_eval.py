@@ -32,6 +32,12 @@ paths, last close, band) and `predictions.outcome` (the scorer's `p_end`, the cl
 at horizon_end from 1d bars) - nothing new is stored. Older rows that lack a key are
 tolerated (recomputed from what is there) or reported in `skipped` with the reason.
 
+The gate (`gate_status`): NOT_READY while fewer than `GATE_MIN_N` (40) scored rows exist per
+agent or fewer than 40 paired rows (same symbol and horizon_end for both agents); PASS when
+TimesFM's 3-way Brier AND CRPS are both lower than the null's with a paired bootstrap 90 %
+confidence interval of the mean difference that excludes 0; FAIL otherwise. Nothing -
+swarm packs, strategy briefs, confirmations - reads the forecasts until PASS
+(docs/research/forecast-timesfm-2026-10.md).
 """
 
 from __future__ import annotations

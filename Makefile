@@ -202,6 +202,9 @@ forecast-compare: ## stored TimesFM rows (sidecar removed 2026-12-05) vs persist
 agents-list:    ## which model each agent calls right now, where it comes from, runs + spend 30d: make agents-list [ALL=1] [DAYS=30]
 	cd backend && uv run sova agents list $(if $(ALL),--all,) $(if $(DAYS),--days $(DAYS),)
 
+agents-set-model: ## pin one agent's model (or 'default' to clear): make agents-set-model AGENT=research.synthesizer MODEL=us.anthropic.claude-haiku-5-5
+	cd backend && uv run sova agents set-model $(AGENT) $(MODEL)
+
 # --- Operator entrypoints: one terminal runs everything (docs/operations.md "Two ways to run") ---
 .PHONY: install-cli dash-build gateway setup doctor
 

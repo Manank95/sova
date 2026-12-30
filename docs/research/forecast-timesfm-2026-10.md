@@ -1,7 +1,7 @@
 # TimesFM 2.5 in Sova — what goes in, what comes out, how it is judged, what it is for (2026-10-31 / 2026-11-01)
 
 > **Removed 2026-12-05:** the TimesFM sidecar was switched off on 2026-11-22 after failing the
-> gate and its code was removed on 2026-12-05 (last commit with it: an earlier commit). Stored
+> gate and its code was removed on 2026-12-05 (how to get it back: docs/operations.md). Stored
 > `forecast.timesfm` rows remain; docs/operations.md "Forecast sidecar (removed 2026-12-05)".
 > The text below is kept as written.
 
@@ -21,6 +21,18 @@ the point: it is a pattern-only, zero-shot baseline, and it is free.
 
 Where it sits in Sova:
 
+```
+stored 1d bars  ─►  forecast_agent (load ≥300 closes, up to 1,024)
+                     │  POST /forecast  (CPU sidecar, docker profile `ml`, 127.0.0.1:8100)
+                     ▼
+            decile paths  ─►  direction + probability + band  ─►  one PREDICTION per symbol
+                                                                  (agent forecast.timesfm)
+            persistence null (flat median, bands from 60-day realized vol)
+                                                                  (agent forecast.persistence)
+                     ▼
+            the ordinary scorer grades both after the horizon  ─►  forecast_eval.compare / gate
+                     ▼  (only after PASS)
+            readers: swarm "quant prior", strategy briefs and confirmations
 ```
 
 Why a Docker sidecar: this host's glibc (2.26) cannot run a current `torch`, and TimesFM 2.5
@@ -164,10 +176,24 @@ compare`, `GET /api/v0/forecast/compare?days=`):
 | `PASS` | TimesFM's mean 3-way Brier **and** mean CRPS are both lower than the null's, each with a paired bootstrap 90 % CI that excludes 0 |
 | `FAIL` | anything else (including "better on one metric only") |
 
+Until PASS **nothing reads the forecasts**: not the swarm packs, not the strategy briefs, not
+the event strategies, not the allocator. Today (2026-11-01) the command prints "No scored forecast rows
+yet", `Gate: NOT_READY`, and the 18 open rows labelled *unscored* with their latest close vs
+median — a snapshot, not a result.
+
 ## 7. Utilisation plan once the gate PASSes
 
 In order, each step its own owner decision, each reversible by flipping the gate back:
 
+1. **Quant prior line** (first; lowest risk). The swarm research pack and a strategy's
+   daily brief get one extra line per instrument: *"TimesFM 5-session prior: P(up) 0.56 /
+   P(neutral) 0.20 / P(down) 0.24 — model-only, no news"*. Labelled as such, never presented as
+   a conclusion; the synthesizer may cite it like any other evidence event. Measured by whether
+   the swarm's own Brier improves on the names that carry a prior.
+2. **Confirmation input for an event strategy** (second). It fires only when
+   its own news-driven direction **and** the TimesFM direction for CL=F/XLE agree (both up or
+   both down; a neutral prior neither confirms nor vetoes). Requires CL=F's history backfilled
+   first. Measured in the backtest gate like every other operator change.
 3. **`forecast_momentum` candidate strategy** (third, only if calibration holds for 2+ months
    of PASS): long the names TimesFM calls up with P(up) ≥ 0.6, flat otherwise, 5-session hold,
    on the `forecast_core` ETFs; registered at `backtest` and promoted through the same evidence

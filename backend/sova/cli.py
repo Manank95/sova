@@ -1,5 +1,20 @@
 """Sova command line: `uv run sova <command>`.
 
+check-sources   probe every configured data/news source and report status
+seed            load the domain seed pack (sources, instruments, entities, skills)
+ingest          pull news from all (or one) configured source(s) into the graph
+bars            fetch bars for a symbol through the fallback chain and store them
+paper           paper portfolio: init | run <strategy> | fill | status | promote <strategy>
+intraday        intraday bars <symbols> | run <strategy> | flatten | backtest <strategy>
+backtest        deterministic 1d backtest with next-open execution and null baselines
+strategy        owner intake: elicit <path> -> docs/strategies/<key>-spec.md | list-intake
+decision        Jev decision-model shadow trial: probe "<text>" | shadow | compare --days N
+worker          supervision: status (heartbeat, next jobs, last run per job) | health (exit 0/1)
+forecast        model-only forecasts (persistence baseline): run|show|compare
+api             serve the FastAPI app on SOVA_API_HOST:SOVA_API_PORT (127.0.0.1:8000) [--reload]
+gateway         the whole app in this terminal: scheduler + API + built dashboard on one port
+setup           first run (idempotent): tools, .env, db, schema, seed, check-llm, dashboard build
+doctor          verify the install: OK/WARN/FAIL table with fix hints (exit 1 on FAIL) [--llm]
 """
 
 from __future__ import annotations
@@ -491,8 +506,8 @@ def _paper_broker(session, name: str, now, allow_closed: bool):
 
 
 def _llm_for_strategy(strategy_key: str | None):
-    """...
-..."""
+    """The configured LLM provider, only for strategies that declare `uses_llm`
+    (a brief before it trades); code-only strategies get None."""
     if not strategy_key:
         return None
     from sova.execution.registry import available
@@ -2125,6 +2140,13 @@ def cmd_themes(args: argparse.Namespace) -> int:
         with session_scope() as session:
             rep = update_themes(session, _llm_for(args), **theme_kwargs(s))
         print(
+            f"candidates={rep.candidates} storylines={rep.storylines} new={rep.themes_new} "
+            f"merged={rep.themes_merged} dormant={rep.dormant} "
+            f"touched={rep.themes_touched} reactivated={rep.themes_reactivated} "
+            f"analysed={rep.analysed} predictions={len(rep.predictions)} errors={len(rep.errors)}"
+            f" watch_items_new={rep.watch_items_new} watch_hits={rep.watch_hits}"
+            f" watch_boosted={rep.watch_boosted}"
+            + (f" skipped={rep.skipped}" if rep.skipped else "")
         )
         for e in rep.errors:
             print(f"  error: {e}")
@@ -2214,6 +2236,8 @@ def cmd_bars_audit(args: argparse.Namespace) -> int:
             f"{r['close']:>12.2f}{r['change_pct']:>8.1f}%"
         )
     print(
+        "volatility indices and 3x ETFs can move this much for real; for an ETF/stock that "
+        "split, re-pull: sova bars <symbol> --days 400"
     )
     return 0
 

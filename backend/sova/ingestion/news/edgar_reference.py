@@ -457,7 +457,7 @@ class CompanyRotation:
 # --------------------------------------------------------------- tracked tickers
 def tracked_symbols(session=None, universes: Iterable[str] | None = None) -> frozenset[str]:
     """Tickers Sova tracks: every active instrument in the database plus the symbols of the
-    seed universes (`knowledge/seed/universes.yaml`; all of them, or the named ones). With
+    named universes (`sova.knowledge.universes`; all of them, or the named ones). With
     no session (tests, `sova doctor`) only the seed universes are used. Indian and crypto
     symbols are in the set too; they simply never match an SEC ticker."""
     symbols: set[str] = set(_universe_symbols(universes))
@@ -472,17 +472,11 @@ def tracked_symbols(session=None, universes: Iterable[str] | None = None) -> fro
 
 
 def _universe_symbols(names: Iterable[str] | None) -> list[str]:
-    import yaml
+    from sova.knowledge import universes
 
-    from sova.knowledge.seed_loader import SEED_DIR
-
-    path = SEED_DIR / "universes.yaml"
-    if not path.is_file():
-        return []
-    universes = (yaml.safe_load(path.read_text()) or {}).get("universes", {}) or {}
     wanted = {n.strip() for n in names if n.strip()} if names else None
     out: list[str] = []
-    for name, spec in universes.items():
+    for name, spec in universes.load().items():
         if wanted is not None and name not in wanted:
             continue
         out.extend(str(s) for s in (spec or {}).get("symbols", []) or [])

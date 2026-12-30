@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     # `anthropic_max_tokens`; a caller's own cap gets the headroom added on the wire.
     anthropic_max_tokens: int = 8192
     anthropic_max_tokens_headroom: int = 1024
+    # Callers' caps (1000, themes 2500, ...) were tuned in Haiku 4.5 tokens; the newer
+    # tokenizer counts the same text as ~30 % more, so the cap is scaled before the
+    # headroom is added: 1000 -> 2324 on the wire, 2500 -> 4274. 1.0 = no scaling.
     anthropic_max_tokens_scale: float = 1.3
     anthropic_timeout_s: float = 120.0  # per attempt; the SDK retries 429/5xx/network twice
     anthropic_prompt_cache: bool = True  # `cache` flags -> cache_control (512-token minimum)
@@ -124,6 +127,11 @@ class Settings(BaseSettings):
 
     # SEC asks for a descriptive User-Agent with contact info on EDGAR requests.
     edgar_user_agent: str = "Sova personal-research contact@example.com"
+    # --- What EDGAR and GDELT ingest (B58, 2026-11-22; ingestion/news/edgar_source.py,
+    # gdelt_source.py). Stored rows are never touched; these decide what is stored from now on.
+    # Which filings become events: "tracked_plus_critical" = every filing of a company whose
+    # ticker is an active instrument or in a seed universe, plus 8-Ks of any company with a
+    # ticker that carry one of `edgar_any_company_8k_items`; "tracked_only"; "all" (pre-B58).
     edgar_keep: str = "tracked_plus_critical"
     # Form 8-K item codes kept for ANY listed company: bankruptcy, cyber incident, debt
     # acceleration, restructuring costs, impairment, delisting notice, auditor change,
@@ -210,6 +218,8 @@ class Settings(BaseSettings):
     # Splits: before the NSE open (03:45 UTC) and the US open (13:30 / 14:30 UTC); also run
     # after each daily equity bar refresh (sova/execution/corporate_actions.py).
     cron_corporate_actions: str = "10 3,13 * * 1-5"
+    # A strategy's own jobs are not here: their times are in its folder's strategy.yaml, and
+    # SOVA_CRON_<JOB> overrides one (SOVA_CRON_CRYPTO_MOMENTUM_TICK for `crypto_momentum.tick`).
     triage_limit: int = 150  # events per triage pass (15 per LLM call -> 10 calls)
     # Events per embed pass. 500 left half of a day's 2,000-4,300 events without an
     # embedding, so they were never duplicate-checked or available to the theme layer; 2,000
@@ -238,6 +248,9 @@ class Settings(BaseSettings):
     # measured pairs 0.28-0.34; a new development on the same theme sits at 0.43+).
     swarm_storyline_distance: float = 0.35
     swarm_storyline_window_h: float = 24.0
+    # Theme layer (intelligence/themes.py, ledger B56): groups the window's storylines
+    # into market-wide themes, keeps them across weeks and links each to older events.
+    # One model call for the map plus at most `themes_max_analyses` per pass.
     themes_enabled: bool = True
     themes_window_h: float = 72.0
     themes_min_importance: float = 0.4
@@ -324,6 +337,10 @@ class Settings(BaseSettings):
     # Built-in or private strategies to leave out altogether, by key, separated by commas.
     strategies_off: str = ""
 
+    # --- Per-agent model routing (intelligence/models.py; `sova agents list|set-model`) ---
+    # Two levels: agents.default_model (DB, written by `sova agents set-model`) > the provider
+    # default (bedrock_model_id above). The env map, the SOVA_DAILY_PICKS_MODEL alias and the
+    # per-strategy config.llm_model level were removed on 2026-11-07 (S5).
 
     # --- Gateway / hosted readiness (sova.gateway, sova.api.auth;
     # docs/design/deployment-shapes.md) ---

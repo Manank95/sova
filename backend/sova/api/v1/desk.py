@@ -79,8 +79,8 @@ def _benchmark(session: Session, since: datetime, now: datetime) -> Benchmark | 
 
 
 def strategies_trading(session: Session, portfolio: Portfolio) -> int:
-    """...
-..."""
+    """Strategies that trade with money of their own. One that only advises
+    has the status `paper` and no allocation, and is not counted."""
     return session.execute(
         select(func.count(Strategy.id.distinct()))
         .join(Allocation, Allocation.strategy_id == Strategy.id)

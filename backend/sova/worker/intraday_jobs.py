@@ -1,14 +1,12 @@
 """Scheduled intraday paper execution for hour-scale strategies (weekdays, UTC):
 
-- `etf.brief`    13:46 and 14:46 UTC — the morning brief, once the open has settled;
-  Both slots are registered because the same New York time is
-  13:46 UTC in summer and 14:46 UTC in winter; a guard runs the brief only when the local
-  New York time is 09:45 to 10:15 (the other slot is a no-op), and the strategy itself is
-  idempotent per session. The day's 5m bars and the futures 1h bars are refreshed first.
-  It is an LLM call, so it consults
-  `sova.intelligence.cost.budget_guard` (skipped, audited once a day, when the daily
-  LLM budget is spent; `force=True` bypasses the guard for manual runs). It consumes
-  the 11:05 UTC triage pass and the 11:20 embeddings (docs/operations.md).
+- `etf.brief`    13:46 and 14:46 UTC — one model call for each strategy that asks before it
+  trades. Two slots, because New York is an hour closer to UTC in summer; a guard lets only the
+  one after the open run (the other is a no-op), and a strategy is idempotent per session. The
+  day's 5m bars and the futures 1h bars are refreshed first. It is an LLM call, so it consults
+  `sova.intelligence.cost.budget_guard` (skipped, audited once a day, when the daily LLM budget
+  is spent; `force=True` bypasses the guard for manual runs). It consumes the 11:05 UTC triage
+  pass and the 11:20 embeddings (docs/operations.md).
 - `etf.intraday` every 5 minutes 13:30-20:55 UTC — skipped when the US calendar says
   closed (both DST states are covered; the guard does the rest). Refreshes today's
   5m bars for the strategies' symbols through the market-data chain (Alpaca IEX
@@ -18,6 +16,10 @@
   deadline for every intraday strategy plus the structural leveraged
   `max_holding_days` guard across the whole portfolio (whichever strategy holds it).
 
+Only strategies in status 'paper' (or 'live', which cannot exist yet) are ticked; one in
+'backtest' stays idle until the owner promotes it. Strategies declaring `owns_intraday_jobs`
+(driven by the jobs of their own folder) are never ticked or briefed here. Each strategy runs
+inside a SAVEPOINT so one failure cannot poison the others.
 """
 
 from __future__ import annotations
@@ -73,7 +75,7 @@ def intraday_strategies(session) -> list[tuple[Strategy, Any]]:
         if cls is None:
             continue
         if getattr(cls, "owns_intraday_jobs", False):
-            continue
+            continue  # driven by its own jobs, not etf.*
         cfg = row.config or {}
         if (
             cfg.get("intraday_timeframe")
@@ -229,6 +231,18 @@ def run_flatten(session, broker_name: str = "sim", now: datetime | None = None) 
         log.exception("holding-limit enforcement failed")
         summary["holding_limits"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
     return {"strategies": summary}
+
+
+def job_etf_brief() -> None:
+    _record_run("etf.brief", "Intraday strategies: the morning call", lambda s: run_briefs(s))
+
+
+def job_etf_intraday() -> None:
+    _record_run("etf.intraday", "Intraday paper tick", lambda s: run_intraday_tick(s))
+
+
+def job_etf_flatten() -> None:
+    _record_run("etf.flatten", "Intraday flatten", lambda s: run_flatten(s))
 
 
 def register_intraday_jobs(scheduler: SchedulerPort) -> None:

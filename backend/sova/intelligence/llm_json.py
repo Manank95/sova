@@ -182,6 +182,14 @@ def call_structured[T: BaseModel](
 ) -> StructuredResult:
     """Ask for JSON matching `schema`; retry once with the validation error appended.
 
+    `system` may be a list of blocks: every block but the last is a stable prefix
+    (e.g. the shared skill pack) and is flagged for prompt caching; the last block
+    gets the untrusted-data frame and the JSON schema appended. With `cache_tail`
+    that last block is flagged too - right for a caller that sends the same role
+    skill + schema many times in a row with only the user message changing (a
+    weekly screen: 15 calls, ~4k tokens of role skill each), wrong for a one-off
+    call (a cache write bills ~125 %).
+
     `max_tokens` caps the reply (passed to the provider only when set, so every
     provider double keeps working). A reply the provider reports as cut off at that
     limit (`LLMResponse.truncated`) is retried once with an explicit "shorter" ask;

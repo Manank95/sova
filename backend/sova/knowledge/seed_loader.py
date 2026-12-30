@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from sova.execution import manifest
+from sova.knowledge import universes
 from sova.models import Entity, Instrument, Skill, SkillVersion, Source
 
 SEED_DIR = Path(__file__).parent / "seed"
@@ -161,8 +162,8 @@ def seed_universes(session: Session, report: SeedReport) -> None:
     Seeding validates that every universe symbol has an instrument row: an unseeded
     name would otherwise be created by the execution engine as a USD equity and
     mis-sized (an NSE name is INR). Gaps are reported, never silently accepted."""
-    universes = _load_yaml("universes.yaml").get("universes", {}) or {}
-    for key, spec in universes.items():
+    named = universes.load()
+    for key, spec in named.items():
         symbols = list(dict.fromkeys(spec.get("symbols", []) or []))
         if not symbols:
             report.notes.append(f"universe {key}: no symbols")
@@ -176,13 +177,15 @@ def seed_universes(session: Session, report: SeedReport) -> None:
         )
         missing = [s for s in symbols if s not in seeded]
         if missing:
+            # A count and a few names, not 477 symbols nobody reads (S10). A screen skips
+            # names without a row; `sova seed` is where to add them if wanted.
             shown = ", ".join(missing[:8]) + (", ..." if len(missing) > 8 else "")
             report.notes.append(
                 f"universe {key}: {len(missing)} of {len(symbols)} symbols have no instrument "
                 f"row (e.g. {shown}); they are skipped until seeded"
             )
         report.universes += 1
-    if universes:
+    if named:
         report.notes.append(f"universes validated: {report.universes}")
 
 
@@ -206,7 +209,7 @@ def seed_skill_files() -> list[tuple[str, Path]]:
 
 
 def _source_name(path: Path) -> str:
-    """..."""
+    """How a version names the file it came from: `agents/triage.md`, `my_fund/prompt.md`."""
     skills_dir = SEED_DIR / "skills"
     if path.is_relative_to(skills_dir):
         return str(path.relative_to(skills_dir))

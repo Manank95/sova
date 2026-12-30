@@ -12,7 +12,8 @@ code and requires explicit per-session owner approval (see `docs/decisions/ADR-0
 ```
 backend/     Python 3.12 (uv) — FastAPI API, worker, domain models, providers, intelligence, risk
 dashboard/   React 19 + Vite + TypeScript + Tailwind (pnpm) — operating picture UI
-docs/        Plan, architecture, data model, ADRs, design, research reports, blockers ledger
+docs/        Architecture, data model, ADRs, design, operations, research reports
+private/     Not in this repository: your own strategies (docs/strategy-folders.md)
 lessons/     Project memory: one lesson per file (see lessons/README.md)
 compose.yaml Postgres 17 + pgvector, API, worker, optional Ollama
 ```
@@ -68,6 +69,7 @@ dashboard. Everything else is ad-hoc.
 | Command | What it does |
 |---|---|
 | `sova gateway` (`make gateway`) | API + built dashboard on `http://127.0.0.1:8000`; banner with model, budget and the worker heartbeat as `make worker-status` sees it; Ctrl-C stops the gateway only. The scheduler is the compose worker (S8, 2026-11-08: no in-process scheduler, no owner guard) | free |
+| `make worker-up` (compose; `make worker` = same process in the host venv) | Scheduler (every cron string is a `SOVA_CRON_*` setting): news ingest every 2 h; three LLM passes a day — a decision-model pre-score of fresh events, then triage of the ≤150 highest-ranked at 02:05/11:05/22:05 UTC, embeddings +15 min, swarm consumer +20 min (≤2 per run, ≤6 per day); US bars 21:15 UTC, India bars 10:15 UTC, crypto/forex every 4 h (+ daily 00:10); scoring daily 23:00 UTC; paper loop weekdays — `paper.fill` 14:35 UTC and `paper.fill.nse` 03:50 UTC (reconcile in-flight orders, cancel deferred buys older than 5 days, submit the rest) and `paper.run` 21:30 UTC (reconcile, then one strategy tick); and the jobs a strategy brings in its own folder. `decision.shadow` 02:35/11:35/22:35 UTC shadows every triaged event through the Jev decision model when `SOVA_TYPESAFE_API_KEY` is set (≈ $0.00005 per event; never changes a verdict). Every LLM job checks the daily budget (`SOVA_LLM_DAILY_BUDGET_USD`, default $3) first; ≈ $2/day at full utilisation |
 | `make api` | FastAPI on :8000 (`/health`, `/version`, `/api/v1/...`; `/api/v0` was removed in P5 M7) |
 | `make dash` | Dashboard dev server on :5173 |
 | `make up` / `make down` | Same stack via Docker Compose |
@@ -112,6 +114,7 @@ A bare `nohup make worker &` dies with the host and nothing restarts it.
 | `sova intraday bars SPY,IWM --timeframe 5m [--sessions N]` | Fetch IEX 5-minute (or 1h) bars for the current/last session into `bars` | free; seconds |
 | `sova intraday run <key> [--now ISO] [--dry-run]` / `sova intraday flatten [<key>]` / `sova intraday backtest <key> --start --end` | Dispatch `on_bar` over today's intraday bars; force flat-by/leveraged-holding closes; 5-minute replay backtest | free (sim); seconds |
 | `sova cost today\|month [--by agent\|model\|day]` (`make cost [PERIOD=month] [BY=model]`) | LLM spend summed from `agent_runs` at list prices (tokens, cache reads/writes, USD) and today's position against the daily budget; also `GET /api/v1/ops/cost` and `/ops/budget` (owner only) | free; instant |
+| `sova agents list [--all] [--days N]` / `sova agents set-model <agent_key> <model_id\|default>` (`make agents-list`, `make agents-set-model AGENT=… MODEL=…`) | Model routing for every model-calling agent (triage, the six swarm roles, the strategies that ask a model, `strategy_elicitor`, `decision.llm`): `list` shows the DB override, the model each agent would call right now and where it comes from, runs and spend over N days; `set-model` writes `agents.default_model` (audited `agent.model_changed`; `default` clears it). Precedence DB override > `SOVA_BEDROCK_MODEL_ID` (two levels since 2026-11-07) | free; instant |
 | `sova macro-event run --event "what happened" [--symbols A,B] [--terms t1,t2] [--since-hours 36] [--max-calls 4] [--dry-run]` / `sova macro-event list` (`make macro-event EVENT="..." [DRY=1]`) | On-demand macro-event SOP (docs/strategies/macro-event.md): the stored events matching your words, open predictions by other agents and the latest 1d features for a fixed hedge universe (index, sector, rates, dollar, gold, defense, regions, TNA/TZA, SOXL/SOXS) go into ONE model call that returns bull-or-bear calls with a chain, a size, a horizon and a falsifier; valid calls are registered as predictions (`agent.macro_event`, scored like every other) and the report lands under `data/reports/macro-event/`. Run it when you catch news (an election result, a central-bank surprise, an escalation); `--dry-run` rolls everything back. Advisory, never an order | one Haiku call ≈ $0.03 |
 | `sova paper flatten <strategy>` | Close every open paper position of one strategy through the normal engine path (close decisions → orders; deferred to the next open when the market is closed and executed by `paper.fill`), then `sova paper promote <strategy> --to retired` to take it out of `paper-main`. Owner tool for a strategy holding positions nobody manages (S3) | free |
 | `sova bars-audit [--days 150] [--threshold 0.35]` (`make bars-audit`) | Close-to-close jumps that look like unadjusted splits or bad prints in the stored 1d bars; re-pull a hit with `sova bars <symbol> --days 400` (Alpaca history is split-adjusted since 2026-11-06) | free; instant |
@@ -205,7 +208,7 @@ How an approved order becomes a position depends on the broker:
 ## Tests and lint
 
 ```bash
-make test        # backend suite (SOVA_REQUIRE_DB=1 uses the live dev Postgres)
+make test        # backend suite, on the dev Postgres after `make seed` and `sova paper init`
 make lint        # ruff
 ```
 
@@ -224,5 +227,7 @@ A single PostgreSQL instance stores the relational core, the event knowledge
 graph (typed edge tables), embeddings (pgvector), and market bars. The audit
 chain is `document → claim → event → prediction → signal → decision → order →
 fill → lot`, append-only or field-immutable where it matters, so every trade can
-be traced back to the evidence that motivated it. See `docs/architecture.md`,
-`docs/project-plan.md` (phases and status) and `docs/blockers-and-open-items.md`.
+be traced back to the evidence that motivated it. See `docs/architecture.md`.
+
+Notes like "B52", "R86" or "P5" in the code and the documents are the maintainer's open items,
+resolved items and build phases; that list is not published.

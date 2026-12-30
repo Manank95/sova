@@ -1,5 +1,15 @@
 """Company fundamentals from yfinance `Ticker.info`, normalised and cached per day.
 
+What yfinance gives for NSE names (verified 2026-10-11 on RELIANCE.NS and
+smaller names): marketCap, trailingPE, priceToBook, debtToEquity (PERCENT of total
+shareholders' equity, i.e. debt / (equity + reserves)), revenueGrowth and
+earningsGrowth (fractions, latest quarter YoY), heldPercentInsiders (promoter-stake
+proxy), sector/industry, averageVolume, 52WeekChange, firstTradeDateMilliseconds,
+margins, longBusinessSummary, companyOfficers. BSE-only names (`.BO`) frequently
+return 404. NOT available anywhere in yfinance: authorised capital, promoter pledge,
+R&D spend, auditor changes, face value - those stay `unknown` and are never assumed
+to pass.
+
 `fetch_fundamentals(symbols)` reads today's snapshot from `fundamentals_snapshots`
 first, fetches the rest politely (60/min budget, waits instead of erroring), stores
 every result (failures included, so a bad ticker is not re-fetched all day) and never

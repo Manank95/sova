@@ -13,6 +13,7 @@ interface LedgerProps {
   filters: LedgerFilters;
   columns?: Column<LedgerRow>[];
   pageSize?: number;
+  /** Names the table: "Calls of research.synthesizer". */
   label?: string;
   /** Said when nothing matches. */
   empty?: ReactNode;

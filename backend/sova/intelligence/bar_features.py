@@ -1,5 +1,11 @@
 """Deterministic features from stored 1d bars, shared by the research packs.
 
+Pure functions, no DB and no model: `bar_stats` (last close, change, ADV ratio, ATR %, SMA
+distances, 20-day breakout, trailing high), `scan_flags` (why the tape flags a symbol),
+`forward_move_rates` / `universe_base_rate` (how often a random name moved X % within N sessions
+- the base rate every pick has to beat). Shared since 2026-11-08: the macro-event SOP needs the
+same features as a strategy, and an SOP must not import a strategy. Callers pass their own
+config; `FEATURE_DEFAULTS` are the values used when they do not.
 """
 
 from __future__ import annotations

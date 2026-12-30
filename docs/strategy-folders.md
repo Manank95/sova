@@ -47,6 +47,7 @@ It can hold any of these:
 |---|---|
 | `strategies/<key>/` | Reads each folder as a strategy |
 | `tests/` | `make test-private` runs them with Sova's fixtures |
+| `CLAUDE.md` | Claude Code reads it after Sova's own |
 | `drafts/<key>-spec.md` | Shows it as the Spec of a strategy that has no folder yet |
 | `intake/` | `sova strategy list-intake` lists it with `docs/strategies/intake/` |
 | `commands.mk` | Adds its targets to the Makefile |
@@ -67,6 +68,7 @@ not_tunable: I decide its settings myself
 ```python
 from sova.execution.registry import register
 from sova.execution.strategy import CodeStrategy, SignalSpec, StrategyContext
+
 
 @register
 class MyFund(CodeStrategy):
@@ -113,16 +115,22 @@ Unknown fields are errors, so a typo cannot be silently ignored. Exactly one of 
 |---|---|
 | `key` | The folder's name, and the strategy's key everywhere |
 | `spec` | Its document, `spec.md` unless said otherwise. A sibling's is allowed: `../momentum_us/spec.md` |
+| `schedule` | Its own jobs: `job` (unique, `my_fund.scan`), `cron` (UTC), `title` (what the Operations page calls it), `run` (`tick`, an ordinary run besides the evening's, or `jobs:my_function`), `recorded_as` when its runs are filed under another key |
 | `runs_in` | Jobs of the core that also run it, for its "next run" (`etf.brief` and the like) |
 | `prompts` | Prompt files seeded as versioned skills: `key`, `file`, and `reviewed_as` (the weekly review may draft changes) or `why_not` |
 | `agents` | Its model-calling agents, for `sova agents` and the cost view |
 | `notes` | Its agent reads the owner's notes: how that reader is named |
 | `reports` | Markdown it writes under `data/reports/<directory>`: file-name `pattern`, `kind`, `tags` |
+| `universes` | Its own symbol lists: a file like `backend/sova/knowledge/seed/universes.yaml` |
+| `wording` | How its stored reasons read on screen: `words:REASONS`, a list of (pattern, function of the match) |
 | `own_events` | Event types it stores as the data behind its own calls, so they are not taken for news |
 | `tuning` | What the weekly review may propose to move, with bounds and where they come from |
 | `not_tunable` | Why it may move nothing |
 | `yardsticks`, `evidence` | Rules it is compared with, and when there is enough to judge it |
 | `commands` | `sova <name>` commands it brings |
+
+`SOVA_CRON_<JOB>` in `.env` moves one job without editing the file (`SOVA_CRON_MY_FUND_SCAN` for
+`my_fund.scan`).
 
 ## When a folder cannot be used
 

@@ -48,17 +48,16 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
-import yaml
 from sqlalchemy import select
 
 from sova.execution.strategy import CodeStrategy, SignalSpec, StrategyContext
 from sova.knowledge import calendar as mcal
+from sova.knowledge import universes
 from sova.models import Instrument
 
-UNIVERSES_PATH = Path(__file__).resolve().parents[1] / "knowledge" / "seed" / "universes.yaml"
+UNIVERSES_PATH = universes.PATH
 TRADING_DAYS = 252
 REBALANCE_CADENCES = ("weekly", "monthly")
 
@@ -88,11 +87,8 @@ COMMON_DEFAULTS: dict[str, Any] = {
 # ------------------------------------------------------------------ universes
 @lru_cache(maxsize=1)
 def load_universes() -> dict[str, dict[str, Any]]:
-    """Named universes from the seed pack (`universes.yaml`), keyed by name."""
-    if not UNIVERSES_PATH.exists():
-        return {}
-    data = yaml.safe_load(UNIVERSES_PATH.read_text()) or {}
-    return dict(data.get("universes", {}) or {})
+    """Named universes (`universes.yaml` and the strategies' own), keyed by name."""
+    return universes.load()
 
 
 def momentum_scores(

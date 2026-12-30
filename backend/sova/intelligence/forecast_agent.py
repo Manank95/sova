@@ -1,4 +1,12 @@
-"""...
+"""Model-only forecast agents turn stored daily closes into pre-registered, scoreable
+predictions: the persistence null (`forecast.persistence`) today, and until 2026-11-22
+TimesFM (`forecast.timesfm`; sidecar code removed 2026-12-05, its stored rows stay and are
+still read by `forecast_eval`). No LLM, no news: the only evidence is the series itself,
+recorded in a per-run `market.forecast_run` event the predictions cite (the pattern
+strategies use for their data packs), so provenance stays intact
+and the retrospection scorer grades these agents exactly like the research roles. That is
+the calibration gate (docs/decisions/ADR-0003): nothing reads these forecasts for trading
+until `sova score` shows the model beating the null on Brier / reliability.
 
 Mapping from quantile paths to a prediction (per series, at step h = horizon):
 

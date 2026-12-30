@@ -1,5 +1,10 @@
 **A market-data provider's defaults are decisions you made without noticing: Alpaca's `adjustment=raw` printed SOXX's 3-for-1 split as a −71 % day, and its venue-only crypto volume made the ADV check refuse every exit for 25 days.**
 
+- Context (splits): `sova bars-audit` on 2026-11-06 found four unadjusted splits in the 1d
+  bars — SOXX −71 % and ITA −68 % (2026-11-05), KLAC −89 % (06-12), CRWD −75 % (07-02).
+  Every feature a strategy reads for SOXX (ATR, SMA distance, breakout) was broken on
+  the day after the split, and any scorer or momentum lookback crossing a split date saw a
+  crash that never happened.
 - Context (volume): `crypto_momentum` tried to close ETH-USD and SOL-USD every four hours
   from 2026-10-12 to 2026-11-06 (66 decisions) and the risk engine rejected each one on
   `liquidity`: Alpaca reports its own venue's crypto volume (13–28 ETH a day), so a 1.09 ETH

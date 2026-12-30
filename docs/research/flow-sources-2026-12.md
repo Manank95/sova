@@ -58,6 +58,16 @@ static HTML. CDSL's robots.txt sets `Content-Signal: search=yes,ai-train=yes,use
 all agents and is silent on `ai-input`. Under its own legend, that "neither grants nor
 restricts" feeding the data to Sova's LLM agents.
 
+**How to fetch.** No honest automated path was found. NSE closes the HTTP/2 stream on the JSON
+API and gives an HTTP/1.1 request no response at all. Both are typical of an edge bot filter
+that wants a browser session. NSDL resets the TCP connection as soon as the request arrives.
+Sova's other NSE use (the `nsearchives.nseindia.com` announcements
+RSS) answers plain requests, but the FII/DII cash
+figures are not there. Not tried: CDSL's FPI page. CDSL's robots.txt excludes AI agents by name
+(`Claude-User`), and although Sova's own fetcher is not that agent, what it fetches is read by
+Sova's LLM agents, which is what the exclusion is about. Reading CDSL's terms is the step before
+any test, and that is the owner's to do.
+
 **Sample (layout only, 2014 data).**
 <https://www.sebi.gov.in/statistics/fpi-investment/latest.html>, HTTP 200, fetched 2026-12-20.
 The page still shows its last day, 02-Jun-2014:
@@ -98,6 +108,11 @@ and the others) are discontinued, with data ending January 2023. There is a seri
 release calendar is linked from the TIC home page and was not fetched. Treasury revises recent
 months and re-benchmarks to the annual surveys (working knowledge, not checked). An adapter
 should re-read the latest 12 months at every release.
+
+**Terms.** These are works of the US federal government, which carry no US copyright
+(17 U.S.C. §105). Treasury's [site policies page](https://home.treasury.gov/subfooter/site-policies-and-notices)
+has no copyright or automated-access clause. home.treasury.gov robots is `Allow: /`, and
+ticdata has no robots.txt. The data has no redistribution limit, which also suits a hosted plan.
 
 **How to fetch.** A plain GET returns HTTP/2 200 to `curl/8.3.0`. There is no API and no key.
 - <https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/slt_table1.txt>:

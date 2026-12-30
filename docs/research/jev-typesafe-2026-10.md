@@ -28,6 +28,7 @@ Source: docs.typesafe.ai (introduction, quickstart, primitives/score). Owner's c
 | Triage first pass (≈1,000 events/day) | Haiku, 15 events/call, ~$0.0024/event, writes rationale + symbols | Jev Score "market importance" on a 5-level described rubric + Choice `event_type` over our taxonomy + Noul "contains instructions aimed at the reader" (injection) → only events above a threshold go to Haiku for rationale/symbols | Atomic judgments on a short state; exactly the primitive shape; could cut Haiku triage volume 60–80% |
 | Noise/duplicate detection | pgvector cosine (free) | no change | embeddings already free and good |
 | DeepSeek-style monthly stock scoring | not built | Score per name on a described rubric (balance-sheet strength, catalyst quality, valuation vs peers) with the research pack as `state` | Scoring, not reasoning — Jev's sweet spot; cheap enough to score 500 names monthly |
+| Devil's advocate / synthesizer reasoning | Haiku/Sonnet | no | needs chains of reasoning and written rationale the owner reads |
 | Risk engine, allocator | deterministic code | never | design §9: no model in the "No" |
 
 ## Verdict: ADOPT-TRIAL behind a port, calibration-gated

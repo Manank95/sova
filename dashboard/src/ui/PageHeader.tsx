@@ -4,6 +4,7 @@ import { Icon } from "./Icon";
 
 export interface Crumb {
   label: string;
+  /** An address inside the dashboard, with its query: "/reports?kind=long_term_screen". */
   to: string;
 }
 

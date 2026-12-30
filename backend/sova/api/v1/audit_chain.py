@@ -379,8 +379,11 @@ def chain(session: Session, p: Principal, kind: str, raw_id: str) -> AuditChain:
 def owner_notes(
     session: Session, p: Principal, predictions: list[Prediction]
 ) -> list[ChainOwnerNote]:
-    """...
-..."""
+    """The caller's own owner notes that the model calls behind `predictions` were shown
+    (P5 M4). Where a call keeps them: `attrs.memory_ids` on the prediction (the swarm's
+    synthesizer, the theme analyst), else `input.memory_ids` on the agent run named by
+    `attrs.agent_run_id` (the strategies that ask a model). A note of anyone but
+    the caller is never named, nor counted."""
     from sova.intelligence.memories import READERS, RUN_KEY
 
     if not p.has_memory or not predictions:

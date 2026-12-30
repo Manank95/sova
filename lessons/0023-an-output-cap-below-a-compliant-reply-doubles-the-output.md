@@ -1,5 +1,15 @@
 # 0023 — An output cap below a compliant reply doubles the output
 
+**What happened (2026-11-23).** The owner said a weekly report had grown too large and
+suggested lowering the output tokens. Measuring first showed the opposite problem: the
+per-assessment cap (1,000 tokens) was *below* what a reply that obeys every limit
+in the skill needs (about 1,250 tokens for a buy). 12 of 15 calls were cut off and retried, so
+the run spent 22,223 output tokens, roughly double. The skill also contradicted its own budget
+(method steps asked for every check as evidence against a two-item limit for a reject; the one
+worked example broke the limit it was meant to illustrate), so 14 of 15 replies overran.
+The report's size itself came from rendering (three views of the same numbers, ids and
+inference lists in every block).
+
 **Rules.**
 1. Before changing a token limit, compute the size of a reply that follows the instructions
    exactly, field by field, and set the cap above it with headroom. A cap that truncates costs

@@ -921,6 +921,16 @@ READ_TOOLS: list[Tool] = [
         drop=frozenset({"tags", "last_stats"}),
     ),
     _tool(
+        "reports_index",
+        "The stored reports this user may read (macro event, weekly review, a "
+        "strategy's own, ...), newest first, with kinds and dates.",
+        ReportsIndexArgs,
+        reports_index,
+        REPORTS,
+        untrusted=True,  # a title is the report's first heading, which can quote a headline
+        refs=_report_refs,
+    ),
+    _tool(
         "read_report",
         "Read one stored report for a stated question. Give the kind and date from "
         "reports_index and say what to look for; you get the findings, not the text.",

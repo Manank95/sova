@@ -281,6 +281,10 @@ def run_backtest(
     symbols = list(universe or strategy.universe(probe_engine.build_context(view)))
     if not symbols:
         raise ValueError(f"strategy {strategy_key} has an empty universe")
+    # The strategy's regime index must be in the harness
+    # view too, or `ctx.bars(regime_symbol)` is empty and a fail-closed regime filter
+    # never lets a trade through (2026-11-02: every earlier run of one was 0 signals for
+    # this reason). It is loaded, never traded.
     regime_symbol = cfg.get("regime_symbol")
     load_symbols = list(
         dict.fromkeys([*symbols, benchmark, *([regime_symbol] if regime_symbol else [])])
@@ -760,6 +764,10 @@ def run_intraday_backtest(
     symbols = list(universe or strategy.universe(probe_engine.build_context(view)))
     if not symbols:
         raise ValueError(f"strategy {strategy_key} has an empty universe")
+    # The strategy's regime index must be in the harness
+    # view too, or `ctx.bars(regime_symbol)` is empty and a fail-closed regime filter
+    # never lets a trade through (2026-11-02: every earlier run of one was 0 signals for
+    # this reason). It is loaded, never traded.
     regime_symbol = cfg.get("regime_symbol")
     load_symbols = list(
         dict.fromkeys([*symbols, benchmark, *([regime_symbol] if regime_symbol else [])])

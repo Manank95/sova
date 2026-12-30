@@ -258,7 +258,7 @@ class ElicitReport:
 
 # -------------------------------------------------------------------- helpers
 def derive_key(source_name: str, override: str | None = None) -> str:
-    """..."""
+    """`My fund.md` -> `my_fund`; `--key` wins when given."""
     raw = override if override else Path(source_name).stem
     key = re.sub(r"[^a-z0-9]+", "_", raw.strip().lower()).strip("_")
     if not key:
@@ -939,7 +939,9 @@ def ensure_draft_strategy(
 ) -> tuple[Strategy, bool]:
     """Create the `strategies` row at status 'draft' if none exists for the key.
 
-"""
+    Idempotent and non-destructive: an existing row (any status, owner-edited config)
+    is returned untouched. Registry promotion (`ensure_strategy_row`) happens later,
+    when the code exists; this only reserves the key on the scoreboard."""
     row = session.execute(select(Strategy).where(Strategy.key == es.key)).scalar_one_or_none()
     if row is not None:
         return row, False

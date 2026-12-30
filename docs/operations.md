@@ -78,7 +78,14 @@ strategy sits in `backtest`):
 |---|---|---|
 | every 15 min | `predictions.dispatch`: new registered predictions → `on_event` of subscribed strategies (call_follower) | `sova paper run call_follower` |
 | :20 past every 4 h | `crypto_momentum.tick` (after the 24x7 bars pull) | `sova paper run crypto_momentum` |
+| 13:46 / 14:46 Mon–Fri | `etf.brief`: one model call for each strategy that trades inside the day | `sova paper run <key>` |
+| every 5 min 13:30–20:00 Mon–Fri | `etf.intraday`: refresh 5m bars, entries, stops | `sova intraday run <key>` |
 | 19:45 / 20:45 Mon–Fri | `etf.flatten` (15:45 ET): flat-by + leveraged max-holding enforcement | `sova intraday flatten` |
+
+A strategy's own jobs are in the `schedule` of its `strategy.yaml` (docs/strategy-folders.md), and
+run only while its row is in `paper`/`live`. A run whose model call failed is
+recorded as a **failed** job run (its report, audit and the strategy's own failed agent
+run are kept), not as a success with an `error` field.
 
 Nothing is installed in the OS crontab unless you chose the watchdog fallback
 (`make worker-watchdog-install`, below). If the worker is not running, nothing
@@ -99,11 +106,30 @@ per call, skill pack prompt-cached), one research swarm ≈ $0.14 (five or six c
 | `etf.brief` | $0.03 | 1 call per weekday |
 | `decision.shadow` | ≈ $0.02 | 450 events × ~1,260 input tokens × $0.042 / M (Jev list price, output free; `SOVA_TYPESAFE_PRICE_IN_PER_M`) |
 | embeddings | < $0.01 | 450 events × ~400 tokens × $0.02 / M ≈ $0.004 |
-| **total** | **≈ $2.12/day, ≈ $64/month** at full utilisation; a quiet day lands at $0.50–1.50 |
+| **total** | **≈ $2.02/day, ≈ $61/month** at full utilisation; a quiet day lands at $0.50–1.50 |
 
 For comparison, the previous cadence allowed triage twice an hour (bounded by
 ingestion, ≈ 800 events/day ≈ $2) plus hourly swarms ≤3 (up to 72/day ≈ $10) — the
 $3–10/day the owner saw.
+
+The cap: `SOVA_LLM_DAILY_BUDGET_USD` (default **3.0**, UTC day, list prices summed from
+`agent_runs`). Every LLM-calling worker job (`triage`, `swarm`, `etf.brief`,
+`decision.shadow`, and the strategies' own) calls
+`sova.intelligence.cost.budget_guard(session, job_name)` first — after its own
+status/session checks, before any provider is built; when today's spend is at or over
+the budget it writes one `llm.budget_exceeded` audit row per job per day and the job
+records `{"skipped": ...}` instead of spending (`SOVA_LLM_BUDGET_HARD_STOP=1`, the
+default) or runs anyway after auditing (`=0`). `0` disables the guard. Non-LLM jobs
+(bars, paper, score, dispatch, ingest, embed) are never blocked, and owner-invoked CLI
+commands (`sova triage`, `sova swarm`, `sova research`, `sova strategy elicit`) are not guarded — their spend counts, their swarms count
+toward the daily cap, and they are how you spend more on purpose. New LLM jobs: call
+`budget_guard` at the top. Every model-calling run writes `output._usage` and
+`output._model`, so the ledger prices cache reads at ~10 % instead of the uncached
+fallback from `tokens_in`.
+
+Long jobs and transactions (lessons/0013): a job that fetches for minutes commits what it fetched
+in batches BEFORE its model phase, so a model failure keeps the cached data and no concurrent
+writer waits on a network walk.
 
 Seeing it: `make cost` / `sova cost today|month [--by agent|model|day]` prints tokens
 and dollars per agent (default), model or day plus today's position against the budget;
@@ -182,6 +208,14 @@ host; no published ports (it serves nothing); a healthcheck (`python -m sova.wor
 heartbeat younger than 3 min **and** the worker's own `health: ok`); `json-file` logs rotated
 at 5 x 20 MB; `TZ=UTC`. Rebuild after a code change (`make worker-up` builds); `.env` changes
 only need `make worker-restart`.
+
+Inside the container the repo root is `/app` (`backend/Dockerfile` puts the code in
+`/app/backend`), so every `<repo>/data/...` default lands in the bind mount. Files written
+since 2026-10-31 are owned by you. The worker ran as root before that, so anything it left
+behind (`data/worker-heartbeat.json`, `data/reports/...`) is
+root-owned; the report writers and the heartbeat replace files atomically (tmp + rename,
+which only needs write permission on the directory), so they keep working — but to delete or
+edit those files from the host, or just to tidy up, run once:
 
 ```bash
 sudo chown -R "$(id -u):$(id -g)" data        # reclaim files the root-running worker left
@@ -263,7 +297,7 @@ Weekday, after the US close (≥ 21:15 UTC / 17:15 ET):
 India strategies (Phase 4): run their `paper-run` after 10:15 UTC.
 
 Weekend: one ingest/triage/embed/swarm pass, `sova allocate review`, backtests
-for anything you changed, and a look at docs/blockers-and-open-items.md.
+for anything you changed.
 
 ### Owner pause points (nothing here runs on a schedule)
 
@@ -283,6 +317,9 @@ These steps wait for you; the worker never triggers them.
 2. **Promotion.** `sova paper promote <key>` is the only way a strategy leaves
    `backtest`; every Phase 4 job is idle until then.
 3. **Allocation.** `sova allocate review --apply` writes the proposal it printed.
+4. **An intraday strategy by hand:** `make intraday-run STRATEGY=<key>`
+   for one `on_bar` dispatch over today's 5-minute bars, `make intraday-flatten` to
+   force the 15:45 ET flat-by / leveraged-holding closes (both sim broker).
 
 ## If the system is down for a week
 
@@ -346,17 +383,36 @@ Check: `docker exec fin-claude-db-1 psql -U sova -c "select pg_size_pretty(pg_da
 
 ## Changing the model per agent (2026-10-31)
 
+The configured default chat model is **Claude Haiku 5.5** (`SOVA_BEDROCK_MODEL_ID=us.anthropic.claude-haiku-5-5`,
+owner decision 2026-10-31; cross-region inference profile, explicit prompt caching with 512-token
+checkpoints). **The live default is whatever `sova agents list` shows** — Haiku 5.5 only once the
+owner has applied `docs/ops/iam-bedrock-policy.json` to the `sova-worker` IAM user (ledger B33);
+until then the running worker keeps the id its `.env` carries (Haiku 4.5) and a 5.5 call is an
+`AccessDenied`. Every model-calling agent resolves its own model through one helper,
+`sova.intelligence.models.resolve_model(session, agent_key, settings)`, so the owner question
+"where do I change the model of one agent?" has one answer:
+
+```
+make agents-list                                   # sova agents list [--all] [--days 30]
+make agents-set-model AGENT=research.synthesizer MODEL=us.anthropic.claude-sonnet-4-6
+make agents-set-model AGENT=research.synthesizer MODEL=default   # clear the override
 ```
 
 `sova agents list` prints, per agent, the DB override (`agents.default_model`), the model the agent
 would call right now and where that comes from, runs and priced spend over the window. `sova agents
 set-model <agent_key> <model_id|default>` writes `agents.default_model` and audits
 `agent.model_changed`; the next run of that agent uses it (no restart). Two levels, first hit wins
-(2026-11-07, S5: the env map `SOVA_MODEL_OVERRIDES`, the `SOVA_DAILY_PICKS_MODEL` alias and the
+(2026-11-07, S5: the env map `SOVA_MODEL_OVERRIDES`, a per-agent alias and the
 per-strategy `config.llm_model` level were removed):
 
 1. `agents.default_model` (DB; `sova agents set-model`)
 2. the provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_OLLAMA_CHAT_MODEL` on ollama
+
+Agent keys: `triage`, the six swarm roles `research.geopolitics_macro | sector_company | flow |
+chain_of_events | devils_advocate | synthesizer` (each role can run on its own model),
+the strategies' own agents,
+`strategy_elicitor`, `decision.llm` (the LLM side of `sova decision probe`). The Jev decision model
+is not an LLM id; it stays `SOVA_TYPESAFE_MODEL`.
 
 Before switching: the IAM user may only invoke the ARNs in `docs/ops/iam-bedrock-policy.json`
 (today: `anthropic.claude-haiku-4-5-20251001-v1:0`, `anthropic.claude-haiku-5-5` as foundation
@@ -403,15 +459,15 @@ and `scripts/research/timesfm_long_horizon.py`.
 - The `ForecastProvider` port (`backend/sova/providers/forecast/base.py`) and the like-for-like
   evaluator (`intelligence/forecast_eval.py`), so another forecaster can be added and judged
   the same way: subclass the port, add it to `get_forecast_provider` and give
-  it a worker job (the removed one: `git show an earlier commit:backend/sova/worker/forecast_jobs.py`).
+  it a worker job (the removed one is in the commit "TimesFM leaves the forecaster lists":
+  `backend/sova/worker/forecast_jobs.py`).
 - The write-ups: docs/research/forecast-timesfm-2026-10.md (the 5-session gate and the 2.5 →
   3.0 swap), docs/research/timesfm-long-horizon-2026-11.md (the 12/24-month study),
   lessons/0017.
 
-**To bring it back.** An earlier commit is the last one with the sidecar: `git show
-an earlier commit:docker/ml.Dockerfile`, an earlier commit:docker/ml/app.py`,
-an earlier commit:backend/sova/providers/forecast/timesfm_http.py`, and that commit's
-docs/operations.md section "Forecast sidecar (TimesFM 2.5; optional, $0)" for the how-to. The
+**To bring it back.** The last commit with the sidecar is `C=$(git log -1 --format=%h
+--grep='^Calendar fallback past XBOM')`: `git show $C:docker/ml.Dockerfile`, `$C:docker/ml/app.py`,
+`$C:backend/sova/providers/forecast/timesfm_http.py`, and that commit's docs/operations.md section "Forecast sidecar (TimesFM 2.5; optional, $0)" for the how-to. The
 3.0 weights carry the TimesFM Non-Commercial License v1.0: not for a commercial or hosted Sova.
 
 ## One scheduler: the compose worker. `sova gateway` is the viewer (2026-11-08, S8)
@@ -580,7 +636,7 @@ dividends, mergers, symbol changes, splits older than 45 days (re-pull bars by h
 Code changes to the worker (jobs, risk engine, adapters) need `make worker-up` (rebuilds the
 image); `make worker-restart` only re-reads `.env`.
 
-## Simplifications landed 2026-11-07 (docs/simplification-candidates.md S1–S6, S9-alt)
+## Simplifications landed 2026-11-07 (S1–S5, S9-alt)
 
 - **S1** one `intelligence.pass` job instead of four minute-offset crons (table above).
 - **S2** no per-day swarm cap: `SOVA_SWARM_MAX_PER_RUN` per pass + `SOVA_LLM_DAILY_BUDGET_USD`.
@@ -593,6 +649,9 @@ image); `make worker-restart` only re-reads `.env`.
   (strategy, symbol, action, failing check) rejected 3+ times in 24 h — a stuck strategy, not a
   working safety net. The decisions table still records every rejection.
 - **S5** model routing is two levels: `sova agents set-model` (DB) > `SOVA_BEDROCK_MODEL_ID`.
+- **S9-alt** `neutral` forecast rows (persistence / TimesFM nulls) are no longer shown to the
+  daily-picks, ETF-brief or macro-event model. They stay registered because the TimesFM-vs-null
+  gate (`sova forecast compare`) scores them from the predictions table (R25).
 - **B47** crypto entries are capped by notional (`liquidity_crypto_notional_usd`, default 5000,
   risk_limits field `usd`) instead of % of venue ADV; exits always pass.
 - **S8** (2026-11-08) `sova gateway` no longer runs the scheduler; the compose worker is the one
@@ -662,6 +721,107 @@ audit row with the age, the decision keeps `approved` with the reason appended. 
 re-emits at its next tick if it still wants the position. This closes B18 — the "cancel stale
 decisions by hand before `paper fill`" step in "If the system is down for a week" is no longer
 needed.
+
+## 2026-11-21 (second milestone): themes, direct Anthropic API, paper learning mode
+
+### Order of an intelligence pass
+
+`prescore` → `embed` → `triage` → `themes` → `swarm` → `decision_shadow` (was prescore → triage →
+embed → swarm). Embedding now runs first and covers up to `SOVA_EMBED_LIMIT` (2,000, was 500)
+events a pass, so near-duplicates collapse before triage spends a slot on them and every event
+the theme layer reads has an embedding. The older, never-embedded backlog (about 40,000 events
+on 2026-11-21) is embedded newest-first over the following days (≈ $0.30 in total on Titan);
+history linking gets better as it fills.
+
+### Theme layer
+
+Design and thresholds: docs/design/themes.md. `themes.job` runs in every pass: storylines (code)
+→ theme map (1 model call) → up to `SOVA_THEMES_MAX_ANALYSES` (3) theme analyses with history →
+at most `SOVA_THEMES_MAX_CALLS` (2) scored predictions per analysed theme under agent
+`theme.analyst`. Themes persist and go dormant after `SOVA_THEMES_DORMANT_DAYS` (7) without a
+new event. `sova themes` prints the active themes with cause, causal chain, affected
+instruments, outliers, what to watch and the older events linked as history; `sova themes --all`
+includes dormant ones; `sova themes update` runs one pass now (1–4 model calls, ≈ $0.03–0.10
+at Haiku 4.5 prices). The swarm pack shows the active themes (live only).
+`SOVA_THEMES_ENABLED=0` switches the step off.
+
+### Stored news: nothing is deleted
+
+Events are evidence for predictions and part of the audit trail; the database is under 500 MB.
+What changed instead: up to `SOVA_EMBED_LIMIT` (2,000) of the newest events are embedded and
+duplicate-collapsed before triage each pass (the owner's `.env` held 500 until 2026-11-21 and
+was raised with this change); events the pre-score ranks under the floor never reach a model
+(77 % of GDELT rows and 74 % of EDGAR rows on 2026-11-18..21); events typed `filing.*` and
+events flagged for injection are excluded from themes. Still open (ledger B58): stop storing
+EDGAR filings of companies outside the universe and GDELT's coded conflict rows at ingestion.
+
+### LLM providers: Anthropic direct, Bedrock as embedder and backup
+
+`SOVA_LLM_PROVIDER=anthropic` sends CHAT to the Anthropic API (`claude-haiku-5-5`, list $0.10 /
+$0.50 per million tokens against $1 / $5 for the Haiku 4.5 that Bedrock bills while ledger B33
+is open). EMBEDDINGS stay on Bedrock Titan v2 (the Anthropic API has no embedding endpoint;
+`events.embedding` is vector(1024)), so `AWS_PROFILE`, `SOVA_AWS_REGION` and
+`SOVA_BEDROCK_EMBED_MODEL_ID` are still required. `SOVA_LLM_PROVIDER=bedrock` works as before.
+
+Owner steps to switch:
+1. Create an API key in the Claude Console and make sure the account has credit.
+2. In the repo-root `.env` add `ANTHROPIC_API_KEY=sk-ant-...` (no `SOVA_` prefix) and change
+   `SOVA_LLM_PROVIDER=bedrock` to `SOVA_LLM_PROVIDER=anthropic`. Leave every `AWS_*` and
+   `SOVA_BEDROCK_*` line as it is.
+3. `sova doctor` (no call: expects `anthropic key OK`, `llm chat anthropic claude-haiku-5-5`),
+   then `sova check-llm` (one tiny chat + one Titan embed).
+4. `make worker-restart` (the image already has the `anthropic` package since the 2026-11-21
+   rebuild). To switch back: `SOVA_LLM_PROVIDER=bedrock`, `make worker-restart`.
+
+Backup (`SOVA_ANTHROPIC_BACKUP_BEDROCK=1`): when Anthropic cannot answer (missing or rejected
+key, billing, 429 or 5xx after the SDK's two retries (for a chat stream or the report reader:
+after one retry, and only while more than about 20 s of the turn remain), network failure) the call is answered by
+the same model in Bedrock form (default `SOVA_BEDROCK_MODEL_ID`, which may itself fall back to
+Haiku 4.5, lessons/0016) and Anthropic is skipped process-wide for
+`SOVA_ANTHROPIC_BACKUP_COOLDOWN_S` (600), then probed once. A refusal, a 400 or a 404 never
+falls back. Backup calls bill at Bedrock rates (about 10x), so the state is loud: the last
+outcome is kept in `data/llm-provider-state.json`; `sova doctor` has an `anthropic state` row
+(FAIL when the key or billing was rejected) and `sova check-llm` exits 1 in that case. Runs
+record usage per model (`output._usage_by_model`), so `sova cost` prices what was billed even
+when a run straddled the backup.
+
+Model ids: Bedrock `us.anthropic.claude-haiku-5-5` = Anthropic `claude-haiku-5-5`;
+`agents.default_model` may hold either form and is translated for the active provider. A
+non-Claude override is refused on the Anthropic provider (`sova agents set-model <agent>
+default` clears it). Knobs: `SOVA_ANTHROPIC_MODEL_ID`, `SOVA_ANTHROPIC_EFFORT` (low),
+`SOVA_ANTHROPIC_MAX_TOKENS` (8192), `SOVA_ANTHROPIC_MAX_TOKENS_HEADROOM` (1024),
+`SOVA_ANTHROPIC_MAX_TOKENS_SCALE` (1.3: callers' caps were tuned in Haiku 4.5 tokens),
+`SOVA_ANTHROPIC_TIMEOUT_S` (120). Not verified without a key: that the request is accepted as
+built, cache-hit behaviour, and the truncation rate at `low` effort. First day on the new
+provider, look at: runs with a second attempt or "truncated at the output-token limit",
+`cache_read` above zero on later calls of a pass, and compare a day of triage importance and
+swarm output with the Haiku 4.5 days before trusting it (lessons/0017).
+
+### Paper learning mode (`call_follower`)
+
+Every live `up` / `down` call by `research.synthesizer`, `agent.daily_picks`,
+`agent.macro_event` and `theme.analyst` takes one 1,000 USD paper position until the call's
+horizon ends (backend/sova/strategies/call_follower/spec.md). Long-only: `down` calls go through an inverse
+ETF where one is mapped (SH, PSQ, RWM, EUM, TBF, TZA, SOXS), futures / indices / FX through a
+proxy ETF, and what cannot be expressed is recorded as such. One open position per (agent,
+instrument, direction); a repeat is recorded `duplicate_call`. It has no job of its own: it
+enters on `predictions.dispatch` (every 15 minutes), checks exits there and on the 21:30
+`paper.run` tick, fills at `paper.fill` / `paper.fill.nse`.
+
+Owner steps to enable (allocation and forced promotion are the owner's to run):
+1. `cd backend && uv run sova calls init --target-pct 30` — creates the row at `backtest` and
+   its allocation (30 % covers 30 concurrent positions).
+2. `make promote STRATEGY=call_follower FORCE=1` — no backtest evidence, so the audited forced
+   path (ledger B27).
+3. Watch: `sova calls report [--since YYYY-MM-DD] [--calls]` — per agent: followed / not
+   expressible / skipped / rejected, realised and open P&L net of fees, as `net` (simulator
+   fills) and `net@ref` (entry re-priced at the first bar after the call). **Judge agents on
+   `net@ref`** for trades made before 2026-11-22: until then the simulator filled at the last
+   stored close, which predates the call (62 % of
+   recent calls differ by ≥ 0.5 % between the two). `sova calls coverage` shows what the maps
+   can express (about 73 % of the last 30 days' calls). `sova worker status` lists follower
+   positions past their horizon with the failing check.
+Stop: `make promote STRATEGY=call_follower TO=paused`, then `sova paper flatten call_follower`.
 
 ## 2026-11-22: paper fills at the next session's open; who is trading on paper
 
@@ -736,6 +896,7 @@ Stored rows are never changed; these settings decide what is ingested from now o
   new default. Check after a day: `sova check-sources` shows `edgar.companies`, and
   `sources.config->'last_stats'` for it shows a handful of new documents per pass.
 
+
 ## Postgres 17 (2026-11-23)
 
 The `db` service runs `pgvector/pgvector:pg17` on the volume `dbdata17` (ledger R64). It was moved
@@ -746,6 +907,7 @@ then per-table row counts and sequence values compared (`data/backups/counts-pg1
 `dbdata` in compose.yaml, start it (data written after 2026-11-23 08:34 UTC would be lost). The
 old volume and the dump stay until the owner says to delete them. The same steps are the recipe
 for a future move to a managed Postgres.
+
 
 ## Theme layer: watch-list scoring, news-theme risk cap, GDELT attention (2026-11-23)
 
@@ -883,6 +1045,9 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
   edit (a new version), delete (Undo, or restore later from Deleted). Notes an agent proposes wait
   under Review › Waiting. The audit drawer shows which notes a call saw; Calls has a "With owner
   notes" filter.
+- **Who reads them.** Chat (`chat` scope) and, when the scope is that agent or "every agent", the
+  research synthesizer, the theme analyst and the strategies that ask a model, and the direction
+  brief. The worker's agents read notes only once the worker runs this code (`make worker-up`).
 - **What they cannot do.** Change limits, allocations, trading, output formats or injection
   flags; a note asking for that is refused at write (`memory_refused:<category>`) and ignored if it
   slips through. See docs/design/p5-dashboard-plan.md "M4 as built".
@@ -919,6 +1084,13 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
   halves, with a noise margin; a value that stops trading is never called evidence). Accepting a
   parameter writes `strategies.config` through `controls.set_strategy_param` and audits
   `strategy.config_changed`; an allocation runs the same target change as the Portfolio control.
+- **What it may touch** is code (`sova/intelligence/review_policy.py`): only the reviewer
+  region (between `<!-- reviewer:begin -->` and `<!-- reviewer:end -->`) of the role skills of
+  the synthesizer, theme analyst, macro-event SOP and the strategies that allow it —
+  everything outside must equal the seed file, byte for byte; per-strategy
+  parameter keys and ranges from each strategy's spec; allocation targets only where every
+  realized input is measured and the allocator's ask passes its ±3 cap (the base moves by the
+  excess only). Agents never see the markers.
 - **After pulling this:** run `sova seed` once. It adds `agent.review_weekly` and activates a new
   version of each of the six skills (their files gained the two marker lines; the text agents
   read is unchanged). Until then no skill is offered to the reviewer.

@@ -101,15 +101,17 @@ Sun 17:00 ET–Fri 17:00 ET, crypto 24/7) and exchange holidays.
 | continuous | RSS every 10–15 min, GDELT every 15 min, EDGAR every 30 min, ticker news hourly, macro (FRED/EIA) daily, bars at each session close + intraday for active hour-scale strategies | ingest agents |
 | every 15 min | triage new documents → maybe open a swarm | triage, orchestrator |
 | on trigger | research swarm (≤ ~10 min wall clock) | analysts, devil's advocate, synthesizer |
+| 03:00 IST / 08:30 IST | overnight → India brief | analysts |
 | 04:00 ET | overnight US brief (Asia/Europe sessions, futures, news) | analysts |
-| 15:45 ET | ETF strategy flat; leveraged-ETF max-holding constraint enforced structurally | risk engine |
+| 15:45 ET | intraday strategies flat; leveraged-ETF max-holding constraint enforced structurally | risk engine |
+| session close (+15 min) | bars, snapshots, quant signals, position monitors | ingest, quant operators |
 | 23:00 UTC daily | retrospection: mature predictions with `horizon_end` passed → score → calibration tables | scorer |
 | Saturday | backtest refresh, calibration report, self-improvement review → staged skills | reviewer |
 | 1st of month | allocation review → proposal to owner | allocation reviewer |
 
 Concurrency: the worker runs strategies as independent scheduled jobs.
 Strategies in different markets naturally run at different hours; when they
-overlap (US swing + crypto, say) they still never share a capital bucket, so
+overlap (US momentum + crypto, say) they still never share a capital bucket, so
 there's no contention except at the portfolio-level risk checks, which are
 serialized per portfolio.
 
@@ -147,10 +149,12 @@ Worked example (paper): capital 100 000, reserve 20 %.
 
 | Strategy | Base | Bounds | Tilt (month 3) | Effective |
 |---|---|---|---|---|
+| An event strategy | 20 | 10–25 | −3 (two misses, drawdown 6 %) | 17 |
+| A strategy that reads the news | 25 | 15–35 | +2 (calibration 0.18 Brier, beats null) | 27 |
+| A new strategy | 10 | 0–15 | incubating → virtual | 0 real / 10 virtual |
 | US momentum | 15 | 10–20 | +1 | 16 |
 | India momentum | 10 | 5–15 | 0 | 10 |
-| Custom #1, #2 | 2.5 each | 0–5 | incubating | virtual |
-| **Total deployed** | 80 | | | 65 + 15 idle → reserve-adjacent cash |
+| **Total deployed** | 80 | | | 70 + 10 idle → reserve-adjacent cash |
 
 Idle capital from incubating strategies sits as cash, not redistributed
 automatically — redistribution is an owner decision the reviewer may propose.
@@ -203,6 +207,8 @@ plus a `paused` strategy status for kill rules. Migration `0002` adds them.
   Proposals from the reviewer appear as diffs to accept or reject.
 - **Trade drawer**: the full chain event → prediction → signal → decision
   (with risk checks and reason) → order → fills → lots, plus the skill version.
+- **Chat dock**: the orchestrator, with the same audit chain as its source of
+  truth ("why did the crude strategy sell on Tuesday?").
 
 ## 9. How the risk engine and allocator say "No" (deterministic, no LLM)
 

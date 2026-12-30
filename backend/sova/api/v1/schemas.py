@@ -310,7 +310,7 @@ class AttentionItem(BaseModel):
     title: str
     detail: str = ""
     since: datetime | None = None
-    ref: dict[str, str] | None = None
+    ref: dict[str, str] | None = None  # {"kind": "strategy", "id": "crypto_momentum"}
 
 
 # --------------------------------------------------------------------------- activity
@@ -1304,7 +1304,7 @@ class PairedDiff(BaseModel):
 
 
 class BaselineStat(BaseModel):
-    key: str
+    key: str  # the baseline agent, e.g. "forecast.persistence"
     label: str
     scored: int
     hit_rate: float | None
@@ -1327,7 +1327,7 @@ class CallEvidence(BaseModel):
     unit: Literal["scored calls", "scored sessions"]
     since: datetime | None = None  # the threshold counts calls registered from here
     ready: bool | None  # None when no threshold is documented
-    text: str
+    text: str  # "12 of 40 scored sessions needed (ledger B52)"
 
 
 class FollowedPnl(BaseModel):
@@ -1839,7 +1839,7 @@ class SourcesOut(BaseModel):
 class ReportEntry(BaseModel):
     # "<kind>/<date>" plus "?market=" / "&variant=" when set: the path after `/reports/`.
     id: str
-    kind: str
+    kind: str  # macro_event | weekly_review | a `kind` of a strategy.yaml
     date: str  # YYYY-MM-DD
     market: str | None = None
     # A second file for the same kind and date (a re-run with other settings, a longer
@@ -1870,6 +1870,8 @@ class ReportOut(ReportEntry):
     markdown: str  # quotes untrusted headlines: render through the sanitising viewer
     previous_date: str | None  # the same kind (and market) before this one
     next_date: str | None
+    # The writer's own "what changed since the last report" lines, when it writes them
+    # (`changes_heading` in strategy.yaml). Plain text lines.
     changes: list[str] = Field(default_factory=list)
     changes_from: str | None = None  # the heading the lines were taken from
 
@@ -2801,6 +2803,7 @@ class OpsJobRun(BaseModel):
 
 class OpsJob(BaseModel):
     key: str  # the scheduler's job key
+    title: str = ""  # what a strategy's own job does, in its folder's words
     schedule: str  # crontab, UTC, standard weekday numbering (0/7 = Sunday)
     # The agent keys its runs are recorded under: usually the job key itself; several
     # for `intelligence.pass` (one run per step).

@@ -12,6 +12,12 @@ Cadence is configuration: every cron string is a `SOVA_CRON_*` Settings field
                  `swarm_max_age_h` expire; lessons/0019, 0021) -> decision shadow. Each step
                  records its own agent run and a failing step does not stop the next.
 
+Every LLM-calling job (`triage`, `swarm`; `etf.brief` in intraday_jobs; a strategy's own) calls
+`sova.intelligence.cost.budget_guard` first and records `{"skipped": ...}` instead of spending
+when the daily budget is exhausted. Call it at the top of any new LLM job. A job whose model
+step failed after it wrote its report raises `JobFailed(output=...)` so the run is recorded
+`failed` with its writes kept (a plain exception also marks the run failed).
+
 Bars (UTC):
 - `bars.us`          21:15 weekdays — 1d bars for USD equities/ETFs/indices/futures.
 - `bars.in`          10:15 weekdays — 1d bars for INR equities/indices.
@@ -502,7 +508,7 @@ def job_swarm_consumer(max_swarms: int | None = None) -> None:
     `swarm_max_per_run` per run (or `max_swarms` if smaller), highest importance first,
     stale items expired; skipped when the daily LLM budget is exhausted. The USD budget
     (`budget_guard`) is the only spend cap - the former per-day swarm count was a second
-    cap on the same thing (docs/simplification-candidates.md S2)."""
+    cap on the same thing (S2)."""
     from sova.intelligence.cost import budget_guard
 
     def run(session):

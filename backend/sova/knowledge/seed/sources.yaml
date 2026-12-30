@@ -42,6 +42,7 @@ rss:
     url: https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms
     tags: [india, finance]
   # Exchange corporate announcements (orders, capex, fund-raises, open offers, results
+  # dates): the commonest drivers behind India's big winners, and
   # absent from the store until 2026-11-21. Rolling windows, so they must be polled.
   - name: rss.nse.announcements
     url: https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml
@@ -53,7 +54,7 @@ rss:
     url: https://www.moneycontrol.com/rss/marketreports.xml
     tags: [india, finance]
     # 2026-09-07: every Moneycontrol RSS endpoint returns malformed XML to
-    # non-browser clients (see docs/blockers-and-open-items.md). Economic Times
+    # non-browser clients (tried 2026-10). Economic Times
     # covers India news meanwhile; re-enable if the feed is fixed.
     active: false
   - name: rss.coindesk

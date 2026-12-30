@@ -6,6 +6,7 @@ import { strategyTitle } from "../strategies/strategyName";
 
 export const capital = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1);
 
+/** "core_index" as words with a capital: "Core index". */
 export const readable = (key: string): string => capital(humanize(key).trim());
 
 /** Strategy keys to readable names, for the screens whose rows carry only the key. Someone

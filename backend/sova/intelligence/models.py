@@ -1,5 +1,11 @@
-"""...
+"""One place that decides which model id an agent calls (owner question 2026-10-31:
+"where can I change the model of one run?").
 
+Every model-calling site - triage, the six swarm roles, the macro-event SOP, the strategies that
+ask a model, the strategy elicitor, the decision-model LLM adapter - asks
+`resolve_model(session, agent_key, settings)` and passes the answer as `model=` to
+`call_structured`. Two levels, first hit wins (five levels were collapsed into these on
+2026-11-07):
 1. `agents.default_model` for the agent's row (DB) - what `sova agents set-model` writes
    and `sova agents list` shows; audited as `agent.model_changed`.
 2. The provider default: `SOVA_BEDROCK_MODEL_ID` on bedrock, `SOVA_ANTHROPIC_MODEL_ID` on

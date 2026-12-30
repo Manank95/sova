@@ -1,5 +1,9 @@
 **Every "Mon–Fri" job fired Tue–Sat for three weeks: crontab numbers weekdays 0=Sunday, APScheduler's `CronTrigger.from_crontab` numbers them 0=Monday, and nothing had ever asserted a next-fire time against a calendar.**
 
+- Context: the worker's cron strings (`15 10 * * 1-5`, `0 3 * * 0`) were written in standard
+  crontab convention and passed straight to `CronTrigger.from_crontab`. The verifier noticed
+  a Mon–Fri job running on a Saturday and a "Sunday" one scheduled for Monday; the
+  database confirmed zero Monday runs for any weekday-only job since the worker first started.
 - Lesson: a schedule string is only as correct as the parser's convention. Two widely used
   tools disagree on the most basic field, and the error is invisible in unit tests that
   compare strings or count registrations. The only test that catches it computes the next

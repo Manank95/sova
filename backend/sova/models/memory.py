@@ -1,5 +1,13 @@
 """Owner memory (P5 M4, migration 0014): notes to agents, never configuration.
 
+A memory is one short plain-text note a user wants Sova's agents to keep in mind: a
+preference ("answer in INR"), a decision ("no more calls on GDELT-only stories"), a
+correction ("small cap means under $2 billion"), or a fact. It is shown to agents as a
+labelled block (`sova.intelligence.memories.memories_block`) and changes nothing else:
+it cannot carry a risk limit, an allocation, bounds, promotion, trading permissions or
+access. The CHECKs below refuse the scopes that would aim at those; the content rule in
+code refuses the texts (`memories.refusal`).
+
 Lifecycle, every step one `audit_log` row (ids in `audit_ids`):
 - an agent PROPOSES (`proposed`); the user accepts (`active`), accepts an edited text
   (the proposal becomes `superseded` by a new `active` row the user wrote), or rejects

@@ -21,6 +21,10 @@ safety rules (untrusted text, guarded actions, hide-amounts) are unchanged.
    behind a row expander, a tab, `Disclosure`, `Help` or the drawer. A table has at most 6-7
    columns; a cell has at most two lines. Nothing is lost: what leaves the first view must be
    reachable in one click.
+2. **Plain words.** No Brier, effective, null, triage, swarm, ledger numbers (B52), table names
+   or file names in the first view. `glossary.ts` holds the wording and `Term` / column `help`
+   explains it. Exact figures live in tooltips and details. Names such as `call_follower` are
+   shown as the strategy's readable name first, with the key as a quiet second line.
 3. **One header.** `PageHeader` (title, one-sentence lead, crumbs, meta, actions). Sections are
    `Panel`s with sentence-case titles. Table headers are plain words, aligned with their column.
 4. **Kit only.** No native select, date, checkbox, radio, range or `<details>`. Use

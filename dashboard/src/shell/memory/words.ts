@@ -69,6 +69,7 @@ export function changedSince(opened: MemoryOut, live: MemoryOut | null): string 
 }
 
 /** The agents that read a note for `all` besides chat, and whose calls are scored. */
+const SCORED = "the research synthesizer, the theme analyst and the strategies that ask a model";
 
 /** Who a note for `scope` reaches, in words, for the form and the dialogs (S2: `all` and a
  * named agent reach calls that are scored, so the choice is spelt out). */

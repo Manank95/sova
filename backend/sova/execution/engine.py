@@ -665,8 +665,12 @@ class ExecutionEngine:
         now: datetime | None = None,
         impl=None,
     ) -> RunReport:
-        """...
-..."""
+        """Run every signal through sizing, risk and the broker. Defense in depth for ADVISORY
+        strategies (`advisory = True` on the class): their signals are refused here — audited as
+        `signal.refused_advisory`, no signal/decision rows — unless the row's config has
+        `auto_paper_trade` set, whatever the strategy code emitted. `impl` is the implementation
+        when the caller has it (a class not in the registry, tests); otherwise the registry is
+        consulted by key."""
         now = now or self.now()
         report = RunReport(strategy_key=strategy_row.key, portfolio_id=self.portfolio.id)
         val = pf.valuation(self.session, self.portfolio, now, price_fn=self.mark)
@@ -1503,6 +1507,9 @@ class ExecutionEngine:
         risk_results: list[dict[str, Any]] = []
         approved = sizing.ok
         if approved and self._structural_close and sizing.side == "sell":
+            # Engine-initiated close (flat_by / leveraged holding limit): it can only
+            # reduce exposure, so it is recorded but not put to the risk engine — a
+            # 'paused'/'backtest' status must not leave a 3x ETF held overnight.
             risk_results = [
                 _check(
                     "structural_close",
@@ -1905,6 +1912,10 @@ class ExecutionEngine:
         elif new_qty < 0:
             # Fills are append-only; never unwind. Record the discrepancy and leave the
             # order in flight for a human to look at.
+            note = (
+                f"order {order.id}: broker reports {brk_qty} filled, ledger has {rec_qty}; "
+                "ledger left untouched"
+            )
             log.error("reconcile: %s", note)
             report.notes.append(note)
             audit.record(

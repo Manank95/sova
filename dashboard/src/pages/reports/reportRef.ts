@@ -19,6 +19,7 @@ export function parseReportId(id: string): ReportRef | null {
   return { kind, date, market: params.get("market") ?? undefined, variant: params.get("variant") ?? undefined };
 }
 
+/** "Macro event", "Weekly review": the kind as words. */
 export function kindLabel(kind: string): string {
   const words = humanize(kind);
   return words.charAt(0).toUpperCase() + words.slice(1);

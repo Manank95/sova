@@ -84,7 +84,7 @@ def test_old_cadence_is_reachable_via_settings():
 
 
 def test_intelligence_pass_runs_every_step_and_survives_a_failing_one(monkeypatch):
-    """S1 (docs/simplification-candidates.md): one sequential job replaces four crons with
+    """S1: one sequential job replaces four crons with
     minute offsets; a step that raises is logged and the next step still runs."""
     order: list[str] = []
     monkeypatch.setattr(jobs, "job_prescore", lambda: order.append("prescore"))
@@ -321,6 +321,20 @@ def test_budget_guard_blocks_audits_once_per_job_and_day(db_session):
     off = tight.model_copy(update={"llm_daily_budget_usd": 0.0})
     assert cost.budget_guard(db_session, job + ".off", settings=off) is True
     assert audits(job + ".off") == []
+
+
+@requires_db
+def test_etf_brief_is_skipped_when_the_budget_is_exhausted(db_session, monkeypatch):
+    from sova.worker import intraday_jobs
+
+    monkeypatch.setattr(cost, "budget_guard", lambda session, job, **kw: job != "etf.brief")
+    friday_0946_et = datetime(2026, 9, 18, 13, 46, tzinfo=UTC)
+    out = intraday_jobs.run_briefs(db_session, now=friday_0946_et)
+    assert "budget" in out["skipped"]
+    # force (manual run) bypasses the guard; with no LLM strategy deployed it is a no-op
+    monkeypatch.setattr(cost, "budget_guard", lambda *a, **k: pytest.fail("guard consulted"))
+    monkeypatch.setattr(intraday_jobs, "intraday_strategies", lambda session: [])
+    assert intraday_jobs.run_briefs(db_session, now=friday_0946_et, force=True)["count"] == 0
 
 
 # ------------------------------------------------------------- AlphaVantage

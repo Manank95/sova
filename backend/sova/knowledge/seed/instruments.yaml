@@ -1,7 +1,7 @@
 # Seed instruments (Sova canonical symbols = Yahoo format). `constraints` are
 # enforced structurally by the risk engine (leveraged ETFs: max holding days).
 instruments:
-  # US index ETFs + their 3x leveraged versions
+  # US index ETFs and their 3x leveraged versions
   - {symbol: SPY,  exchange: ARCA,   asset_class: etf, currency: USD, name: SPDR S&P 500}
   - {symbol: QQQ,  exchange: NASDAQ, asset_class: etf, currency: USD, name: Invesco QQQ}
   # Held by core_index and otherwise near-copies of SPY: kept out of the models' prompts.
@@ -168,9 +168,11 @@ instruments:
   - {symbol: TRENT.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Trent}
   - {symbol: ULTRACEMCO.NS, exchange: NSE, asset_class: equity, currency: INR, name: UltraTech Cement}
   - {symbol: WIPRO.NS,      exchange: NSE, asset_class: equity, currency: INR, name: Wipro}
+  # US index futures (CME Globex; the overnight tape; yfinance-only data)
   - {symbol: ES=F,  exchange: CME, asset_class: future, currency: USD, name: E-mini S&P 500 Futures}
   - {symbol: NQ=F,  exchange: CME, asset_class: future, currency: USD, name: E-mini Nasdaq-100 Futures}
   - {symbol: RTY=F, exchange: CME, asset_class: future, currency: USD, name: E-mini Russell 2000 Futures}
+  # More liquid US large and mid caps. Exchange = primary listing as of 2026-11.
   - {symbol: MU,   exchange: NASDAQ, asset_class: equity, currency: USD, name: Micron Technology}
   - {symbol: QCOM, exchange: NASDAQ, asset_class: equity, currency: USD, name: Qualcomm}
   - {symbol: TXN,  exchange: NASDAQ, asset_class: equity, currency: USD, name: Texas Instruments}

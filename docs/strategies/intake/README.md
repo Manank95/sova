@@ -8,6 +8,11 @@ are fine too (name them clearly). Nothing in this folder is executed — it is t
 raw input for an elicitation pass that produces a reviewable spec.
 
 ```
+docs/strategies/intake/
+  my-questionnaire.md       # a questionnaire someone answered, verbatim (Q + A)
+  my-notes.md               # anything else: examples of stocks bought or sold, and why
+  my-strategy.md            # a strategy as you wrote it (any length)
+```
 
 ## What happens next (per file)
 

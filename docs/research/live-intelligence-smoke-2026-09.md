@@ -82,7 +82,7 @@ oil event and abstained entirely on the US–China talks (a scheduled meeting
 with no outcome yet) — both are the behaviour the analyst-standards skill
 asks for. `sova score` will mature these from Tuesday.
 
-## Open items surfaced (tracked in docs/blockers-and-open-items.md)
+## Open items surfaced
 
 - **B11 — 1d bar timestamps are session *start* (04:00 UTC = midnight ET)**, so
   `_close_on_or_before(horizon_end)` can pick a bar whose close is after the

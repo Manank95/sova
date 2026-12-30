@@ -20,6 +20,8 @@ make macro-event EVENT="FOMC holds, dots show two more hikes" DRY=1
 | Registration | each call → live `Prediction` (ADR-0003): `magnitude_min_pct` = the expected move, `horizon_end` = close of the Nth US session via the exchange calendar, evidence = the pack event (`market.macro_event_pack`, pre-triaged) + up to five matched events, attrs with thesis/falsifier/risks/entry note/last close; `agent_key = agent.macro_event`, no strategy | abstentions register nothing |
 | Report | scenario, calls table + per-call thesis/falsifier/risks/execution note/prediction id, dropped calls, events used, predictions seen, instrument table, run tokens; `--dry-run` prints it and rolls every DB write back | one file per run |
 
+Scoring is strict: a call is a hit only when the close-to-close move from the last stored close reaches the expected move in the called direction by the horizon close; Brier = (confidence − hit)². `sova agents list` shows the agent's runs and spend; the calibration table covers it like every agent.
+
 ## 2. Why this shape
 
 - **Both directions.** The thesis is scored on the underlying (`SOXX down`); the 3x leg is the owner's execution instrument named in `entry_note`, one session only (instrument constraints). A call directly on TZA/SOXS is allowed when the owner asks for the leg.
@@ -29,5 +31,7 @@ make macro-event EVENT="FOMC holds, dots show two more hikes" DRY=1
 
 ## 3. Limitations and open questions
 
+- US calendar only (`MARKET = "US"`) and an NSE variant would need its own universe.
+- No backtest exists or is meaningful; evidence accrues on the live scoreboard.
 - The pack carries headlines, not article bodies; a wrong triage `why` propagates. The owner's note is the only trusted text and should state the outcome, not an opinion.
 - Open: should a run also queue the matched events for the research swarm (`sova research <event_id>`) when the swarm has not reached them? Should the dashboard (P5) expose a one-field form for this command?

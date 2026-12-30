@@ -64,12 +64,13 @@ class _Part(BaseModel):
 class Job(_Part):
     """One scheduled job of the strategy."""
 
-    job: str
+    job: str  # its key, e.g. "my_fund.scan"; unique in the whole worker
     # UTC crontab, weekdays 0/7 = Sunday. `SOVA_CRON_<JOB>` in .env overrides it.
     cron: str
     # "tick": one more ordinary run, besides the evening's; or "<module>:<function>" inside the
     # folder, e.g. "jobs:job_screen".
     run: str = TICK
+    title: str = ""  # what it does, in a few words, for the Operations page
     # Agent keys its runs are recorded under, when they are not the job's own key.
     recorded_as: list[str] = Field(default_factory=list)
 
@@ -103,7 +104,7 @@ class Job(_Part):
 class Prompt(_Part):
     """A prompt file of the folder, seeded as a versioned skill."""
 
-    key: str
+    key: str  # "agent.my_fund"
     file: str
     # The agent whose scored calls record this prompt's version: the weekly review may then
     # draft changes to it. Without one, `why_not` says why it may not.
@@ -207,6 +208,10 @@ class Manifest(_Part):
     agents: dict[str, AgentFact] = Field(default_factory=dict)
     notes: Reader | None = None
     reports: list[Report] = Field(default_factory=list)
+    universes: str = ""  # its own symbol lists, in the format of knowledge/seed/universes.yaml
+    # "<module>:<list>": how its stored reasons read in plain words, as (pattern, function of the
+    # match) pairs (api/v1/wording.py).
+    wording: str = ""
     # Event types it stores as the data pack behind its own calls: they are not news.
     own_events: list[str] = Field(default_factory=list)
     # Exactly one: what the weekly review may tune, or why it may tune nothing.
@@ -224,7 +229,7 @@ class Manifest(_Part):
             raise ValueError(f"`key` must be the folder's name ({self.folder.name})")
         if (self.tuning is None) != bool(self.not_tunable):
             raise ValueError("give either `tuning` or `not_tunable`")
-        for name in [self.spec, *(p.file for p in self.prompts)]:
+        for name in [self.spec, *(p.file for p in self.prompts), self.universes or self.spec]:
             self.path(name)
         return self
 

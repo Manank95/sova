@@ -3,7 +3,7 @@
 Offline research study. Nothing here trades, registers a prediction or changes Sova's code.
 
 > **Removed 2026-12-05:** the forecast sidecar and `scripts/research/timesfm_long_horizon.py`
-> are no longer in the repository; both are in git history at commit an earlier commit
+> are no longer in the repository; both are in git history
 > (docs/operations.md "Forecast sidecar (removed 2026-12-05)"). The results below stand.
 
 Reproduce with `scripts/research/timesfm_long_horizon.py` (header says how). All numbers below
@@ -199,7 +199,7 @@ One asset in six wrappers. Independent windows: 41 at 12 months, 20 at 24 months
 | 24 m | drift − zero drift | −5.40 | [−9.92, −0.47] | 14 / 5 |
 | 24 m | drift − empirical | −0.37 | [−1.35, +0.45] | 10 / 9 |
 
-Reading: for the funds the owner asked about, TimesFM is worse than the drift baseline with
+Reading: for these funds, TimesFM is worse than the drift baseline with
 the interval excluding zero at both horizons. The drift and empirical baselines are
 equivalent. ^GSPC alone over 1933–2025 (93 and 46 independent windows) says the same:
 TimesFM monthly − drift is +0.59 [+0.06, +1.17] at 12 months and +2.31 [+0.89, +3.88] at 24,

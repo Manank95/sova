@@ -135,8 +135,7 @@ left alone. The call stays "followed, not filled" in the report.
 ## 3. `daily_picks`
 
 Picks trade through the follower, not through `daily_picks` itself. `daily_picks` stays
-advisory: it emits no signal, the engine still refuses advisory signals, and its strict
-close-to-close scoreboard is not touched (the file is unchanged). Each pick is already a
+advisory: it emits no signal, and the engine still refuses advisory signals. Each pick is already a
 prediction by `agent.daily_picks` with `entry_limit`, `stop_loss`, `target_price` in its
 attrs and `horizon_end` = the close of its `hold_sessions`-th session; the follower
 honours all four through the generic rules above. A `short` pick on a single stock has
@@ -187,7 +186,7 @@ at weekends; a crypto position whose horizon ends on Saturday closes on Monday.
 | `allow_leveraged` | true | false: leveraged targets are not expressible |
 | `scale_leveraged_notional` | true | notional ÷ leverage keeps the exposure near 1x |
 | `stop_attr_keys`, `target_attr_keys`, `entry_limit_attr_keys` | `stop_loss`/`stop_price`, `target_price`, `entry_limit` | what `daily_picks` writes today |
-| `entry_limit_tolerance_pct` | 0.5 | picks set the limit within ~0.3 % of the last close |
+| `entry_limit_tolerance_pct` | 0.5 | a limit is usually set near the last close |
 | `stop_trigger` | `close` | what a daily-bar simulator can act on |
 | `fractional_units` | true | equal notional per call |
 | `bucket_pct` | 30 | engine fallback only; the risk engine still requires an allocation row |

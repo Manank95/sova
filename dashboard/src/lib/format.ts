@@ -108,6 +108,7 @@ export function formatSpan(ms: number): string {
   return `${seconds}s`;
 }
 
+/** "core_index" -> "core index": identifiers shown as words where space allows. */
 export function humanize(key: string): string {
   return key.replace(/[_.]+/g, " ");
 }

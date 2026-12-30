@@ -89,11 +89,12 @@ BASELINES: dict[str, tuple[str, ...]] = {
     for m in manifest.manifests().values()
     if m.yardsticks
 }
+BASELINE_LABELS = {y.agent: y.label for m in manifest.manifests().values() for y in m.yardsticks}
 
 
 @dataclass(frozen=True)
 class EvidenceRule:
-    """A "judge after N" threshold written in docs/blockers-and-open-items.md."""
+    """A "judge after N" threshold, written down before the calls it judges."""
 
     ledger: str
     needed: int
@@ -980,6 +981,16 @@ def scoreboard(
                     session, agent_ids[key], agent_ids[other], since, market, cutoff, steered
                 )
             beside.append(
+                BaselineStat(
+                    key=other,
+                    label=BASELINE_LABELS.get(other, other),
+                    scored=int(theirs["n"]) if theirs else 0,
+                    hit_rate=theirs["hit_rate"] if theirs else None,
+                    brier=theirs["mean_brier"] if theirs else None,
+                    mean_confidence=theirs["mean_confidence"] if theirs else None,
+                    comparison=comparison_of(paired),  # type: ignore[arg-type]
+                    paired=paired,
+                )
             )
         rows.append(
             ScoreboardRow(
