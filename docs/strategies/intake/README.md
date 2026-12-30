@@ -1,5 +1,8 @@
 # Strategy intake (owner pause points)
 
+Texts you want to keep private go in `private/intake/` instead: this folder is part of the public
+repository. Their drafts are then written to `private/drafts/` (docs/strategy-folders.md).
+
 Drop owner-authored material here. Plain text or Markdown is best; PDF/DOCX/images
 are fine too (name them clearly). Nothing in this folder is executed — it is the
 raw input for an elicitation pass that produces a reviewable spec.
@@ -8,6 +11,11 @@ raw input for an elicitation pass that produces a reviewable spec.
 
 ## What happens next (per file)
 
+1. **Elicitation** — `sova strategy elicit docs/strategies/intake/<file>` reads the
+   text and produces `docs/strategies/<key>-spec.md`: universe, entry rules, exit rules,
+   sizing, holding period, filters, data needed, and — most important — a numbered
+   list of **ambiguities** with the default I would assume for each. Every heuristic
+   is mapped to a deterministic proxy (see TEMPLATE-spec.md).
 2. **You answer the ambiguity list** (edit the spec in place or reply in chat). Where
    you say "I don't know", the default stands and becomes a backtest parameter sweep.
 3. **Code** — the strategy gets a folder (docs/strategy-folders.md) whose class implements the

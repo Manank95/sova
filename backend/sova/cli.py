@@ -1153,7 +1153,7 @@ def cmd_strategy(args: argparse.Namespace) -> int:
     if args.action == "list-intake":
         entries = list_intake()
         if not entries:
-            print("no intake files found in docs/strategies/intake/ (README/TEMPLATE excluded)")
+            print("no intake files in docs/strategies/intake/ or private/intake/")
             return 0
         print(f"{'file':<40}{'key':<32}spec")
         for e in entries:

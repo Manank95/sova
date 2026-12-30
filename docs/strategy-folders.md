@@ -14,8 +14,8 @@ be added, switched off, or kept in a private repository without touching the cor
 
 ## Where folders are read from
 
-1. `private/strategies/` in the repository root. Git ignores `private/`: clone your own repository
-   there. The worker container mounts it read-only at the same place.
+1. `private/strategies/` in the repository root. Git ignores `private/`: it holds your own
+   repository (next section). The worker container mounts it read-only at the same place.
 2. Any folder in `SOVA_STRATEGY_DIRS` (absolute paths, `:` between them). The worker container only
    sees such a folder if you mount it at the same path.
 3. `backend/sova/strategies/`, the ones that come with Sova.
@@ -30,6 +30,28 @@ refused or broken, the built-in strategy of the same name does not run in its pl
 A folder may not take a name that is in use: a job, prompt, agent, report directory or command of
 another strategy or of Sova itself. So after copying a folder, change the key in both `strategy.yaml`
 and the class, and every name under `schedule`, `prompts`, `agents`, `reports` and `commands`.
+
+## Your own repository
+
+Put its address in `.env`, then fetch it:
+
+```
+SOVA_STRATEGY_REPO=git@github.com:you/your-strategies.git
+make strategies-pull     # clones it into private/ the first time, updates it after that
+make worker-restart      # and restart sova gateway
+```
+
+It can hold any of these:
+
+| Path | What Sova does with it |
+|---|---|
+| `strategies/<key>/` | Reads each folder as a strategy |
+| `tests/` | `make test-private` runs them with Sova's fixtures |
+| `drafts/<key>-spec.md` | Shows it as the Spec of a strategy that has no folder yet |
+| `intake/` | `sova strategy list-intake` lists it with `docs/strategies/intake/` |
+| `commands.mk` | Adds its targets to the Makefile |
+
+If `drafts/` is there, `sova strategy elicit` writes new drafts to it.
 
 ## The smallest strategy
 
@@ -113,7 +135,8 @@ What it holds can still be closed: Flatten on its page, or `sova paper flatten <
 
 ## Tests
 
-The strategies' tests are in `backend/tests/test_strategy_*.py`. A private repository keeps its own
-and borrows the fixtures: `cd backend && uv run pytest -p tests.conftest ../private/tests`.
+A built-in strategy's tests are in `backend/tests/test_strategy_<key>.py`. A private repository keeps
+its own in `tests/`; `make test-private` runs them. The shared tests must pass with no private
+strategies present, so they use the built-in ones or make their own.
 `tests/test_strategy_folders.py` checks that the core names no strategy; `call_follower` is the one
 exception, because the calls pages are built on it.

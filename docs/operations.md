@@ -1025,6 +1025,10 @@ Each strategy is one folder: docs/strategy-folders.md. The worker's jobs for str
 their `strategy.yaml`; `SOVA_CRON_<JOB>` in `.env` still moves one. `sova doctor` has a `folders` row,
 and the Desk shows a red item when a strategy that should trade is not running.
 
+The private strategies are in their own repository, cloned at `private/` (`SOVA_STRATEGY_REPO` in
+`.env`). `make strategies-pull` fetches updates; then `make worker-restart` and restart the gateway.
+Without that clone their jobs do not run and what they hold is not managed.
+
 **The live site runs from this checkout.** A change that moves or deletes files breaks its pages until
 it is restarted, because parts of the code are imported on first use. Do such work in a separate
 checkout (`git worktree add`) and merge it with the gateway stopped (lessons/0038).

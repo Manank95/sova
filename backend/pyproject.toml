@@ -51,6 +51,9 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["sova", "tests"]  # also when ../private is checked with this file
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [

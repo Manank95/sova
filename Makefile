@@ -106,6 +106,12 @@ elicit:        ## owner intake -> spec + draft row: make elicit FILE=docs/strate
 list-intake:   ## intake files under docs/strategies/intake/ and whether a spec exists
 	cd backend && uv run sova strategy list-intake
 
+intraday-run:  ## one on_bar dispatch over today's intraday bars: make intraday-run STRATEGY=<key> [NOW=ISO] [DRY=1]
+	cd backend && uv run sova intraday run $(STRATEGY) $(if $(NOW),--now $(NOW),) $(if $(DRY),--dry-run,)
+
+intraday-flatten: ## force flat-by / leveraged max-holding closes: make intraday-flatten [STRATEGY=<key>] [NOW=ISO]
+	cd backend && uv run sova intraday flatten $(STRATEGY) $(if $(NOW),--now $(NOW),)
+
 # --- Ops / cost visibility ---
 .PHONY: cost
 cost:          ## LLM spend at list prices: make cost [PERIOD=today|month] [BY=agent|model|day]
@@ -275,3 +281,21 @@ gateway-pause:   ## create data/gateway.paused: the watchdog starts nothing unti
 
 gateway-resume:  ## remove data/gateway.paused so the watchdog supervises the gateway again
 	cd backend && uv run sova service resume
+
+# --- private strategies: their own repository, cloned at private/ (docs/strategy-folders.md) ---
+.PHONY: strategies-pull test-private
+strategies-pull: ## clone or update your private strategies: SOVA_STRATEGY_REPO in .env, into private/
+	@repo=$$(sed -n 's/^SOVA_STRATEGY_REPO=//p' .env 2>/dev/null | tail -1); \
+	ssh=$$(git config core.sshCommand); name=$$(git config user.name); mail=$$(git config user.email); \
+	if [ -d private/.git ]; then git -C private pull --ff-only; \
+	elif [ -z "$$repo" ]; then echo "Set SOVA_STRATEGY_REPO in .env first."; exit 1; \
+	else rmdir private/strategies 2>/dev/null; \
+	  git clone $${ssh:+-c "core.sshCommand=$$ssh"} $${name:+-c "user.name=$$name"} \
+	    $${mail:+-c "user.email=$$mail"} "$$repo" private; fi
+	@echo "To use them: make worker-restart, and restart sova gateway."
+
+test-private:  ## the private strategies' own tests (needs the DB)
+	cd backend && uv run ruff check --config pyproject.toml ../private
+	cd backend && SOVA_REQUIRE_DB=1 uv run pytest -q -c pyproject.toml -p tests.conftest ../private/tests
+
+-include private/commands.mk

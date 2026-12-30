@@ -62,7 +62,8 @@ from sova.models import (
     Strategy,
 )
 
-SPEC_DIR = REPO_ROOT / "docs" / "strategies"
+# Drafts without a folder yet: the owner's private ones, then the shared documents.
+SPEC_DIRS = (REPO_ROOT / "private" / "drafts", REPO_ROOT / "docs" / "strategies")
 CONFIG_ACTIONS = (
     "strategy.config_changed",
     "strategy.status_changed",
@@ -210,15 +211,17 @@ def controls_for(
 # -------------------------------------------------------------------------- detail
 def _spec_file(strategy: Strategy) -> Path | None:
     """The strategy's document: the one in its folder, else (a draft that has no folder yet)
-    one from a listing of docs/strategies by name."""
+    one from a listing of the drafts by name."""
     folder = manifest.manifests().get(strategy.key)
     if folder is not None:
         own = folder.path(folder.spec)
         return own if own.is_file() else None
-    try:
-        files = {f.stem: f for f in SPEC_DIR.iterdir() if f.is_file() and f.suffix == ".md"}
-    except OSError:
-        return None
+    files: dict[str, Path] = {}
+    for place in SPEC_DIRS:
+        if place.is_dir():
+            for f in place.iterdir():
+                if f.is_file() and f.suffix == ".md":
+                    files.setdefault(f.stem, f)
     stored = Path(str((strategy.config or {}).get("spec_path") or "")).stem
     for stem in (
         strategy.key.replace("_", "-"),

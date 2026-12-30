@@ -182,7 +182,6 @@ class Settings(BaseSettings):
     # refuses it without --force.
     backtest_min_sessions: int = 60
 
-
     # `sova api` (= `make api`) binds uvicorn here; loopback only (loopback-only exposure
     # rule). The compose `api` service passes its own --host and publishes on 127.0.0.1.
     api_host: str = "127.0.0.1"
@@ -280,7 +279,6 @@ class Settings(BaseSettings):
     # cache write 125 % of input), and listed under `unknown_models` so the gap is visible.
     llm_default_price_in_per_m: float = 1.0
     llm_default_price_out_per_m: float = 5.0
-
 
     # --- Decision model (TypeSafe Jev) shadow trial; docs/research/jev-typesafe-2026-10.md ---
     # Key set -> `get_decision_provider` returns Jev and the worker's `decision.shadow` job

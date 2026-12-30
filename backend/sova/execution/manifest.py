@@ -141,7 +141,7 @@ class Report(_Part):
     tags: list[str] = Field(default_factory=list)  # every value {tag} takes
     changes_heading: str = ""  # the section that says what changed since the last one
     changes_in: list[str] = Field(default_factory=list)  # the tags whose reports have it
-    setting: str = ""  # the Settings field that moves the directory
+    moved_by: str = ""  # the SOVA_* variable that names another directory for them
 
     @property
     def kinds(self) -> list[str]:

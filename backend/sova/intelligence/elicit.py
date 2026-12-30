@@ -1,5 +1,14 @@
 """Strategy elicitation: owner prose -> reviewable, deterministic spec + ambiguity list.
 
+Owner-authored material (a questionnaire, a strategy written as prose) lands in
+docs/strategies/intake/, or in private/intake/ to stay private. `elicit_strategy` turns one
+such text into a `StrategySpec`: every rule quoted verbatim and mapped to a quantitative
+proxy with parameter, default and sweep range (docs/strategies/intake/TEMPLATE-spec.md),
+plus an explicit list of ambiguities with the default that stands until the owner answers.
+The spec is rendered to docs/strategies/<key>-spec.md (+ .json), or to private/drafts/ if that
+exists, and a `strategies` row is created at status 'draft' so the key exists on the
+scoreboard before any code is written.
+
 The owner's text is UNTRUSTED DATA to the model (lessons/0002): it travels only in the
 user turn, inside a fenced block, under the shared untrusted-content frame that
 `call_structured` appends to the system prompt, and a deterministic regex tripwire
@@ -43,6 +52,10 @@ ELICITOR_VERSION = "1"  # bump when the schema or rendering changes shape
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SPECS_DIR = REPO_ROOT / "docs" / "strategies"
 INTAKE_DIR = SPECS_DIR / "intake"
+# The owner's own texts and the drafts made from them, when the private repository is here
+# (docs/strategy-folders.md). A new draft then goes there, not into the shared documents.
+PRIVATE_INTAKE = REPO_ROOT / "private" / "intake"
+PRIVATE_DRAFTS = REPO_ROOT / "private" / "drafts"
 INTAKE_SKIP = {"README.md", "TEMPLATE-spec.md"}
 INTAKE_SUFFIXES = {".md", ".txt", ".markdown", ".text"}
 
@@ -908,7 +921,7 @@ def render_markdown(es: ElicitedSpec, md_path: Path | None = None) -> str:
 
 
 def write_spec_files(es: ElicitedSpec, out_dir: Path | str | None = None) -> tuple[Path, Path]:
-    out = Path(out_dir) if out_dir else SPECS_DIR
+    out = Path(out_dir) if out_dir else (PRIVATE_DRAFTS if PRIVATE_DRAFTS.is_dir() else SPECS_DIR)
     out.mkdir(parents=True, exist_ok=True)
     md_path = out / f"{es.key}-spec.md"
     json_path = out / f"{es.key}-spec.json"
@@ -984,19 +997,18 @@ def read_intake(path: Path | str) -> str:
 def list_intake(
     intake_dir: Path | str | None = None, specs_dir: Path | str | None = None
 ) -> list[IntakeEntry]:
-    idir = Path(intake_dir) if intake_dir else INTAKE_DIR
-    sdir = Path(specs_dir) if specs_dir else SPECS_DIR
+    idirs = [Path(intake_dir)] if intake_dir else [PRIVATE_INTAKE, INTAKE_DIR]
+    sdirs = [Path(specs_dir)] if specs_dir else [PRIVATE_DRAFTS, SPECS_DIR]
     out: list[IntakeEntry] = []
-    if not idir.exists():
-        return out
-    for p in sorted(idir.iterdir()):
+    for p in sorted(p for idir in idirs if idir.exists() for p in idir.iterdir()):
         if not p.is_file() or p.name in INTAKE_SKIP or p.name.startswith("."):
             continue
         try:
             key = derive_key(p.name)
         except ValueError:
             continue
-        spec_path = sdir / f"{key}-spec.md"
+        specs = [sdir / f"{key}-spec.md" for sdir in sdirs]
+        spec_path = next((spec for spec in specs if spec.exists()), specs[-1])
         out.append(IntakeEntry(path=p, key=key, spec_path=spec_path, has_spec=spec_path.exists()))
     return out
 
