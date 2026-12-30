@@ -1,13 +1,13 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { apiUrl, failureDetail, requestHeaders, v1 } from "./client";
 import { keys } from "./queries";
-import type { BoundsBody, MemoryAccept, MemoryCreate, MemoryEdit, MemoryReason, MutationResult, ProposalAccept, ReasonBody, ResearchRunBody, RiskLimitBody, SkillActivateBody, TargetBody, ThemeMergeBody } from "./types";
+import type { BoundsBody, ManualCancelBody, ManualOpenBody, ManualOrderBody, MemoryAccept, MemoryCreate, MemoryEdit, MemoryReason, MutationResult, ProposalAccept, ReasonBody, ResearchRunBody, RiskLimitBody, SkillActivateBody, TargetBody, ThemeMergeBody } from "./types";
 
 /** One owner action: where it goes, what it says, and which strategy it touches. */
 export interface MutationRequest {
   method: "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
-  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody | ResearchRunBody | MemoryCreate | MemoryEdit | MemoryAccept | MemoryReason | ProposalAccept | SkillActivateBody;
+  body: ReasonBody | TargetBody | BoundsBody | RiskLimitBody | ThemeMergeBody | ResearchRunBody | MemoryCreate | MemoryEdit | MemoryAccept | MemoryReason | ProposalAccept | SkillActivateBody | ManualOpenBody | ManualOrderBody | ManualCancelBody;
   /** The strategy whose screens must refetch afterwards. */
   strategy?: string;
   /** Further query groups this action changes, beyond the fund's own. */
@@ -168,7 +168,7 @@ export function explainMemoryRefusal(detail: string): string | null {
 }
 
 /** A refused or failed action, already put in plain words for the dialog. */
-class MutationError extends Error {
+export class MutationError extends Error {
   readonly status: number | null;
   /** True when the request may have reached the server (no answer, or a 5xx): a retry must
    * repeat the same request under the same Idempotency-Key. */
@@ -192,6 +192,10 @@ const proposalDetail = (detail: string) => sentence(detail.replace(/^(stale|inco
 function explainMutation(status: number | null, detail: string): string {
   const said = detail ? ` The server said: ${sentence(detail)}.` : "";
   if (status === null) return "No answer from the API, so it is not known whether this went through. Try again: the same request is never applied twice.";
+  // The manual account answers in its own words, and nothing changed when it refuses. A 503
+  // is a price source that did not answer: the same request may go again.
+  if (status < 500 && detail.startsWith("manual: ")) return `Nothing was changed: ${sentence(detail.replace(/^manual: /, ""))}.`;
+  if (status === 503 && detail.startsWith("manual: ")) return `The order could not be handled just now: ${sentence(detail.replace(/^manual: /, ""))}. Trying again is safe: the same order is never applied twice.`;
   if (status === 403) return `Not allowed. Only the owner can do this, and not while previewing another person: exit the preview first.${said}`;
   if (status === 409 && (detail.startsWith("stale proposal:") || detail.startsWith("inconsistent proposal:"))) {
     const what = detail.startsWith("stale") ? "the current state" : "what it would do";

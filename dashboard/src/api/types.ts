@@ -262,3 +262,15 @@ export type SplitApplied = Schemas["SplitApplied"];
 export type CallCoverageRow = Schemas["CallCoverageRow"];
 export type AuditLogRow = Schemas["AuditLogRow"];
 export type AuditLogPage = Schemas["AuditLogPage"];
+
+// The owner's manual account.
+export type ManualAccount = Schemas["ManualAccountOut"];
+export type ManualHolding = Schemas["ManualHolding"];
+export type ManualWaiting = Schemas["ManualWaiting"];
+export type ManualQuote = Schemas["ManualQuoteOut"];
+export type ManualTrade = Schemas["ManualTrade"];
+export type ManualTradePage = Schemas["ManualTradePage"];
+export type ManualValuePoint = Schemas["ManualValuePoint"];
+export type ManualOpenBody = Schemas["ManualOpenBody"];
+export type ManualOrderBody = Schemas["ManualOrderBody"];
+export type ManualCancelBody = Schemas["ManualCancelBody"];

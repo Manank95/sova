@@ -14,7 +14,8 @@ id. Each one does what the owner's CLI command does, by calling the same functio
 
 What these can never do, by construction: set a status to `live`, move a strategy out of
 `draft` / `backtest` (promotion stays `make promote`, with its evidence gate), place an
-opening order (flatten only emits closes), touch the owner reserve, or read a credential.
+opening order for the fund (flatten only emits closes), touch the owner reserve, or read a
+credential. The owner's own manual account takes orders elsewhere (`manual_routes.py`).
 
 ADMIN-GUARDED, NOT ELIGIBLE FOR ANY AGENT TOOL REGISTRY: `set_bounds` (allocation min /
 max / loss / profit limits) and `set_risk_limit`. They change what the deterministic risk
@@ -146,9 +147,7 @@ def idempotent(
     session.execute(
         delete(IdempotencyKey).where(IdempotencyKey.created_at < datetime.now(UTC) - KEY_TTL)
     )
-    digest = hashlib.sha256(
-        (route + "\n" + json.dumps(body.model_dump(mode="json"), sort_keys=True)).encode()
-    ).hexdigest()
+    digest = _digest(route, body)
     with session.begin_nested():
         inserted = session.execute(
             pg_insert(IdempotencyKey)
@@ -165,15 +164,33 @@ def idempotent(
                 .values(response={"request": digest, "result": result.model_dump(mode="json")})
             )
             return result
-    stored = session.execute(
-        select(IdempotencyKey.actor, IdempotencyKey.route, IdempotencyKey.response).where(
-            IdempotencyKey.key == key
-        )
-    ).first()
-    if stored is None or "result" not in (stored.response or {}):
+    answer = replayed(session, p, key, route, body)
+    if answer is None:
         raise HTTPException(
             status_code=409, detail="a request with this Idempotency-Key is still in progress"
         )
+    return answer
+
+
+def _digest(route: str, body: BaseModel) -> str:
+    text = route + "\n" + json.dumps(body.model_dump(mode="json"), sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def replayed(
+    session: Session, p: Principal, key: str | None, route: str, body: BaseModel
+) -> MutationResult | None:
+    """The stored answer to a key already used, or None. A handler that must ask an outside
+    source before it can act calls this first: the retry of a request that went through has to
+    get its answer even while that source is down."""
+    stored = session.execute(
+        select(IdempotencyKey.actor, IdempotencyKey.route, IdempotencyKey.response).where(
+            IdempotencyKey.key == (key or "")
+        )
+    ).first()
+    if stored is None or "result" not in (stored.response or {}):
+        return None
+    digest = _digest(route, body)
     if stored.actor != p.actor.id or stored.route != route or stored.response["request"] != digest:
         # A stable prefix the client can match. Honest about what is known: the earlier
         # request under this key was applied; this one was not looked at.

@@ -28,12 +28,33 @@ def resolve_instrument(
         stmt = stmt.where(Instrument.exchange == exchange)
     inst = session.execute(stmt.order_by(Instrument.exchange.desc()).limit(1)).scalar_one_or_none()
     if inst is None and create:
+        inst = _adopt_manual_only(session, symbol, exchange)
+    if inst is None and create:
         inst = Instrument(
             symbol=symbol, exchange=exchange, asset_class=asset_class, currency=currency
         )
         session.add(inst)
         session.flush()
     return inst
+
+
+def _adopt_manual_only(session: Session, symbol: str, exchange: str) -> Instrument | None:
+    """The row the owner's manual account made for a symbol the fund did not track
+    (`is_active = False`): the fund now does, so it is switched on instead of a second row
+    being added beside it. Its exchange, currency and name came with the live quote."""
+    stmt = select(Instrument).where(
+        Instrument.symbol == symbol,
+        Instrument.is_active.is_(False),
+        Instrument.meta["manual_only"].astext == "true",
+    )
+    if exchange:
+        stmt = stmt.where(Instrument.exchange == exchange)
+    row = session.execute(stmt.limit(1)).scalar_one_or_none()
+    if row is not None:
+        row.is_active = True
+        row.meta = {k: v for k, v in row.meta.items() if k != "manual_only"}
+        session.flush()
+    return row
 
 
 UPSERT_CHUNK_ROWS = 5000
@@ -86,8 +107,11 @@ def latest_bar_ts(session: Session, instrument: Instrument, timeframe: str) -> d
 def split_like_gaps(
     session: Session, days: int = 150, threshold: float = 0.35, timeframe: str = "1d"
 ) -> list[dict]:
-    """...
-..."""
+    """Close-to-close jumps beyond `threshold` (35 %) in the stored bars: the signature of
+    an unadjusted split or a bad print (SOXX and ITA printed -71 % / -68 % on their 3-for-1
+    dates, 2026-11-05; KLAC -89 % and CRWD -75 % earlier — lessons/0020). Volatility
+    indices and 3x ETFs can move that much for real; the caller decides. Re-pull a hit with
+    `sova bars <symbol> --days 400` (Alpaca now serves split-adjusted history)."""
     from sqlalchemy import text
 
     rows = session.execute(

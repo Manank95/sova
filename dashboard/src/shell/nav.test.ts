@@ -38,8 +38,9 @@ describe("destinationsFor", () => {
 
   it("keeps Review and Operations for an admin", () => {
     const admin = me({ is_admin: true, sections: ["performance", "portfolio", "themes", "reports"] });
-    expect(ids(admin)).toEqual(["desk", "strategies", "portfolio", "intelligence", "reports", "review", "operations", "settings"]);
+    expect(ids(admin)).toEqual(["desk", "strategies", "portfolio", "manual", "intelligence", "reports", "review", "operations", "settings"]);
     expect(ids(me({ sections: ["performance", "portfolio", "themes", "reports"] }))).not.toContain("review");
+    expect(ids(me({ sections: ["performance", "portfolio"] }))).not.toContain("manual");
   });
 
   it("leaves only Settings when nothing is granted", () => {

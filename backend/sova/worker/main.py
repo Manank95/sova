@@ -181,6 +181,9 @@ def register_jobs(scheduler: SchedulerPort) -> None:
     from sova.worker.review_jobs import register_review_jobs
 
     register_review_jobs(scheduler)
+    from sova.worker.manual_jobs import register_manual_jobs
+
+    register_manual_jobs(scheduler)
 
 
 def stuck_runs(session, now: datetime, max_age_s: int = STUCK_RUN_S) -> list[tuple[str, datetime]]:

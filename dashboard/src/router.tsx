@@ -128,6 +128,14 @@ const portfolio = createRoute({
   component: lazyRouteComponent(() => import("./pages/Portfolio")),
 });
 
+// The owner's manual account. `symbol` is the one in the order ticket, so it can be linked.
+const manual = createRoute({
+  getParentRoute: () => root,
+  path: "/manual",
+  validateSearch: (search: Record<string, unknown>): { symbol?: string } => ({ symbol: text(search.symbol)?.slice(0, 20) }),
+  component: lazyRouteComponent(() => import("./pages/Manual")),
+});
+
 const instrument = createRoute({
   getParentRoute: () => root,
   path: "/instruments/$symbol",
@@ -399,6 +407,7 @@ const routeTree = root.addChildren([
   strategies,
   strategy,
   portfolio,
+  manual,
   instrument,
   intelligence,
   calls,

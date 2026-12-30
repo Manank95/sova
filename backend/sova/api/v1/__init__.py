@@ -457,7 +457,8 @@ def get_risk_limits(p: Admin) -> RiskLimitsOut:
 
 # -------------------------------------------------------------------- fund controls
 # Owner only (`AdminWrite`), a reason, an Idempotency-Key, an audit row (controls.py).
-# Promotion, order entry, the owner reserve and credentials have no route, on purpose.
+# Promotion, orders for the fund, the owner reserve and credentials have no route, on purpose.
+# The owner's own manual account is the one place that takes orders (manual_routes.py).
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
 
 
@@ -908,3 +909,8 @@ router.include_router(_graph_router)
 from sova.api.v1.ops_routes import router as _ops_router  # noqa: E402
 
 router.include_router(_ops_router)
+
+# --- the owner's manual account: the only order entry in the API (manual_routes.py).
+from sova.api.v1.manual_routes import router as _manual_router  # noqa: E402
+
+router.include_router(_manual_router)

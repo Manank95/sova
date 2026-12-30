@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from sova.api.v1.schemas import AccessOut, Capability, DisplayPrefs, Me, Money, UserOut
 from sova.db import session_scope
+from sova.execution.manual import NAME as MANUAL
 from sova.models import Plan, Portfolio, PortfolioGrant, User, UserAccess
 from sova.models.tenancy import ADMIN_SECTIONS, CAPABILITIES, GRANTABLE_SECTIONS
 
@@ -146,8 +147,14 @@ def _owner(session: Session) -> User:
 
 
 def _for_owner(session: Session, owner: User) -> Principal:
+    # Never the manual account: it is read through its own routes only, so no fund figure,
+    # feed or tool can include it (sova/execution/manual.py).
     portfolios = session.execute(
-        select(Portfolio.id).where(Portfolio.owner_id == owner.id, Portfolio.is_active.is_(True))
+        select(Portfolio.id).where(
+            Portfolio.owner_id == owner.id,
+            Portfolio.is_active.is_(True),
+            Portfolio.name != MANUAL,
+        )
     ).scalars()
     out = user_out(owner)
     return Principal(

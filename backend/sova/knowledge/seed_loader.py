@@ -147,6 +147,7 @@ def seed_instruments(
         row.name = spec.get("name")
         row.constraints = spec.get("constraints", {}) or {}
         row.is_active = True
+        row.meta = {k: v for k, v in (row.meta or {}).items() if k != "manual_only"}
         ent = entity_by_ticker.get(symbol)
         if ent is not None:
             row.entity_id = ent.id

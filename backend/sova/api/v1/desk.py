@@ -42,6 +42,9 @@ from sova.models import (
 BENCHMARK_SYMBOL = "SPY"
 TRADING_STATUSES = ("paper", "live")
 HIDDEN_STATUSES = ("retired", "draft")
+# The yardsticks of every backtest: never funded, never traded. Their figures are in each
+# strategy's Backtests tab; as rows of the board they only read as two idle strategies.
+BASELINE_KEYS = ("null_buy_hold", "null_random")
 OPEN_ORDER_STATUSES = ("new", "submitted", "partially_filled")
 SPARK_WINDOW = timedelta(days=60)  # ~30 stored days: a snapshot exists only on fill days
 GUARDED_ACTIONS = ("risk_limit.changed", "allocation.bounds_changed")
@@ -193,7 +196,9 @@ def strategy_board(
     base = portfolio.base_currency
     strategies = list(
         session.execute(
-            select(Strategy).where(Strategy.status.notin_(HIDDEN_STATUSES)).order_by(Strategy.key)
+            select(Strategy)
+            .where(Strategy.status.notin_(HIDDEN_STATUSES), Strategy.key.notin_(BASELINE_KEYS))
+            .order_by(Strategy.key)
         ).scalars()
     )
     allocator = Allocator(session)
@@ -304,7 +309,7 @@ def strategy_board(
                 next_run=next_run(s, jobs),
             )
         )
-    # Trading strategies first, then paused, then the ones only backtested (null baselines).
+    # Trading strategies first, then paused, then the ones only backtested so far.
     rank = {"live": 0, "paper": 0, "paused": 1}
     rows.sort(key=lambda r: (rank.get(r.status, 2), -(r.target_pct or 0), r.key))
     return rows

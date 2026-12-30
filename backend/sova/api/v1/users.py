@@ -30,6 +30,7 @@ from sova.api.v1.schemas import (
     UserCreate,
     UserWithAccess,
 )
+from sova.execution.manual import NAME as MANUAL
 from sova.models import Plan, Portfolio, PortfolioGrant, User, UserAccess
 from sova.models.tenancy import ADMIN_SECTIONS, CAPABILITIES, GRANTABLE_SECTIONS
 from sova.services import audit
@@ -220,7 +221,11 @@ def create_user(session: Session, p: Principal, body: UserCreate) -> MutationRes
         )
     )
     for portfolio_id in session.execute(
-        select(Portfolio.id).where(Portfolio.owner_id == actor_id, Portfolio.is_active.is_(True))
+        select(Portfolio.id).where(
+            Portfolio.owner_id == actor_id,
+            Portfolio.is_active.is_(True),
+            Portfolio.name != MANUAL,  # the owner's own account is never shared
+        )
     ).scalars():
         session.add(
             PortfolioGrant(

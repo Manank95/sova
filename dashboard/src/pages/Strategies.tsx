@@ -4,9 +4,11 @@ import { explainError } from "../api/errors";
 import { strategiesQuery } from "../api/queries";
 import type { StrategyRow } from "../api/types";
 import { humanize } from "../lib/format";
+import { canControl } from "../shell/controls";
 import { useMe } from "../shell/MeContext";
 import { EmptyState, ErrorState, PageHeader, Panel, SelectField, SkeletonRows, TextField } from "../ui";
 import { StrategyTable } from "./strategies/board";
+import { ManualLine } from "./strategies/ManualLine";
 import { statusLook } from "./strategies/strategyStatus";
 
 const route = getRouteApi("/strategies");
@@ -79,6 +81,7 @@ export default function Strategies() {
           />
         )}
       </Panel>
+      {canControl(me) && <ManualLine />}
     </div>
   );
 }

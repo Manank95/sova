@@ -1027,12 +1027,13 @@ def cmd_allocate(args: argparse.Namespace) -> int:
     proposes system-set allocation rows (dry run unless --apply)."""
     from sqlalchemy import select
 
+    from sova.execution.manual import NAME as MANUAL
     from sova.models import Portfolio
     from sova.risk.allocation import Allocator
 
     now = datetime.now(UTC)
     with session_scope() as session:
-        stmt = select(Portfolio).where(Portfolio.is_active.is_(True))
+        stmt = select(Portfolio).where(Portfolio.is_active.is_(True), Portfolio.name != MANUAL)
         if args.portfolio:
             stmt = stmt.where(Portfolio.name == args.portfolio)
         portfolio = session.execute(

@@ -48,7 +48,7 @@ export function explainError(error: unknown, what: string): ErrorExplanation {
     // a book that cannot be valued): its sentence is shown, and trying again is the remedy.
     return {
       title: `${what} could not be read just now`,
-      hint: `The server said: "${error.message}". Nothing is broken on this screen; try again in a moment.`,
+      hint: `The server said: "${error.message.replace(/^manual: /, "")}". Nothing is broken on this screen; try again in a moment.`,
     };
   }
   return {

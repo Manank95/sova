@@ -73,6 +73,7 @@ from sova.models import (
     Signal,
     Strategy,
 )
+from sova.models.markets import fund_known
 from sova.risk.allocation import Allocator, TargetRow
 
 ZERO = Decimal("0")
@@ -861,7 +862,7 @@ def resolve_instrument(
     rows = list(
         session.execute(
             select(Instrument)
-            .where(Instrument.symbol == symbol.strip().upper())
+            .where(Instrument.symbol == symbol.strip().upper(), fund_known())
             .order_by(Instrument.is_active.desc(), Instrument.exchange.desc())
         ).scalars()
     )
@@ -869,7 +870,7 @@ def resolve_instrument(
         rows = list(
             session.execute(
                 select(Instrument)
-                .where(func.upper(Instrument.symbol) == symbol.strip().upper())
+                .where(func.upper(Instrument.symbol) == symbol.strip().upper(), fund_known())
                 .order_by(Instrument.is_active.desc(), Instrument.exchange.desc())
             ).scalars()
         )

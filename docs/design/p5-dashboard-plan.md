@@ -198,8 +198,10 @@ change), the UI asks for the strategy or limit name to be typed, the response an
 hold old → new, and the Desk shows "limits changed" for 24 h. The `paper_mode` check and the
 `orders.mode` DB CHECK (ADR-0005) are not limits and are not editable anywhere.
 
-**Never exposed:** promotion to paper or live, order entry, the owner reserve, credentials, raw
-`.env`-derived settings.
+**Never exposed:** promotion to paper or live, orders for the fund, the owner reserve, credentials,
+raw `.env`-derived settings. Amended 2026-12-30 on the owner's request: the owner's own manual
+account takes orders (`/api/v1/manual`, docs/operations.md "Manual account"). It is a separate paper
+portfolio, owner only, and in no tool registry.
 
 **New tables (one migration):** `user_access`, `plans`, `chat_sessions`, `chat_messages` (each turn also
 an `agent_runs` row, as the plan requires), `memories` (kind preference / decision / correction

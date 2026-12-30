@@ -59,6 +59,14 @@ def researchable() -> Any:
     return Instrument.constraints["display_only"].astext.is_distinct_from("true")
 
 
+def fund_known() -> Any:
+    """Instruments of the fund: all but those only the owner's manual account has met. Their
+    existence says what the owner picked, so search and the instrument page leave them out."""
+    return Instrument.is_active.is_(True) | Instrument.meta["manual_only"].astext.is_distinct_from(
+        "true"
+    )
+
+
 class Bar(Base):
     """OHLCV bar. Plain indexed table for now; partitioning is a later migration."""
 

@@ -831,7 +831,8 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
 - **Idempotency.** Every mutation needs an `Idempotency-Key` header; keys live in
   `idempotency_keys` and are pruned after 7 days. Migration `0011_idempotency_search` also adds
   the `pg_trgm` extension and a trigram index on `events.title` for search.
-- **Not exposed anywhere in the API:** promotion, order entry, the owner reserve, `paper_mode`.
+- **Not exposed anywhere in the API:** promotion, orders for the fund, the owner reserve,
+  `paper_mode`. The owner's manual account does take orders (see "Manual account").
 
 ## P5 dashboard, milestone M2 (2026-12-20)
 
@@ -985,3 +986,35 @@ Plan: docs/design/p5-dashboard-plan.md. What exists after M0:
 - **Chat**: a reply stuck in a tool is released about 60 s after its last heartbeat once
   cancelled; `SOVA_CHAT_HEARTBEAT_S` (default 20, 0 switches the heartbeat off).
 
+## Manual account (2026-12-30)
+
+The owner's own paper account, traded by hand on the dashboard's **Manual** page (owner only).
+Code: `sova/execution/manual.py`, `api/v1/manual_routes.py`, `ingestion/marketdata/quotes.py`.
+
+- **Its own money.** A second paper portfolio named `manual`, opened from the page with an amount
+  (10,000 USD unless changed). Nothing is taken from the strategies. It is not a strategy of the main
+  book because that book cannot value a name without stored bars: its daily loss check fails closed
+  on one, and that check guards every strategy.
+- **Prices are live and not stored.** yfinance first; Alpaca when Yahoo does not answer and the
+  symbol is one Sova already knows. A price stays in memory for 15 seconds. What is stored: each
+  trade (time, symbol, side, shares, price, fee, note), the position and its lots, and one total
+  account value a day for the chart. A symbol Sova did not know gets an `instruments` row with
+  `is_active = false`, which keeps every bar and news job away from it.
+- **What can be traded.** US and NSE / BSE stocks and funds, and coins priced in USD. Long only. No
+  indexes, futures, currencies, options or other exchanges (Sova has no trading hours for them).
+- **Orders.** At the live price, limit or stop. With the market closed an order waits for the open. The
+  worker checks waiting orders once a minute (`manual.orders`); a price touched between two checks
+  is missed. Fills are at the live price with the usual fees and no added slippage. Nothing trades
+  on a price older than 30 minutes, or when it moved over 1 % since the screen showed it.
+- **Jobs.** `manual.orders` every minute (a run is recorded only when something happened),
+  `manual.value` at 21:10 UTC with a second try at 21:40 (skipped while a holding has no live price).
+  Both need a worker built from this code: until `make worker-up`, waiting orders do not fill.
+- **Cash** is what each trade moved at the exchange rate of that moment, so it does not drift with
+  the rupee; a holding's gain includes the currency's move. (The main book restates at today's rate.)
+- **Splits** are applied by the daily `corporate.actions` job, as for the strategies' holdings. Before
+  the first check of a symbol's waiting orders each day, the worker looks its splits up again; while
+  that fails the orders wait, so a stop never sells the old share count at the new price.
+- **A lost answer.** The page keeps an unanswered order and only lets it be repeated under the same
+  Idempotency-Key; the server answers a repeat before it asks for a price. One order, one trade.
+- **Privacy.** The account is in no user's `portfolio_ids`, and names only it has met are left out of
+  search and instrument pages. When the fund starts to track such a name, the same row is switched on.

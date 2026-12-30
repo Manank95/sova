@@ -5,6 +5,7 @@ export type DestinationPath =
   | "/"
   | "/strategies"
   | "/portfolio"
+  | "/manual"
   | "/intelligence"
   | "/reports"
   | "/review"
@@ -35,6 +36,8 @@ export const DESTINATIONS: readonly Destination[] = [
   { id: "desk", label: "Desk", to: "/", icon: "desk", owns: (path) => path === "/", allowed: (me) => has(me, "performance") },
   { id: "strategies", label: "Strategies", to: "/strategies", icon: "strategies", owns: under("/strategies"), allowed: (me) => has(me, "performance") },
   { id: "portfolio", label: "Portfolio", to: "/portfolio", icon: "portfolio", owns: under("/portfolio"), allowed: (me) => has(me, "portfolio") },
+  // The owner's own account, traded by hand: never listed for anyone else, nor while previewing.
+  { id: "manual", label: "Manual", to: "/manual", icon: "candles", owns: under("/manual"), allowed: (me) => me.is_admin && !me.viewing_as },
   { id: "intelligence", label: "Intelligence", to: "/intelligence", icon: "intelligence", owns: (path) => INTEL_PREFIXES.some((prefix) => under(prefix)(path)), allowed: (me) => has(me, "themes", "calls", "news") },
   { id: "reports", label: "Reports", to: "/reports", icon: "reports", owns: under("/reports"), allowed: (me) => has(me, "reports") },
   // Review: the owner's inbox, and the owner notes of anyone whose plan has memory (M4).
@@ -48,7 +51,7 @@ export const DESTINATIONS: readonly Destination[] = [
 /** How the rail groups its destinations; a group's name is shown when the rail is open.
  * Settings and the account are at the foot of the rail, outside the groups. */
 export const RAIL_GROUPS: readonly { label: string | null; ids: readonly string[] }[] = [
-  { label: null, ids: ["desk", "strategies", "portfolio"] },
+  { label: null, ids: ["desk", "strategies", "portfolio", "manual"] },
   { label: "Intelligence", ids: ["intelligence"] },
   { label: "Records", ids: ["reports", "review", "operations"] },
 ];

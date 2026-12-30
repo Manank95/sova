@@ -56,14 +56,17 @@ def fetch_splits(symbol: str) -> list[tuple[date, Decimal]]:
 
 
 def candidates(session: Session, gap_days: int = 10) -> list[Instrument]:
-    """Equities and ETFs that are held, on order, or show a split-sized jump in recent bars."""
+    """Equities and ETFs that are held, on order, or show a split-sized jump in recent bars.
+    A held name counts whether or not Sova tracks it: the manual account's own picks have no
+    bars (`is_active = False`), but a split changes their share count all the same."""
     held = select(Position.instrument_id).where(Position.quantity > 0)
     pending = select(Order.instrument_id).where(Order.status == "new")
     gap_symbols = {g["symbol"] for g in split_like_gaps(session, days=gap_days)}
     stmt = select(Instrument).where(
-        Instrument.is_active.is_(True),
         Instrument.asset_class.in_(SPLIT_CLASSES),
-        Instrument.id.in_(held) | Instrument.id.in_(pending) | Instrument.symbol.in_(gap_symbols),
+        Instrument.id.in_(held)
+        | Instrument.id.in_(pending)
+        | (Instrument.is_active.is_(True) & Instrument.symbol.in_(gap_symbols)),
     )
     return list(session.execute(stmt.order_by(Instrument.symbol)).scalars().all())
 
@@ -243,6 +246,30 @@ def apply_split(
     return action
 
 
+def apply_listed(
+    session: Session,
+    inst: Instrument,
+    splits: list[tuple[date, Decimal]],
+    chain=None,
+    now: datetime | None = None,
+    days: int = LOOKBACK_DAYS,
+) -> list[dict[str, Any]]:
+    """Apply those of the vendor's listed splits that are due and new; what was applied."""
+    now = now or datetime.now(UTC)
+    today = now.date()
+    out = []
+    for ex_date, ratio in sorted(splits):
+        if not today - timedelta(days=days) <= ex_date <= today:
+            continue
+        action = apply_split(session, inst, ex_date, ratio, chain=chain, now=now)
+        if action is not None:
+            out.append(
+                {"symbol": inst.symbol, "ex_date": ex_date.isoformat(), "ratio": str(ratio)}
+                | action.detail
+            )
+    return out
+
+
 def sync(
     session: Session,
     fetch: SplitFetch = fetch_splits,
@@ -252,7 +279,6 @@ def sync(
 ) -> dict[str, Any]:
     """Look up splits for the candidate instruments and apply the new ones."""
     now = now or datetime.now(UTC)
-    today = now.date()
     applied: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
     insts = candidates(session)
@@ -262,13 +288,5 @@ def sync(
         except Exception as exc:
             errors[inst.symbol] = f"{type(exc).__name__}: {exc}"[:200]
             continue
-        for ex_date, ratio in sorted(splits):
-            if not today - timedelta(days=lookback_days) <= ex_date <= today:
-                continue
-            action = apply_split(session, inst, ex_date, ratio, chain=chain, now=now)
-            if action is not None:
-                applied.append(
-                    {"symbol": inst.symbol, "ex_date": ex_date.isoformat(), "ratio": str(ratio)}
-                    | action.detail
-                )
+        applied += apply_listed(session, inst, splits, chain=chain, now=now, days=lookback_days)
     return {"checked": len(insts), "applied": applied, "errors": errors}

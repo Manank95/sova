@@ -16,6 +16,7 @@ The dashboard's TypeScript types are generated from these through FastAPI's Open
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -3001,3 +3002,153 @@ class AuditLogRow(BaseModel):
 class AuditLogPage(BaseModel):
     items: list[AuditLogRow]  # newest first
     next_cursor: str | None = None
+
+
+# ------------------------------------------------------------- manual account (owner only)
+# Amounts are in the account's currency (USD); `price`, `avg_cost`, `change` and a trade's
+# own figures are in the instrument's. Nothing here is stored but the trades and one total
+# value a day (`sova.execution.manual`).
+ManualSide = Literal["buy", "sell"]
+ManualOrderType = Literal["market", "limit", "stop"]
+_PRICE_MAX = Decimal("1000000000")
+ManualNumber = Annotated[Decimal, Field(gt=0, lt=_PRICE_MAX, allow_inf_nan=False)]
+# As many units as the ledger's column holds: a very cheap coin is held by the billion.
+ManualQuantity = Annotated[Decimal, Field(gt=0, lt=Decimal(10) ** 12, allow_inf_nan=False)]
+
+
+class ManualHolding(BaseModel):
+    symbol: str
+    name: str | None
+    exchange: str
+    market: str
+    currency: str
+    quantity: str
+    sellable: str  # not already in a waiting sell
+    avg_cost: Money
+    price: Money
+    # 'live'; 'last_close' or 'cost' when no live price came back (`price_note` says why).
+    price_source: Literal["live", "last_close", "cost"]
+    price_at: datetime | None
+    price_note: str = ""
+    market_open: bool
+    change_pct: float | None  # the price against the previous close
+    value: Money
+    gain: Money  # with the currency's own move since the purchase
+    gain_pct: float | None
+    day: Money | None  # the last session's part of the gain; from the buy price if bought in it
+
+
+class ManualWaiting(BaseModel):
+    """An order that waits for the market to open or for its price."""
+
+    id: str
+    placed_at: datetime
+    symbol: str
+    name: str | None
+    currency: str
+    side: ManualSide
+    order_type: ManualOrderType
+    quantity: str
+    at: Money | None  # the limit or stop price
+    price: Money | None  # the live price, when there is one
+    reserved: Money | None  # cash kept for a buy
+    market_open: bool
+    opens_at: datetime | None  # the next open, while the market is closed
+    note: str = ""
+
+
+class ManualAccountOut(BaseModel):
+    open: bool
+    as_of: datetime
+    default_amount: Money
+    opened_at: datetime | None = None
+    started_with: Money | None = None
+    value: Money | None = None
+    cash: Money | None = None
+    free_cash: Money | None = None  # cash less what waiting buys need
+    invested: Money | None = None
+    gain: Money | None = None
+    gain_pct: float | None = None
+    day: Money | None = None  # open holdings only
+    realized: Money | None = None  # from sells, after every fee paid
+    holdings: list[ManualHolding] = Field(default_factory=list)
+    waiting: list[ManualWaiting] = Field(default_factory=list)
+    any_market_open: bool = False  # of the holdings and waiting orders: refresh often or not
+    notes: list[str] = Field(default_factory=list)
+
+
+class ManualQuoteOut(BaseModel):
+    """One symbol for the order ticket: its live price and what the account can do with it."""
+
+    symbol: str
+    name: str | None
+    exchange: str | None
+    currency: str
+    asset_class: str | None
+    price: Money
+    price_at: datetime
+    source: str
+    change_pct: float | None
+    market_open: bool
+    opens_at: datetime | None
+    tradable: bool
+    reason: str = ""  # why not
+    stale: str = ""  # why there is no live price now: only an order at its own price can go in
+    step: str  # the smallest quantity
+    rate: float | None  # account currency per unit of `currency`
+    fee_bps: float
+    fee_fixed: float  # per order, in `currency`
+    held: str
+    sellable: str
+    free_cash: Money
+
+
+class ManualTrade(BaseModel):
+    """One fill: what was traded, at which live price, for how much."""
+
+    id: str
+    at: datetime
+    symbol: str
+    name: str | None
+    market: str
+    currency: str
+    side: ManualSide
+    order_type: ManualOrderType
+    quantity: str
+    price: Money
+    amount: Money
+    fee: Money
+    gain: Money | None  # of a sell, against what those shares cost
+    note: str = ""
+
+
+class ManualTradePage(BaseModel):
+    items: list[ManualTrade]
+    next_cursor: str | None = None
+
+
+class ManualValuePoint(BaseModel):
+    at: datetime
+    value: Money
+
+
+class ManualOpenBody(BaseModel):
+    amount: Annotated[Decimal, Field(ge=100, le=10_000_000, allow_inf_nan=False)]
+
+
+class ManualOrderBody(BaseModel):
+    symbol: str = Field(min_length=1, max_length=20)
+    side: ManualSide
+    order_type: ManualOrderType = "market"
+    # Exactly one: shares, or money in the account's currency (a buy's fee included).
+    quantity: ManualQuantity | None = None
+    amount: ManualNumber | None = None
+    limit_price: ManualNumber | None = None
+    stop_price: ManualNumber | None = None
+    # The price on the screen: a market order is refused when it has moved over 1 % since.
+    shown_price: ManualNumber | None = None
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+
+
+class ManualCancelBody(BaseModel):
+    """No fields: a waiting order is simply taken back."""

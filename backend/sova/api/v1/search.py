@@ -52,6 +52,7 @@ from sova.api.v1.access import Principal, visible_before
 from sova.api.v1.schemas import ChainRef, SearchGroup, SearchHit, SearchOut
 from sova.config import Settings
 from sova.models import Agent, Entity, Event, Instrument, Prediction, Source, Strategy, Theme
+from sova.models.markets import fund_known
 
 KINDS = (
     "instrument",
@@ -127,7 +128,7 @@ def _instruments(session: Session, q: str, n: int) -> list[SearchHit]:
     prefix = Instrument.symbol.ilike(f"{pat}%", escape="\\")
     rows = session.execute(
         select(Instrument)
-        .where(or_(prefix, Instrument.name.ilike(f"%{pat}%", escape="\\")))
+        .where(or_(prefix, Instrument.name.ilike(f"%{pat}%", escape="\\")), fund_known())
         .order_by(
             case((exact, 0), (prefix, 1), else_=2),
             Instrument.is_active.desc(),

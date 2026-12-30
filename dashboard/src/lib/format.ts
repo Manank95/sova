@@ -167,9 +167,12 @@ export function formatQuantity(value: string): string {
   return Number.isFinite(number) ? quantity.format(number) : value;
 }
 
-/** A per-unit price: two decimals, more for small prices so a sub-rupee move is visible. */
+/** A per-unit price: two decimals, more for small prices so a sub-rupee move is visible, and
+ * for a coin worth a fraction of a cent as many as show four figures (at most eight). */
 export function formatPrice(amount: number, currency: string): string {
-  return formatAmount(amount, currency, Math.abs(amount) < 10 ? 4 : 2);
+  const size = Math.abs(amount);
+  const places = size > 0 && size < 0.01 ? Math.min(8, 3 - Math.floor(Math.log10(size))) : size < 10 ? 4 : 2;
+  return formatAmount(amount, currency, places);
 }
 
 /** "in 3h 05m" or "2d 4h ago", from a moment and the current time. */
