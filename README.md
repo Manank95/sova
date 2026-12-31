@@ -231,3 +231,8 @@ be traced back to the evidence that motivated it. See `docs/architecture.md`.
 
 Notes like "B52", "R86" or "P5" in the code and the documents are the maintainer's open items,
 resolved items and build phases; that list is not published.
+
+## License
+
+Copyright 2026 Manank Valand. Licensed under the [Apache License 2.0](LICENSE). Files from others keep
+their own licence, named next to them (the country outlines in `dashboard/src/assets/`).
