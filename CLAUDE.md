@@ -15,9 +15,20 @@ partner and lead engineer. This file is the entry point; everything else is in `
    0021–0022 before touching the intelligence pass or anything that writes predictions,
    0038 before moving files.
 
-`private/` is the owner's own repository, ignored by Git here: strategies, plan, ledger and
-notes. When it is there, read `private/CLAUDE.md` next (imported below). Nothing from it goes
-into this repository: no strategy rule or result, no personal detail, no path to its documents.
+## Two repositories
+This one is **public**. `private/` is the owner's own repository, cloned here and ignored by Git:
+strategies, plan, ledger and notes. When it is there, read `private/CLAUDE.md` next.
+- Work in this folder; commit each change where its files are: `git commit` here,
+  `git -C private commit` there. The owner pushes both.
+- What is pushed here cannot be taken back. Nothing from `private/` goes into a file, a test sample,
+  a screenshot, a comment or a commit message: no rule, setting or result of a private strategy, no
+  real figure from the owner's book, no personal detail, no path to its documents. Samples use
+  invented names and round figures.
+- Before a commit here, run `make public-check` (it comes with `private/`) **and read the diff**:
+  the check only knows words, not figures or rules.
+- Something about one strategy belongs in that strategy's folder (docs/strategy-folders.md), not in
+  the shared code. The shared tests must pass without `private/`.
+- A worktree starts without `private/`: clone it there too, or the private strategies are missing.
 
 ## Hard rules
 - Never execute a real-money trade or connect to a live brokerage without the owner's explicit
